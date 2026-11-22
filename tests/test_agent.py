@@ -2,11 +2,13 @@ import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 from round2.agent import Agent, compatible_event, matches_event_label
 from round2.answer_views import structured_choices
+from round2.dataset import Dataset
 from round2.model import AgentError, Model, ModelSettings, obj, text
+from round2.passages import build_index
 from round2.runner import run_questions
 from round2.tool_results import Coverage, ToolResult
 from round2.trace import GraphCallLimit, TraceRecorder
@@ -139,6 +141,129 @@ class AgentTests(unittest.TestCase):
         args = Agent(MagicMock(), self.trace, model).arguments("films", "Films by A Director before 1990")
         self.assertEqual(args["_view"], "releases")
         self.assertEqual(args["_filters"], {"released_to": 1989})
+
+    def test_office_duration_binds_the_neighbor_from_the_previous_fact(self):
+        agent = Agent(None, self.trace, Model(self.cfg, self.trace))
+        first = "Who held the office both before and after Rowan Hale?"
+        second = "How long did that person hold the office in total?"
+        facts = [{"request": request, "tool": "office_succession", "terms": "borough mayor",
+                  "mode": "current", "at": "", "claim_view": "value"} for request in (first, second)]
+        neighbor = {"id": "neighbor", "name": "Eli Soto"}
+        row = {"holder": {"id": "holder", "name": "Rowan Hale"}, "office_id": "mayor", "office_name": "Mayor",
+               "start_raw": "2001-01-01", "end_raw": "2002-01-01", "start_date": "2001-01-01",
+               "end_date": "2002-01-01", "start_precision": "day", "end_precision": "day",
+               "predecessor_state": "parsed", "successor_state": "parsed",
+               "predecessors": [neighbor], "successors": [neighbor], "references": [{"doc_id": "borough-record"}]}
+        coverage = Coverage({}, "term", 1, 1, 1, "fixture")
+
+        def reply(stage, instructions, prompt, schema, usage):
+            usage.report(2, 1)
+            data = json.loads(prompt)
+            if stage == "plan":
+                self.assertEqual(agent.prior_findings, [])
+                return {"facts": facts}
+            self.assertEqual(stage, "tool_arguments")
+            if data["request"] == first:
+                self.assertNotIn("prior_findings", data)
+                person, view = "Rowan Hale", "predecessor_and_successor"
+            else:
+                previous, = data["prior_findings"]
+                self.assertEqual((previous["request"], previous["supported"]), (first, True))
+                person, = previous["value"][0]["both_preceded_and_succeeded"]
+                view = "duration"
+            return {"view": view, "parameters": [{"key": "holder", "value": person},
+                                                  {"key": "office", "value": "Mayor"}]}
+
+        agent.prior_findings = [{"request": "Old question", "value": "old answer", "supported": True}]
+        with (patch.object(agent.model, "_generate", side_effect=reply),
+              patch.object(agent, "call", side_effect=[
+                  ToolResult([row], coverage), ToolResult([{**row, "holder": neighbor}], coverage)
+              ]) as graph, patch.object(agent.evidence, "verify_index")):
+            answer = agent.answer(first + " " + second)
+        self.assertEqual(graph.call_args_list, [
+            call("office_succession", {"holder": {"name": "Rowan Hale"}, "office": "Mayor"}),
+            call("office_succession", {"holder": {"name": "Eli Soto"}, "office": "Mayor"}),
+        ])
+        self.assertEqual(answer["status"], "answered")
+        self.assertEqual(answer["answer"][1]["value"]["days"], 365)
+
+    def test_infobox_hit_expands_to_a_verified_body_paragraph_before_rewriting(self):
+        agent = Agent(None, self.trace, Model(self.cfg, self.trace))
+        fact = {"request": "Why did the harbor close?", "terms": "harbor closure"}
+        infobox = {"passage_id": "infobox", "doc_id": "harbor", "title": "Harbor closure",
+                   "document_kind": "event", "section": "infobox", "text": "[Infobox]\n  status: Closed",
+                   "start_offset": 0}
+        paragraph = "The bridge failed inspection. A tide alert blocked the alternate entrance."
+        body = {**infobox, "passage_id": "body", "section": "body", "text": "Report\n\n" + paragraph,
+                "start_offset": len(infobox["text"])}
+        staged_index = Dataset()
+        staged_index.vertex("Document", "harbor", title=infobox["title"], kind="event")
+        for row in (infobox, body):
+            staged_index.vertex("Passage", row["passage_id"], doc_id=row["doc_id"], text=row["text"])
+        agent.evidence.index_path = self.directory / "passages.db"
+        build_index(agent.evidence.index_path, staged_index, "a" * 64)
+        coverage = Coverage({}, "passage", 1, 1, 1, "fixture")
+        agent.prior_findings = [{"request": "Which harbor?", "value": "Harbor Point", "supported": True}]
+
+        def reply(stage, instructions, prompt, schema, usage):
+            usage.report(2, 1)
+            data = json.loads(prompt)
+            self.assertEqual(data["prior_findings"], agent.prior_findings)
+            if stage == "select_passage":
+                return {"excerpts": [] if len(data["passages"]) == 1 else
+                        [{"key": "2", "quote": "The bridge failed inspection."}]}
+            self.assertEqual(stage, "verify_passage_claim")
+            self.assertEqual(data["options"]["1"][0]["excerpt"], paragraph)
+            return {"key": "1"}
+
+        with (patch.object(agent.model, "_generate", side_effect=reply) as generate,
+              patch.object(agent, "call", side_effect=[ToolResult([infobox], coverage),
+                                                       ToolResult([infobox, body], coverage)]) as graph):
+            answer = agent.search(fact)
+        self.assertEqual(graph.call_args_list, [
+            call("search_passages", {"terms": "harbor closure", "limit": 5}),
+            call("document_passages", {"doc_id": "harbor"}),
+        ])
+        self.assertEqual([c.args[0] for c in generate.call_args_list],
+                         ["select_passage", "select_passage", "verify_passage_claim"])
+        self.assertEqual((answer.value, answer.citations, answer.complete), (paragraph, ("harbor",), True))
+        quote, = [s for s in self.trace.steps if s["tool"] == "verified_quote"]
+        start = body["start_offset"] + len("Report\n\n")
+        self.assertEqual((quote["start_offset"], quote["end_offset"]), (start, start + len(paragraph)))
+
+    def test_article_expansion_skips_a_complete_hit_and_an_oversized_article(self):
+        agent = Agent(None, self.trace, Model(self.cfg, self.trace))
+        index = Dataset()
+        rows = []
+        for doc, count in (("complete", 1), ("large", 13)):
+            index.vertex("Document", doc, title=doc, kind="event")
+            for pos in range(count):
+                index.vertex("Passage", f"{doc}-{pos}", doc_id=doc, text=f"paragraph {pos}")
+            rows.append({"doc_id": doc, "passage_id": f"{doc}-0", "title": doc, "section": "infobox",
+                         "document_kind": "event"})
+        agent.evidence.index_path = self.directory / "passages.db"
+        build_index(agent.evidence.index_path, index, "a" * 64)
+        with patch.object(agent, "call") as graph:
+            found = agent.expand_articles(ToolResult(rows, Coverage({}, "passage", 2, 2, 2, "fixture")), "review")
+        self.assertIsNone(found)
+        graph.assert_not_called()
+
+    def test_targeted_search_gets_the_resolved_referent_from_prior_findings(self):
+        agent = Agent(None, self.trace, Model(self.cfg, self.trace))
+        agent.prior_findings = [{"request": "Who prepared the report?", "value": "Jules Min", "supported": True}]
+        fact = {"request": "Where did that person work?", "terms": "workplace"}
+        empty = ToolResult([], Coverage({}, "passage", 0, 0, 0, "fixture"))
+
+        def reply(stage, instructions, prompt, schema, usage):
+            usage.report(2, 1)
+            self.assertEqual(stage, "targeted_search")
+            self.assertEqual(json.loads(prompt)["prior_findings"], agent.prior_findings)
+            return {"terms": "Jules Min"}
+
+        with patch.object(agent.model, "_generate", side_effect=reply), patch.object(agent, "call", return_value=empty) as graph:
+            agent.search(fact)
+        self.assertEqual(graph.call_args.kwargs, {})
+        self.assertEqual(graph.call_args.args[1]["terms"], "Jules Min")
 
     def test_preliminary_report_must_have_applied_at_a_valid_time_cutoff(self):
         agent = Agent(MagicMock(), self.trace, MagicMock())

@@ -17,7 +17,7 @@ Installed GSQL queries return scoped event, medal, athlete, film, and office res
 
 ### How the agent decides what to do next
 
-The planner assigns a tool and scope to each requested fact. The agent inspects coverage and follows up when results are missing, ambiguous, or incomplete. Linked source records can trigger a pivot from an article result to claim resolution by authority and time. Verification checks that the evidence directly answers each fact. The agent returns supported portions as `partial` and abstains with `not_in_corpus` when the evidence establishes none of the request.
+The planner assigns a tool and scope to each requested fact. A later fact can use an entity established by an earlier finding. The agent inspects coverage and can expand up to two matched articles before rewriting a narrative search. Linked source records can trigger claim resolution across the event and person by authority and time. Verification checks resolved values alongside exact source quotes. The agent returns supported portions as `partial` and abstains with `not_in_corpus` when the evidence establishes none of the request.
 
 ## Build the corpus graph
 
