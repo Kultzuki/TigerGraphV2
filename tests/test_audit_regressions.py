@@ -5,14 +5,14 @@ from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
 from round2.agent import Agent, batch_edition_facts
-from round2.answer_views import award_views, film_views, structured_choices
+from round2.answer_views import Choice, award_views, film_views, structured_choices
 from round2.corpus import Document
 from round2.dataset import Dataset, lead_participation
 from round2.evidence_tools import EvidenceTools
 from round2.events import table_podium
 from round2.model import Model, ModelSettings, obj, text
 from round2.passages import build_index, search_index
-from round2.tool_results import Coverage, ToolResult
+from round2.tool_results import Coverage, Gap, ToolResult
 from round2.tools import EventScope
 from round2.trace import TraceRecorder
 from round2.values import money_value, names_in_value, normalized
@@ -163,6 +163,32 @@ class AuditRegressions(unittest.TestCase):
         build_index(index, graph, "a" * 64)
         _, candidates, matched = search_index(index, "Bjorndalen resultats", document_kind="source_record")
         self.assertEqual((matched, [c.doc_id for c in candidates]), (1, ["1"]))
+
+    def test_structured_missing_editions_keep_supported_winners_partial(self):
+        awards = [{"year": 1992, "gold": "Ada Jones"}]
+        results = ToolResult([], Coverage({}, "event", 1, 1, 1, "fixture",
+                                          (Gap("1994", "year", "missing_edition"),)))
+        with (patch.object(self.agent, "arguments", return_value={"scope": {}, "_view": "winners"}),
+              patch.object(self.agent, "call", return_value=results),
+              patch("round2.agent.structured_choices", return_value=[Choice("Results", awards, ("doc",), False, "winners")]),
+              patch.object(self.agent, "search") as search):
+            finding = self.agent.structured_fact({"tool": "medal_results", "request": "Who won at both Games?"})
+        self.assertEqual(finding.value, {"found": awards, "not_in_corpus": [1994]})
+        self.assertFalse(finding.complete)
+        search.assert_not_called()
+
+    def test_reported_history_is_partial_when_official_value_is_unknown(self):
+        recorded = {"claim_id": "official", "doc_id": "audit", "source_name": "Organizer", "source_type": "operations_audit",
+                    "claim_status": "unavailable", "predicate_key": "pause_duration_minutes", "qualifier": "",
+                    "value": None, "published_epoch": 200, "valid_from_epoch": -1, "valid_until_epoch": -1, "links": []}
+        witness = {**recorded, "claim_id": "report", "doc_id": "witness", "source_name": "Witness",
+                   "source_type": "witness", "claim_status": "estimated", "value": 12}
+        fact = {"mode": "current", "at": "", "claim_view": "history"}
+        finding = self.agent.resolved_fact(fact, [recorded, witness])
+        self.assertEqual(finding.value, {"official": None, "reports": [{"value": 12, "source": "Witness",
+                                                                       "status": "unverified"}]})
+        self.assertFalse(finding.complete)
+        self.assertIsNone(self.agent.resolved_fact({**fact, "claim_view": "value"}, [recorded, witness]).value)
 
     def test_deepseek_request_disables_thinking_and_records_reasoning_tokens(self):
         model = self.agent.model

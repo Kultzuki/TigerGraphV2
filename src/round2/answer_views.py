@@ -238,7 +238,8 @@ def award_views(tool, result, filters):
                sorted(counts, key=lambda c: (-c["count"], c["athlete"])), rows, full)
     yield "awards", "Documented medals of the selected scope", awards, rows, complete
     if winners:
-        value = winners[0]["gold"] if len(winners) == 1 else winners
+        value = winners[0]["gold"] if len(winners) == 1 and not any(
+            g.reason == "missing_edition" for g in result.coverage.gaps) else winners
         yield "winners", "Gold medalists for the selected events and editions", value, rows, complete
         yield "events", "Complete list of events won, with gold medalists", winners, rows, complete
     repeated, support = [], []

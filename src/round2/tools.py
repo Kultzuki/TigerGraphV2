@@ -459,14 +459,12 @@ class StructuredTools:
         params = {**scope.params(), "person_id": person_id, "name_key": name_key}
         rows, gaps = [], {}
         matched_events = None
-        years_seen = set()
         for payload in pages(self.conn, self.trace, ATHLETES, params, page_size=page_size):
             checked = payload["matched_events"]
             if matched_events is not None and checked != matched_events:
                 raise GraphError("The athlete event scope changed between pages.")
             matched_events = checked
             events = {row["id"]: row for row in _event_rows(payload, "events")}
-            years_seen.update(event["year"] for event in events.values())
             by_award = rows_by((_recipient(r) for r in payload["appearances"]), "award_id")
             for award in vertices(payload, "rows"):
                 event = events[award["event_id"]]
@@ -489,8 +487,6 @@ class StructuredTools:
                 by_person[id].append(row)
         if len(by_person) > 1:
             gaps[("person",)] = Gap(person_id or name_key, "person", "ambiguous_person", row_references(rows))
-        for year in sorted(set(scope.years) - years_seen):
-            gaps[("year", year)] = Gap(str(year), "year", "missing_edition")
         coverage = Coverage({**asdict(scope), **asdict(person)}, "medal_award",
                             payload["matched"], len(rows), len(rows), ATHLETE_BASIS, gap_order(gaps.values()))
         people = [{"id": candidate["id"], "name": candidate["name"],
