@@ -182,7 +182,8 @@ def structured_choices(tool: str, result: ToolResult, *, filters=None) -> list[C
                 add("Elapsed service across documented terms",
                     {"holder": terms[0]["holder"]["name"], "office": terms[0]["office_name"],
                      "days": days, "years_approx": round(days / 365.2425, 4),
-                     "terms": [{"from": str(a), "until": str(b)} for a, b in intervals]}, terms,
+                     "terms": [{"from": str(a), "until": str(b), "days": (b - a).days,
+                                "years_approx": round((b - a).days / 365.2425, 4)} for a, b in intervals]}, terms,
                     complete=bool(terms[0]["office_id"]) and len(intervals) == len(terms), view="duration")
         add("Office terms and dates", [dict(holder=r["holder"]["name"], **select(r, "office_name", "start_raw", "end_raw"))
                                        for r in rows], rows, complete=all(r["start_raw"] and r["end_raw"] for r in rows),
@@ -273,16 +274,30 @@ def film_views(result, filters):
     for row in rows:
         money = {m["metric"]: m for m in row["money"]}
         budget, gross = money.get("budget", {}), money.get("gross", {})
-        if (comparable_money(budget, gross) and
-                all(exact_amount(m, "min") == exact_amount(m, "max") for m in (budget, gross))):
-            ratio = exact_amount(gross, "min") / exact_amount(budget, "min")
-            ratios.append((ratio, {"title": row["name"], "gross": gross["amount_min"], "budget": budget["amount_min"],
-                                   "currency": budget["currency"] or budget["currency_mark"], "ratio": str(ratio)}))
-    for label, fn in (("min", min), ("max", max)):
-        if ratios:
-            bound = fn(r for r, _ in ratios)
+        if not comparable_money(budget, gross):
+            continue
+        low = exact_amount(gross, "min") / exact_amount(budget, "max")
+        high = exact_amount(gross, "max") / exact_amount(budget, "min")
+        amounts = {m["metric"]: (m["amount_min"] if exact_amount(m, "min") == exact_amount(m, "max")
+                                  else [m["amount_min"], m["amount_max"]]) for m in (budget, gross)}
+        ratios.append((low, high, {"title": row["name"], **amounts,
+                                   "currency": budget["currency"] or budget["currency_mark"],
+                                   "ratio": round(float(low), 4) if low == high else
+                                   [round(float(low), 4), round(float(high), 4)],
+                                   "exact_ratio": str(low) if low == high else [str(low), str(high)]}))
+    if ratios:
+        best_low = max(low for low, _, _ in ratios)
+        best_high = min(high for _, high, _ in ratios)
+        all_comparable = len(ratios) == len(rows)
+        for label, bound, candidates in (
+            ("min", best_high, [r for r in ratios if r[0] <= best_high]),
+            ("max", best_low, [r for r in ratios if r[1] >= best_low]),
+        ):
+            # Every other interval lies strictly beyond the bound by construction.
+            complete = dates_known and all_comparable and bool(candidates) and all(
+                low == high == bound for low, high, _ in candidates)
             yield ("gross_budget_ratio_" + label, label + " gross / budget ratio among comparable films",
-                   [value for ratio, value in ratios if ratio == bound], rows, dates_known and len(ratios) == len(rows))
+                   [value for _, _, value in candidates], rows, complete)
     multiple = filters.get("gross_under")
     if multiple is None:
         return

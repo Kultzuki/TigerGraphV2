@@ -1,5 +1,24 @@
 # Round 2 TigerGraph QA
 
+## Architecture Overview
+
+```text
+corpus.jsonl -> parser/extractor -> TigerGraph + SQLite FTS5
+question -> plan -> GSQL/evidence tools -> coverage & follow-ups -> verification -> cited answer + trace
+```
+
+### How documents become graph data
+
+The build parses articles into events, medal awards, people, film credits, and office terms. It extracts dated claims from source records and links revisions to their underlying evidence. TigerGraph stores these relationships and the original text spans. SQLite FTS5 indexes the passage IDs for keyword retrieval.
+
+### What tools the agent has
+
+Installed GSQL queries return scoped event, medal, athlete, film, and office results. The evidence tools search for passages, read the original text from TigerGraph, and follow reports to the events and people they describe. Claim history and resolution queries support source comparisons and time cutoffs.
+
+### How the agent decides what to do next
+
+The planner assigns a tool and scope to each requested fact. The agent inspects coverage and follows up when results are missing, ambiguous, or incomplete. Linked source records can trigger a pivot from an article result to claim resolution by authority and time. Verification checks that the evidence directly answers each fact. The agent returns supported portions as `partial` and abstains with `not_in_corpus` when the evidence establishes none of the request.
+
 ## Build the corpus graph
 
 Place the original Round 2 corpus and question files in `hackathon-resources-round2/` when setting up a fresh checkout. The technical brief is included in that directory.
@@ -39,7 +58,7 @@ Use the same two positional arguments for any question JSONL. Every input object
 
 The planner splits the question into requested facts and selects a tool for each. For structured questions, Python projects the selected answer from the matching graph rows, assembling complete lists and tied extrema. The verifier checks ambiguous projections and tests whether direct event fields answer the request. Gaps can trigger a search in the affected documents. Narrative answers use up to three contiguous graph excerpts and a second check against the question and the surrounding text. An empty keyword conjunction triggers a broader ranked search using the same entity words. A keyword rewrite can follow if the retrieved passages still lack support.
 
-For disputed facts, the controller follows source records to linked events and people, then reads their claim history together. The resolver applies the requested time mode and source authority to the selected predicates. The answer labels provisional values, cites revisions it discusses, and preserves explicit missing values. A structured event with linked claims can trigger this path. Explanations reuse verified claim passages and corroborating excerpts from the event article.
+For disputed facts, the controller follows source records to linked events and people, then reads their claim history together. The resolver applies the requested time mode and source authority to the selected predicates. The answer labels provisional values, cites revisions it discusses, and preserves explicit missing values. A structured event with linked claims can trigger this path. Explanations cite the records that establish an evidence gap and can add event article excerpts to corroborate resolved values.
 
 The status follows the verified facts. Full support yields `answered`, some support yields `partial`, and a targeted search or claim check that establishes none yields `not_in_corpus`. Empty lookups alone cannot prove a negative. The defaults allow 36 model attempts, 20 distinct tool calls, and 80 installed graph calls per question, including pagination. Model requests allow three retries and a 35-second timeout. Retries on a throttled endpoint record their backoff in the trace. The `ROUND2_*` settings in `.env.example` control these bounds. A budget or execution failure ends the run with a diagnostic.
 
@@ -63,7 +82,9 @@ Review the emitted fact checklist against each answer and its explanation. Recor
 
 ## Submission runs
 
-Run both splits from the same clean checkout and graph with the same model settings. Keep the run manifest and TigerGraph request log for each split, along with the build's `graph_counts.json`. Tag the commit identified by both manifests. Use `evaluation/submission_metrics.py` with the public adjudication, both manifests, the measured costs, and `--tag <tag>` to check provenance and generate `metrics.json`. Hidden accuracy stays null.
+Create an annotated tag on the clean commit, then run both splits from that commit with the same graph and model settings. Keep each run manifest and TigerGraph request log along with the build's `graph_counts.json`. Use `evaluation/submission_metrics.py` with the public adjudication, both manifests, the measured costs, and `--tag <tag>` to check provenance and generate `metrics.json`. Hidden accuracy stays null.
+
+The submission's `cost_usd_total: 0.0` for each split reflects the configured Gödel Machines Student tier's $0.00 pricing for DeepSeek V4.1 Flash. [Gödel Machines pricing](https://inference.goedelmachines.com/pricing)
 
 ## Corpus model
 

@@ -63,8 +63,31 @@ class AuditRegressions(unittest.TestCase):
                 {"metric": key, **money_value(v)} for key, v in (("budget", budget), ("gross", gross))]}
         rows = [film("A", "$3", "$10"), film("B", "$6", "$20"), film("C", "over $1", "$50")]
         ratios = next(r for r in film_views(result(rows), {}) if r[0] == "gross_budget_ratio_max")
-        self.assertEqual([(r["title"], r["ratio"]) for r in ratios[2]], [("A", "10/3"), ("B", "10/3")])
+        self.assertEqual([(r["title"], r["ratio"], r["exact_ratio"]) for r in ratios[2]],
+                         [("A", 3.3333, "10/3"), ("B", 3.3333, "10/3")])
         self.assertFalse(ratios[-1])
+
+    def test_exact_film_extrema_can_dominate_a_range(self):
+        def film(title, budget, gross):
+            return {"name": title, "release_raw": "1999", "money": [
+                {"metric": key, **money_value(v)} for key, v in (("budget", budget), ("gross", gross))]}
+
+        ranged = film("Ranged", "$4–$5", "$9–$10")
+        rows = [film("High", "$3", "$10"), film("High tie", "$6", "$20"), ranged, film("Low", "$4", "$3")]
+        views = {view: (values, complete) for view, _, values, _, complete in film_views(result(rows), {})}
+        for endpoint, titles, decimal, exact in (("max", ["High", "High tie"], 3.3333, "10/3"),
+                                                 ("min", ["Low"], 0.75, "3/4")):
+            values, complete = views["gross_budget_ratio_" + endpoint]
+            self.assertTrue(complete)
+            self.assertEqual([r["title"] for r in values], titles)
+            self.assertTrue(all((r["ratio"], r["exact_ratio"]) == (decimal, exact) for r in values))
+
+        rows = [ranged, film("Could tie", "$2", "$5")]
+        maximum = next(r for r in film_views(result(rows), {}) if r[0] == "gross_budget_ratio_max")
+        self.assertFalse(maximum[-1])
+        self.assertEqual([r["title"] for r in maximum[2]], ["Ranged", "Could tie"])
+        self.assertEqual((maximum[2][0]["ratio"], maximum[2][0]["exact_ratio"]),
+                         ([1.8, 2.5], ["9/5", "5/2"]))
 
     def test_count_distinct_awards_across_duplicate_reports(self):
         recipient = {"person_id": "p", "name": "A Person"}
@@ -82,13 +105,51 @@ class AuditRegressions(unittest.TestCase):
             term.update({key + "_state": "parsed", key + "s": [{"id": "neighbor", "name": "B Jones"}],
                          key + "_raw": "B Jones"})
         second = {**term, "start_date": "2004-01-01", "end_date": "2004-02-01"}
-        choices = structured_choices("office_succession", result([term, second]))
-        self.assertEqual(next(c.value for c in choices if c.view == "duration")["days"], 397)
+        overlapping = {**term, "start_date": "2000-02-01", "end_date": "2000-03-01"}
+        choices = structured_choices("office_succession", result([second, overlapping, term]))
+        duration = next(c.value for c in choices if c.view == "duration")
+        self.assertEqual((duration["days"], duration["years_approx"]), (397, 1.0869))
+        self.assertEqual(duration["terms"], [
+            {"from": "2000-01-01", "until": "2001-01-01", "days": 366, "years_approx": 1.0021},
+            {"from": "2000-02-01", "until": "2000-03-01", "days": 29, "years_approx": 0.0794},
+            {"from": "2004-01-01", "until": "2004-02-01", "days": 31, "years_approx": 0.0849},
+        ])
         both = next(c.value for c in choices if c.view == "predecessor_and_successor")
         self.assertEqual(both[0]["both_preceded_and_succeeded"], ["B Jones"])
         name = "John R. McKernan III (2004)"
         person, = names_in_value(name, lambda _: False, office=True, multiple=True).names
         self.assertEqual(name[person.start:person.end], "John R. McKernan III")
+
+    def test_athlete_format_binding_for_direct_and_redirected_careers(self):
+        for tool in ("athlete_results", "medal_results"):
+            for event_format in ("individual", ""):
+                with self.subTest(tool=tool, event_format=event_format):
+                    conn = Mock()
+                    conn.runInstalledQuery.return_value = [{
+                        "rows": [], "events": [], "series": [], "records": [], "appearances": [],
+                        "gaps": [], "candidates": [], "matched_events": 0, "matched": 0,
+                    }]
+                    settings = replace(self.agent.model.settings, followups=False)
+                    agent = Agent(conn, self.trace, Model(settings, self.trace))
+                    subject = "individual Olympic medals" if event_format else "all Olympic medals"
+                    agent.question = f"List {subject} for Dana Gray."
+                    output = {"parameters": [{"key": "name", "value": "Dana Gray"}], "view": "awards"}
+                    if event_format:
+                        output["parameters"].append({"key": "event_format", "value": event_format})
+
+                    def reply(stage, instructions, prompt, schema, usage):
+                        usage.report(2, 1)
+                        return output
+
+                    with patch.object(agent.model, "_generate", side_effect=reply) as generate:
+                        agent.structured_fact({"tool": tool, "request": agent.question})
+                    if tool == "athlete_results":
+                        self.assertIn("individual medals", generate.call_args.args[1])
+                    selected = next(s for s in reversed(self.trace.steps) if s["tool"] == "select_tool")
+                    self.assertEqual(selected["arguments"]["scope"], {"event_format": event_format} if event_format else {})
+                    call = conn.runInstalledQuery.call_args
+                    self.assertEqual(call.args, ("round2_athlete_results",))
+                    self.assertEqual(call.kwargs["params"]["event_format"], event_format)
 
     def test_medal_table_uses_summary_ahead_of_qualifying_results(self):
         body = ("Medalists\n\nResults table\n! | Gold: | ! | Silver: | ! | Bronze:\n"
