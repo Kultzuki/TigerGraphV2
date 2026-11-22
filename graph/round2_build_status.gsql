@@ -1,0 +1,4 @@
+CREATE OR REPLACE QUERY round2_build_status() FOR GRAPH $graphname SYNTAX v2 {
+    builds = SELECT b FROM Round2Build:b WHERE b.id == "corpus";
+    PRINT builds AS rows;
+}

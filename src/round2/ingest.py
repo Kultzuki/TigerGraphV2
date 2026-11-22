@@ -14,10 +14,13 @@ from time import sleep
 from pyTigerGraph import TigerGraphConnection
 from requests.exceptions import ConnectionError, HTTPError, Timeout
 
+from .claim_build import CLAIM_QUERY, EVIDENCE_BUILD, build_claim_layer, verify_claim_readback
 from .config import ROOT, Settings
 from .corpus import Document, read_corpus
 from .dataset import CorpusModel, Dataset
+from .evidence_tools import CLAIM_EVENTS_QUERY
 from .graph import GraphError, connect, ensure_graph, install_queries, installed_rows
+from .passages import INDEX_PATH, build_index
 from .tools import QUERY_NAMES
 from .trace import TraceRecorder
 
@@ -27,7 +30,7 @@ BUILD_ID = "corpus"
 EDGE_DECLARATION = re.compile(r"ADD DIRECTED EDGE (\w+) \(FROM (\w+), TO (\w+)\)")
 VERTEX_DECLARATION = re.compile(r'ADD VERTEX (\w+) \(PRIMARY_ID (\w+) STRING(?:, (.+?))?\)\s*'
                                 r'WITH primary_id_as_attribute="true"')
-MAX_PAYLOAD = 4_000_000
+MAX_PAYLOAD = 900_000
 AUDIT_BATCH = 2200
 UNDIRECTED_COUNTS = """    undirected_targets = SELECT t FROM start:s -(_:e)- :t
         WHERE getvid(s) <= getvid(t)
@@ -36,7 +39,8 @@ UNDIRECTED_COUNTS = """    undirected_targets = SELECT t FROM start:s -(_:e)- :t
 
 def schema_definitions() -> tuple[dict[str, str], dict[str, str], dict[str, tuple[str, str]]]:
     vertices, edges, endpoints = {}, {}, {}
-    for path in (GRAPH_DIR / "smoke_schema.gsql", GRAPH_DIR / "corpus_schema.gsql"):
+    for name in ("smoke_schema.gsql", "corpus_schema.gsql", "evidence_schema.gsql"):
+        path = GRAPH_DIR / name
         for source in path.read_text(encoding="utf-8").strip().rstrip(";").split(";"):
             source = source.strip()
             if vertex := VERTEX_DECLARATION.fullmatch(source.replace("\n", " ")):
@@ -97,29 +101,29 @@ def upsert(conn: TigerGraphConnection, payload: dict, expected: int, kind: str, 
 
 
 def reserve_build(conn: TigerGraphConnection, managed_vertices: Iterable[str], sha: str,
-                  dataset_sha: str) -> bool:
+                  dataset_sha: str, *, build_type: str = BUILD_TYPE) -> bool:
     def marker() -> list[dict]:
-        return conn.getVertices(BUILD_TYPE, limit=2)
+        return conn.getVertices(build_type, limit=2)
 
     def check(records: list[dict]) -> bool:
         if len(records) != 1 or records[0].get("v_id") != BUILD_ID:
             raise GraphError("TigerGraph returned an invalid corpus build marker.")
         attributes = records[0]["attributes"]
         if attributes.get("corpus_sha256") != sha or attributes.get("dataset_sha256") != dataset_sha:
-            raise GraphError(f"{conn.graphname} holds a different corpus build. Choose an empty TG_GRAPH "
+            raise GraphError(f"{conn.graphname} holds a different corpus build ({build_type}). Choose an empty TG_GRAPH "
                              "for a different corpus or data model.")
         return attributes.get("verified") is True
 
     if records := marker():
         return check(records)
     counts = conn.getVertexCount("*", realtime=True)
-    if any(counts.get(kind, 0) for kind in managed_vertices if kind != BUILD_TYPE):
+    if any(counts.get(kind, 0) for kind in managed_vertices if kind != build_type):
         if records := marker():
             return check(records)
         raise GraphError(f"{conn.graphname} already has corpus data without a build marker. "
                          "Choose an empty TG_GRAPH.")
     attributes = attribute_values({"corpus_sha256": sha, "dataset_sha256": dataset_sha, "verified": False})
-    upsert(conn, {"vertices": {BUILD_TYPE: {BUILD_ID: attributes}}}, 1, "vertices", new_vertex_only=True)
+    upsert(conn, {"vertices": {build_type: {BUILD_ID: attributes}}}, 1, "vertices", new_vertex_only=True)
     return check(marker())
 
 
@@ -210,7 +214,8 @@ def verify_passages(conn: TigerGraphConnection, trace: TraceRecorder, documents:
 
 
 def live_counts(conn: TigerGraphConnection, trace: TraceRecorder, schema: tuple[set[str], set[str]], graph: Dataset,
-                managed_vertices: set[str], managed_edges: set[str]) -> tuple[dict, dict]:
+                managed_vertices: set[str], managed_edges: set[str], *,
+                markers: tuple[str, ...] = (BUILD_TYPE,)) -> tuple[dict, dict]:
     vertices = conn.getVertexCount("*", realtime=True)
     # Traverse the graph for edge totals. REST++ edge statistics can lag acknowledged writes.
     rows = installed_rows(conn, trace, "round2_edge_counts", {})
@@ -218,7 +223,7 @@ def live_counts(conn: TigerGraphConnection, trace: TraceRecorder, schema: tuple[
     vertices = {kind: vertices.get(kind, 0) for kind in sorted(schema[0])}
     edges = {kind: edges.get(kind, 0) for kind in sorted(schema[1])}
     expected_vertices = {kind: len(graph.vertices.get(kind, {})) for kind in managed_vertices}
-    expected_vertices[BUILD_TYPE] = 1
+    expected_vertices.update(dict.fromkeys(markers, 1))
     wrong_vertices = {kind: (expected, vertices[kind]) for kind, expected in sorted(expected_vertices.items())
                       if vertices[kind] != expected}
     wrong_edges = {kind: (len(graph.edges.get(kind, ())), edges[kind])
@@ -230,7 +235,8 @@ def live_counts(conn: TigerGraphConnection, trace: TraceRecorder, schema: tuple[
 
 
 def install_tools(settings: Settings) -> dict:
-    queries = {name: (GRAPH_DIR / f"{name}.gsql").read_text(encoding="utf-8") for name in QUERY_NAMES}
+    queries = {name: (GRAPH_DIR / f"{name}.gsql").read_text(encoding="utf-8")
+               for name in (*QUERY_NAMES, CLAIM_EVENTS_QUERY, CLAIM_QUERY, "round2_document_passages", "round2_build_status")}
     with connect(settings) as conn:
         markers = conn.getVertices(BUILD_TYPE, limit=2)
         if (len(markers) != 1 or markers[0]["v_id"] != BUILD_ID
@@ -244,41 +250,60 @@ def install_tools(settings: Settings) -> dict:
 def build(settings: Settings, path: Path) -> dict:
     documents, checksum = read_corpus(path)
     graph = CorpusModel(documents).graph
-    dataset_sha = graph.fingerprint()
     vertex_ddl, edge_ddl, endpoints = schema_definitions()
     queries = {p.stem: p.read_text(encoding="utf-8") for p in sorted(GRAPH_DIR.glob("round2_*.gsql"))}
     managed_vertices = set(vertex_ddl) - {"Round2SmokeDocument"}
     parent = ROOT / "outputs"
     parent.mkdir(exist_ok=True)
-    directory = Path(mkdtemp(prefix="phase2-", dir=parent))
+    directory = Path(mkdtemp(prefix="phase4-", dir=parent))
+    evidence_ddl_sha = hashlib.sha256((GRAPH_DIR / "evidence_schema.gsql").read_bytes()).hexdigest()
+    claims, claim_audit = build_claim_layer(documents, graph, parent / "claim-cache", evidence_ddl_sha)
+    dataset_sha = graph.fingerprint()
+    claim_sha = claim_audit["dataset_sha256"]
+    report(directory / "claim_audit.json", claim_audit)
+    staged_index = directory / INDEX_PATH.name
+    index = build_index(staged_index, graph, checksum)
+    graph.vertices.update(claims.vertices)
+    graph.edges.update(claims.edges)
     report(directory / "coverage.json", graph.coverage.report())
-    print(f"Parsed {len(documents):,} documents. Build artifacts: {directory}", file=sys.stderr, flush=True)
-    trace = TraceRecorder("phase2-build", directory / "tigergraph.requests.jsonl")
+    print(f"Parsed {len(documents):,} documents and {claim_audit['claims']} source claims. "
+          f"Build artifacts: {directory}", file=sys.stderr, flush=True)
+    trace = TraceRecorder("phase4-build", directory / "tigergraph.requests.jsonl")
     with connect(settings) as conn:
         engine_version = conn.getVer()
         schema = ensure_schema(conn, vertex_ddl, edge_ddl)
-        previous = reserve_build(conn, managed_vertices, checksum, dataset_sha)
+        evidence_types = {"EvidenceClaim", EVIDENCE_BUILD}
+        previous = reserve_build(conn, managed_vertices - evidence_types, checksum, dataset_sha)
+        previous_claims = reserve_build(conn, evidence_types, checksum, claim_sha, build_type=EVIDENCE_BUILD)
         if any(edge.get("IsDirected") is False for edge in conn.getSchema(udts=False)["EdgeTypes"]):
             queries["round2_edge_counts"] = queries["round2_edge_counts"].replace(
                 "    // Count undirected edges if the selected graph has that type of edge.", UNDIRECTED_COUNTS)
         install_queries(conn, queries)
+        print("Installed graph queries. Loading corpus vertices.", file=sys.stderr, flush=True)
         upload_vertices(conn, graph)
         print("Uploaded corpus vertices. Loading relationships.", file=sys.stderr, flush=True)
         upload_edges(conn, graph, endpoints)
         print("Uploaded corpus vertices and edges. Checking the live graph.", file=sys.stderr, flush=True)
         total, relationships_sha = verify_relationships(conn, trace, graph, endpoints)
         passage_checks = verify_passages(conn, trace, documents)
-        vertices, edges = live_counts(conn, trace, schema, graph, managed_vertices, set(edge_ddl))
-        if not previous:
-            upsert(conn, {"vertices": {BUILD_TYPE: {BUILD_ID: attribute_values({"verified": True})}}},
-                   1, "vertices")
+        claim_checks = verify_claim_readback(conn, trace, graph)
+        vertices, edges = live_counts(conn, trace, schema, graph, managed_vertices, set(edge_ddl),
+                                      markers=(BUILD_TYPE, EVIDENCE_BUILD))
+        markers = {kind: {BUILD_ID: attribute_values({"verified": True})}
+                   for kind, verified in ((BUILD_TYPE, previous), (EVIDENCE_BUILD, previous_claims)) if not verified}
+        if markers:
+            upsert(conn, {"vertices": markers}, len(markers), "vertices")
+    staged_index.replace(INDEX_PATH)
     report(directory / "graph_counts.json", {
         "graph": settings.graph, "engine_version": engine_version, "corpus_sha256": checksum,
-        "dataset_sha256": dataset_sha, "relationship_sha256": relationships_sha,
+        "dataset_sha256": dataset_sha, "claim_dataset_sha256": claim_sha, "relationship_sha256": relationships_sha,
         "vertices": vertices, "edges": edges, "verified_relationships": total,
-        "live_passage_text_checks": passage_checks,
+        "live_passage_text_checks": passage_checks, "live_claim_readbacks": claim_checks,
     })
     return {"graph": settings.graph, "engine_version": engine_version, "documents": vertices["Document"],
             "corpus_sha256": checksum, "previous_verified_build": previous, "artifacts": str(directory),
             "graph_counts": str(directory / "graph_counts.json"), "verified_relationships": total,
-            "relationship_sha256": relationships_sha}
+            "relationship_sha256": relationships_sha, "previous_verified_claims": previous_claims,
+            "claim_audit": str(directory / "claim_audit.json"), "claim_sources": claim_audit["source_records"],
+            "claims": claim_checks, "claim_cache_hits": claim_audit["cache_hits"],
+            "passage_index": {**index, "path": str(INDEX_PATH)}}

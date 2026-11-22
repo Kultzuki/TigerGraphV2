@@ -21,6 +21,7 @@ ADD VERTEX EventRecord (PRIMARY_ID id STRING, doc_id STRING, event_id STRING, so
     winning_label STRING, prev_raw STRING, next_raw STRING, competitors INT, competitors_state STRING,
     competitors_unit STRING, competitors_secondary INT, competitors_secondary_unit STRING,
     unit_passage STRING, unit_start INT, unit_end INT, unit_text STRING,
+    participation_passage STRING, participation_start INT, participation_end INT, participation_text STRING,
     nations INT, nations_state STRING, teams INT, teams_state STRING, teams_unit STRING)
     WITH primary_id_as_attribute="true";
 ADD VERTEX MedalAward (PRIMARY_ID id STRING, event_id STRING, color STRING, award_kind STRING)
@@ -41,7 +42,7 @@ ADD VERTEX FilmCredit (PRIMARY_ID id STRING, doc_id STRING, role STRING, name ST
     start_offset INT, end_offset INT) WITH primary_id_as_attribute="true";
 ADD VERTEX FilmMoney (PRIMARY_ID id STRING, doc_id STRING, metric STRING, state STRING,
     currency STRING, currency_mark STRING, currency_state STRING, amount_min DOUBLE, amount_max DOUBLE,
-    qualifier STRING) WITH primary_id_as_attribute="true";
+    amount_min_decimal STRING, amount_max_decimal STRING, qualifier STRING) WITH primary_id_as_attribute="true";
 ADD VERTEX Office (PRIMARY_ID id STRING, name STRING, name_key STRING)
     WITH primary_id_as_attribute="true";
 ADD VERTEX OfficeTerm (PRIMARY_ID id STRING, doc_id STRING, slot INT, office_basis STRING,
@@ -53,6 +54,7 @@ ADD VERTEX OfficeTerm (PRIMARY_ID id STRING, doc_id STRING, slot INT, office_bas
 ADD DIRECTED EDGE DocumentHasPassage (FROM Document, TO Passage);
 ADD DIRECTED EDGE PassageHasField (FROM Passage, TO InfoboxField);
 ADD DIRECTED EDGE DocumentDescribesGames (FROM Document, TO GamesEdition);
+ADD DIRECTED EDGE NextGamesEdition (FROM GamesEdition, TO GamesEdition);
 ADD DIRECTED EDGE GamesHasEvent (FROM GamesEdition, TO Event);
 ADD DIRECTED EDGE SeriesHasEvent (FROM EventSeries, TO Event);
 ADD DIRECTED EDGE DocumentHasRecord (FROM Document, TO EventRecord);

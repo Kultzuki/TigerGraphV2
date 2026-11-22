@@ -47,8 +47,9 @@ class StructuredToolTests(unittest.TestCase):
         payload = {"rows": [vertex("same-award", event_id="event", color="gold")],
                    "claims": [first, second], "recipients": [], "claim_fields": []}
         event = {"id": "event", "year": 2012, "season": "Summer", "sport": "canoeing",
-                 "event_name": "k-2 1000 m", "gender": "men",
-                 "records": [{"doc_id": "first"}, {"doc_id": "second"}], "references": []}
+                 "event_name": "k-2 1000 m", "gender": "men", "series_id": "series", "event_format": "pair",
+                 "records": [{"doc_id": "first", "source_label": "Men's K-2 1000 metres"},
+                             {"doc_id": "second", "source_label": "Men's K-2 1000 metres"}], "references": []}
         awards, gaps, _ = _podium_page(payload, [event], "gold")
         self.assertFalse(gaps)
         self.assertEqual(len(awards), 1)
@@ -71,7 +72,8 @@ class StructuredToolTests(unittest.TestCase):
         ref = {"doc_id": "doc", "field_key": "competitors", "text": "20 (10 pairs)"}
         event = {"id": "event", "series_id": "series", "year": 2012, "season": "Summer",
                  "sport": "canoeing", "event_name": "k-2 1000 m", "gender": "men",
-                 "records": [{"doc_id": "doc", "competitors_state": "reported", "competitors": 20,
+                 "records": [{"doc_id": "doc", "source_label": "Men's K-2 1000 metres",
+                              "competitors_state": "reported", "competitors": 20,
                               "competitors_unit": "competitors", "competitors_secondary": 10,
                               "competitors_secondary_unit": "pair", "references": [ref]}]}
         row, gap = _measure(event, "competitors", "pair")

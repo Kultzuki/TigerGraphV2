@@ -136,9 +136,9 @@ Run    question → typed plan → installed GSQL tools → evidence checks → 
 | 1 Foundation | Complete | `./build.sh tests/fixtures/smoke_corpus.jsonl` passed with working credentials on Savanna Database-1 / Workspace-1, graph `Round2Dev`, engine **4.2.6**. The installed `round2_smoke_lookup` returned one row for `Q303623` with the expected title “Canoeing at the 2012 Summer Olympics – Men's K-2 1000 metres”. The [answer trace](outputs/phase1-sb8w_3ad/answers_smoke.jsonl) and [request log](outputs/phase1-sb8w_3ad/tigergraph.requests.jsonl) matched on every query field, including invocation `7e292d0c-1ed0-4c7a-84ec-8f0e4685a396` at `2026-11-22T09:24:38.879877+00:00`. Local outputs are gitignored and the build regenerates them. `.venv/bin/python -m unittest discover -s tests -v` passed all 7 tests. `uv lock --check --offline --cache-dir .uv-cache` passed. Both root scripts exit 2 with usage when called without arguments. Phase 2 can extend `build.sh` using `src/round2/graph.py`, `src/round2/trace.py` and the workspace configuration. The Phase 1 loader reads one document. |
 | 2 Ingestion | Complete | The [reviewed build](#reviewed-build-for-phase-4) on `Round2DevV2` contains all 3,530 documents and 220,605 verified relationships. |
 | 3 GSQL tools | Complete | All 26 live acceptance cases passed at both page sizes on `Round2DevV2`. The validator reconciled 42 initial and 31 repeat TigerGraph calls. Use the [reviewed build](#reviewed-build-for-phase-4) for Phase 4. |
-| 4 Passage and claim evidence | Pending | |
-| 5 Agent | Pending | |
-| 6 Public evaluation | Pending | |
+| 4 Passage and claim evidence | Complete | On `Round2DevV2`, the build indexed 18,971 passages and verified 108 claims from all 39 source records. All 16 live evidence cases and the Phase 1–3 regressions passed. See the [Phase 4 handoff](#phase-4-handoff). |
+| 5 Agent | Complete | On `Round2DevV2`, eight natural-language CLI fixtures produced six `answered`, one `partial`, and one `not_in_corpus`. The validator reconciled 32 model calls and 21 TigerGraph invocations. See the [Phase 5 handoff](#phase-5-handoff). |
+| 6 Public evaluation | Complete | All 50 rows passed the validator. The recommended configuration scored 37/50 fully correct, up from 16/50. See the [Phase 6 handoff](#phase-6-handoff). |
 | 7 Submission | Pending | |
 
 ## Reviewed build for Phase 4
@@ -222,3 +222,187 @@ The live run produced eight `answered`, two `partial`, and one `not_in_corpus` r
 `src/round2/tools.py` exposes `StructuredTools`, `EventScope`, and `PersonSelector`. `round2_events` supplies distinct event lookups, lists, comparison groups, and series observations. `round2_medal_results` traverses awards and claims and groups their distinct award IDs by NOC. The other endpoints are `round2_athlete_results`, `round2_film_relationships`, and `round2_office_succession`. `ToolResult` carries `rows` with `references`, `coverage` for the scoped enumeration and evidence gaps, and a `summary` for derived values. Count and trend tools consume every page before computing extrema. An explicit `events` offset returns one page with a continuation offset when more rows remain.
 
 The structured runner accepts JSONL with `qid`, `tool`, and `arguments`. It emits the submission answer schema and a per-run request log. The graph tools read Phase 2's parsed infobox evidence. Body-only facts, incompletely parsed team rosters, and time-sensitive LA 2028 claims require passage or claim evidence in Phase 4. Phase 5 will choose tools from question text and use coverage to decide whether to follow up or return a partial answer.
+
+## Phase 4 handoff
+
+### Live build and extraction audit
+
+Run from the workspace root with the verified Savanna deployment configured in `.env`.
+
+```sh
+mkdir -p outputs/phase4-verification
+TG_GRAPH=Round2DevV2 ./build.sh hackathon-resources-round2/corpus.jsonl > outputs/phase4-verification/build.json
+shasum -a 256 outputs/passages.sqlite3 > outputs/phase4-verification/passage_index.sha256
+TG_GRAPH=Round2DevV2 ./build.sh hackathon-resources-round2/corpus.jsonl > outputs/phase4-verification/build_repeat.json
+shasum -a 256 -c outputs/phase4-verification/passage_index.sha256
+```
+
+The initial build passed on TigerGraph 4.2.6. It indexed 18,971 original passages from 3,530 documents and read back 108 claims across all 39 LA 2028 source records. The audit checked every claim attribute and its original passage, four additional corpus passage samples, 108 source-to-claim edges, 112 subject links, 22 underlying claim links, and 10 supersession links. The link audit had zero unmatched dependencies. All preexisting vertex and edge type counts matched the reviewed export. The combined graph has 133,392 vertices and 220,965 verified relationships. [Build manifest](outputs/phase4-verification/build.json), [live counts](outputs/phase4-taipgitr/graph_counts.json), [claim audit](outputs/phase4-taipgitr/claim_audit.json).
+
+The repeat passed with `previous_verified_build: true`, `previous_verified_claims: true`, and all 39 extraction cache hits. `cmp outputs/phase4-taipgitr/graph_counts.json outputs/phase4-pu5wxegf/graph_counts.json` confirmed byte-identical count exports. The FTS5 file passed its saved SHA-256 check. [Repeat manifest](outputs/phase4-verification/build_repeat.json), [repeat audit](outputs/phase4-pu5wxegf/claim_audit.json).
+
+The corpus and base dataset retain the checksums in the reviewed build. The claim dataset SHA-256 is `97ce5fe7c9beee6e62d9030e92e84b83207acca92dcfa59a6782dd0256d6561b`. The combined relationship SHA-256 is `17270b8a9a387db39d383faa299815a1ab3050d0f660fcda6f7b5a85a5e7eeed`. The local deterministic extraction model recognizes the supplied source formats. Its cache key includes source ID, title and text digest, the schema version and DDL digest, model settings and implementation digest, and the synthetic event catalog digest. The graph records a separate verified marker for the claim dataset, so a Phase 3 graph can be upgraded with its base fingerprint intact.
+
+### Live evidence checks
+
+```sh
+TG_GRAPH=Round2DevV2 ./run.sh --structured tests/fixtures/phase4_requests.jsonl outputs/phase4-verification/evidence.jsonl > outputs/phase4-verification/evidence_run.json
+.venv/bin/python tests/validate_phase4.py outputs/phase4-verification/evidence_run.json
+```
+
+The validator checked 16 live cases with 12 `answered` and four `not_in_corpus`. It reconciled all 21 TigerGraph invocations with the trace and checked the original citation spans against the decoded corpus. [Evidence run manifest](outputs/phase4-verification/evidence_run.json).
+
+| Check | Live result |
+|---|---|
+| Narrative body evidence | Title-weighted FTS5 identified a passage from `SYN-LA28-076`. The TigerGraph read returned the source sentence explaining that coastal fog reduced visibility below the required minimum and delayed the opening round by ninety minutes. |
+| Revised podium and stale report | The 21:07 PDT scoreboard showed Aurélien Bouchardy third (`S011`). The photo-finish jury placed Sipho Asante-Mensah third, effective at 22:15 PDT (`S031`). The later blog (`S016`) repeated the earlier board and was classified `stale`. |
+| Publication cutoff and valid time | At 21:08 PDT the board observation was `provisional` in `valid_at` and still unpublished in `known_by`. It entered `known_by` at the inclusive 21:09 publication cutoff. A later signed table-tennis log also established an earlier actual start of 18:32 PDT. |
+| Missing official values | The timing jury left the 9,000 m split unresolved (`S019`). The pacing projection (`S018`) stayed in context. The archery incident audit (`S028`) left the pause duration unresolved despite two estimates. |
+| Predicate authority and other effective dates | The entry snapshot supported 42 registered slots, and the participation certificate supported 40 starters. The binding heat bulletin superseded the stale triathlon ticket time. The transfer notice kept Denmark in effect before 1 February 2029 and Norway from that date. |
+
+### Phase 1–3 regression checks
+
+```sh
+TG_GRAPH=Round2Dev ./build.sh --smoke tests/fixtures/smoke_corpus.jsonl > outputs/phase4-verification/smoke.json
+.venv/bin/python - <<'PY'
+import json
+from pathlib import Path
+source = Path('tests/fixtures/phase3_requests.jsonl')
+repeat = Path('outputs/phase4-verification/phase3_repeat_requests.jsonl')
+with repeat.open('w', encoding='utf-8') as stream:
+    for line in source.read_text(encoding='utf-8').splitlines():
+        row = json.loads(line)
+        row['arguments']['page_size'] = 128
+        stream.write(json.dumps(row, ensure_ascii=False) + '\n')
+PY
+TG_GRAPH=Round2DevV2 ./run.sh --structured tests/fixtures/phase3_requests.jsonl outputs/phase4-verification/phase3.jsonl > outputs/phase4-verification/phase3_run.json
+.venv/bin/python tests/validate_phase3.py outputs/phase4-verification/phase3_run.json
+TG_GRAPH=Round2DevV2 ./run.sh --structured outputs/phase4-verification/phase3_repeat_requests.jsonl outputs/phase4-verification/phase3_repeat.jsonl > outputs/phase4-verification/phase3_repeat_run.json
+.venv/bin/python tests/validate_phase3.py outputs/phase4-verification/phase3_repeat_run.json
+.venv/bin/python -m unittest discover -s tests -v
+uv lock --check --offline --cache-dir .uv-cache
+git diff --check
+```
+
+The Phase 1 smoke query returned `Q303623` on `Round2Dev` and reconciled invocation `540e3559-90ab-423f-a10d-77bc4ee8ad0e` with the saved request record. The full build and its repeat checked Phase 2 counts, relationships, and passage spans. Both Phase 3 runs passed 26 cases, with 19 `answered`, six `partial`, and one `not_in_corpus` each. Answer rows, explanations, coverage, and citations matched the reviewed baseline. The validator reconciled 42 and 31 TigerGraph invocations. All 30 unit tests passed, including the 23 baseline tests and an audit of the event and person links and publication times for all 39 source records. The offline lock and diff checks passed. A fresh copy of the source, tests, and corpus also passed `uv sync --locked --offline --cache-dir /Users/gifty/Coding/TigerGraph/.uv-cache` and the same 30 tests. [Smoke manifest](outputs/phase4-verification/smoke.json), [Phase 3 run](outputs/phase4-verification/phase3_run.json), [page-size 128 run](outputs/phase4-verification/phase3_repeat_run.json).
+
+### Interfaces and remaining gaps
+
+`EvidenceTools` exposes `search_passages` and `passages_by_id` for lexical discovery, scoped follow-ups, and original passages. Candidates carry stable IDs. `round2_passages_by_id` returns the graph's passage, title, and build checksum. `claim_history` uses the installed `round2_claim_history` query by event, person, or source document. `resolve_claim` evaluates the requested predicate and qualifier in `current`, `known_by`, or `valid_at` mode. Its summary identifies the chosen or limiting claims. Keep `provisional` distinct from a confirmed value, and use the limiting passages to explain `unresolved`. Use source-status and disposition fields when explaining conflicting reports.
+
+Date-only observations have day precision. A cutoff inside that day may remain unresolved until the observation can be placed before it. Undated claims can appear in current and known-by evidence and may leave a valid-at lookup unresolved. Extraction covers the 39 supplied source records. The other corpus documents supply event identity, structured results, or retrieved narrative context. Phase 5 still needs question planning, selection of the supporting passages, and the general answer loop. Phase 6 will measure lexical retrieval coverage and evaluate targeted follow-ups.
+
+## Phase 5 handoff
+
+### Phase 4 review
+
+Two resolver corrections preceded the agent implementation. The late-report check now recognizes agreement when a report names the same athlete and the jury adds an NOC. It still classifies a repeated, superseded placing as stale. Cutoff validation now checks the UTC instant. A local date near 1 January 1970 can otherwise reach TigerGraph as a negative timestamp, which the history query reserves for an open cutoff. The regressions cover same-name agreement in both individual placings and medal lists, and offsets on either side of the epoch.
+
+```sh
+mkdir -p outputs/phase5-review
+./run.sh --structured tests/fixtures/phase4_requests.jsonl outputs/phase5-review/reviewed-evidence.jsonl > outputs/phase5-review/reviewed-run.json
+.venv/bin/python tests/validate_phase4.py outputs/phase5-review/reviewed-run.json
+./run.sh --structured tests/fixtures/phase3_requests.jsonl outputs/phase5-review/structured.jsonl > outputs/phase5-review/structured-run.json
+.venv/bin/python tests/validate_phase3.py outputs/phase5-review/structured-run.json
+```
+
+All 16 live evidence cases passed, including the original passage spans and all 21 TigerGraph invocations. The shared tool dispatch also passed the 26 Phase 3 regression cases and reconciled their 42 graph calls. The graph schema, stored claims, and extraction fingerprint are compatible with the Phase 4 build. Passage reads now expose the source document kind so the agent can distinguish an article from a source record. [Phase 4 regression manifest](outputs/phase5-review/reviewed-run.json), [Phase 3 regression manifest](outputs/phase5-review/structured-run.json)
+
+### Natural-language acceptance run
+
+Use the verified corpus graph and local FTS5 index. Configure the model keys listed in `.env.example`. The acceptance run used Gödel Machines' `deepseek/deepseek-v4.1-flash` with forced, schema-constrained function calls, temperature zero, and thinking disabled. The publicly distributed question sets remain reserved for their evaluation phases.
+
+```sh
+mkdir -p outputs/phase5-verification
+TG_GRAPH=Round2DevV2 ./run.sh tests/fixtures/phase5_questions.jsonl outputs/phase5-verification/acceptance.jsonl > outputs/phase5-verification/acceptance-run.json
+.venv/bin/python tests/validate_phase5.py outputs/phase5-verification/acceptance-run.json
+.venv/bin/python -m unittest discover -s tests -v
+uv lock --check --offline --cache-dir .uv-cache
+git diff --check
+```
+
+| CLI check | Verified outcome |
+|---|---|
+| Direct value and complete list | *Swades* runs 195 minutes (`Q1759650`). The Paris archery list contains five distinct events and cites all five event articles. |
+| Disputed placing | The event lookup identified the men's 100 m final. Its history returned 20 claims. The controller used the returned predicate and qualifier to resolve third place across three claims. The photo-finish jury confirmed Sipho Asante-Mensah. The explanation identifies the superseded scoreboard and the stale spectator report. |
+| Partly answerable | The timing jury confirmed Caleb Tolliver's 26:28.42 finish. Its missing 9,000 m split stayed unresolved. Both findings cite `SYN-LA28-S019`. |
+| Unsupported | Three searches for the camera serial number in *Swades* yielded no supporting passage. The result was `not_in_corpus` with empty citations. |
+| Narrative follow-up | The initial all-terms query returned zero passages. Retaining the entity words and relaxing to an any-term ranking returned the article. The code matched the coastal-fog explanation at offsets 827–941 in `SYN-LA28-076` and the verifier checked the quote in context. |
+| Publication cutoff | At the inclusive 21:09 PDT cutoff, the available scoreboard placed Aurélien Bouchardy third. The answer is marked provisional and cites only `SYN-LA28-S011`. |
+| Explicit negative | The shooting jury explicitly recorded no equipment penalties. The answer is JSON `false` with `SYN-LA28-S009` as evidence. |
+
+The eight rows produced six `answered`, one `partial`, and one `not_in_corpus`. The validator checked the answer schema, facts, citations, quote offsets and per-question token sums. All 21 TigerGraph steps matched the request log, including invocation IDs, UTC timestamps, query parameters, row counts and timings. The 32 model calls used 25,225 input and 2,150 output tokens. The run took 46.546 seconds. All 36 unit tests and the offline lock and diff checks passed. [Run metadata](outputs/phase5-verification/acceptance-run-smqh2mpd/run.json), [archived answers](outputs/phase5-verification/acceptance-run-smqh2mpd/answers.jsonl), [TigerGraph log](outputs/phase5-verification/acceptance-run-smqh2mpd/tigergraph.requests.jsonl)
+
+### Interfaces and remaining failure modes
+
+`runner.py` isolates question text from IDs and evaluator fields, publishes completed JSONL atomically, and saves a separate run directory. `model.py` validates the forced function response and records usage for every attempt. `agent.py` tracks requested facts, reads coverage, and dispatches the existing graph and retrieval tools. `answer_views.py` builds citable values from graph rows and complete groupings. Model selections index these values or original passage excerpts. The run manifest records the model, limits, counts, and paths. Operational failures exit nonzero and preserve the failing trace.
+
+- Lexical follow-ups inspect a bounded set of passages. Paraphrases, an unresolved alias, or evidence spread across several passages can still lead to an abstention. A narrative fact currently needs one independently sufficient passage.
+- Planning and semantic verification depend on the model. A missed subquestion, wrong time mode, or overly narrow graph filter can miss supported facts. When an entity lookup is broad, the chooser sees at most 32 claim subjects. Film detail choices cover the first 12 matching films. The complete film-title and event lists use the full graph result.
+- The resolver covers the predicates, qualifiers and source records extracted in Phase 4. Unavailable official values and equally ranked disagreements remain unresolved. Counts and extrema depend on the underlying graph coverage and units.
+
+## Phase 6 handoff
+
+### Scoring and input isolation
+
+`evaluation/public_eval.py` projects the distributed public file to question text and IDs for the runner. The IDs correlate output and traces. The evaluator reads the published statuses, answers, notes, and reference IDs. It prepares a fact checklist and scores a human review tied to the answer by a fingerprint of its status, answer, explanation, and citations. The hidden set was reserved for Phase 7.
+
+A fully correct answer matches the published status and all facts in the checklist, with complete lists and no extra items in the strict key comparison. Review accepts equivalent wording, title variants, case, units and timezone conversions. It checks ordering where position has meaning, such as succession. A list record is one fact. Each edition observation and each trend endpoint are separate facts. Prose is assessed clause by clause against the published key with its source and time qualifications. A correct abstention gives the appropriate status and avoids asserting an unsupported fact. Source-verified list items absent from the published key are counted separately from incorrect or out-of-scope items.
+
+The validator checks question text and order, all output fields, citations and quoted offsets against the corpus, timestamped graph invocation IDs, per-attempt token sums, and timings. All generated rows require a TigerGraph call. The strict public score counts execution failures in the 50-question denominator. Citation recall measures labeled documents cited. Retrieval recall measures labeled documents returned in the agent's evidence tools before citation selection. Full multi-document coverage counts questions where every labeled document is present.
+
+### Baseline and measured fixes
+
+The Phase 5 CLI stopped on the first question because it selected an athlete lookup without a named athlete. The baseline was then run one question per invocation. Savanna initially redirected the installed endpoints to its workspace-status page. After Workspace-1 resumed, a read-only query confirmed readiness. Throttled baseline requests were retried serially. The 47 generated rows and three failed traces were independently validated. Baseline p95 covers the generated rows and reflects mixed isolated-run concurrency and retries.
+
+| Public run | Generated | Fully correct | Fact units | Exact lists | Correct abstentions | Incorrect or out-of-scope items | Total model tokens | p95 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Phase 5 baseline | 47/50 | 16/50 (32%) | 56/167 | 3/20 | 3/4 | 25 | 250,751 | 45.804 s |
+| Structured projections and typed source authority | 50/50 | 29/50 (58%) | 106/167 | 12/20 | 4/4 | 124 | 188,237 | 32.474 s |
+| Series recovery, source traversal, multi-passage verification and reranking | 50/50 | 34/50 (68%) | 145/167 | 16/20 | 3/4 | 4 | 171,992 | 16.557 s |
+| Recommended configuration with projection and alias safeguards | 50/50 | 37/50 (74%) | 150/167 | 17/20 | 4/4 | 0 | 186,801 | 19.877 s |
+
+The first changes compute repeated winners from linked recipients and event-series IDs, filter awards by delegation and color, compute distinct delegation counts, and retain structured lists when a passage supports only one item. The second changes preserve the requested series and metric, traverse the same office for succession, check contiguous excerpts together, and follow source records to their events through the installed `round2_claim_events` query. The new query uses the verified Phase 4 corpus graph and ships with both a full build and `./build.sh --install-tools`. The final changes apply release filters to the film projection, check whether direct event fields answer the requested fact, and recover aliases for gender-only event labels. The final run restored all four correct abstentions and recovered the release shortlist, the requested winner identity, and both venue assignments.
+
+The same top-20 lexical probe returned every labeled source for 21/32 multi-document questions with BM25 and 23/32 with the document-diversity reranker. Mean multi-document recall increased from 83.00% to 85.15% at the same evidence budget. The reranker is used for broad follow-up searches. Exact and document-scoped searches retain the BM25 ordering. [Retrieval probe](outputs/phase6/retrieval-probe.json).
+
+Two career answers include additional team medals supported by the corpus. The published lists omit Simone Biles's Paris team gold and Teddy Riner's Tokyo mixed-team gold. Strict list scores record these differences. The corpus-grounded runtime keeps the linked awards. [Public baseline score](outputs/phase6/baseline.score.json), [first candidate score](outputs/phase6/candidate-v1.score.json), [second candidate score](outputs/phase6/candidate-v2.score.json), [recommended run score](outputs/phase6/freeze-candidate.score.json).
+
+### Matched configuration checks
+
+Ten public questions covered a series, a film comparison, succession, narrative quotes, an absent event, indirect evidence, and source conflicts. The three configurations used the same question file, DeepSeek V4.1 Flash, and the same code from the second candidate. Recovery changes the response to evidence gaps. Required graph traversals, including claim resolution and succession, run in both modes.
+
+| Configuration | Fully correct | Fact units | Correct abstentions | Complete multi-document retrieval | Model tokens | p95 |
+|---|---:|---:|---:|---:|---:|---:|
+| Follow-ups off, thinking off | 5/10 | 20/26 | 1/2 | 5/7 | 26,229 | 16.360 s |
+| Follow-ups on, thinking off | 6/10 | 18/26 | 1/2 | 6/7 | 42,972 | 19.627 s |
+| Follow-ups on, thinking on | 5/10 | 22/26 | 1/2 | 7/7 | 97,934 | 348.444 s |
+
+Follow-ups recovered an indirect film credit that the initial read missed. This trial gained one fully correct answer and complete retrieval on one more multi-document question at higher token cost. Fact counts favored the single-pass run because it captured the conflicting incident estimates. Thinking on yielded more fact units and retrieved more evidence, with fewer fully correct rows, more than twice the tokens, and a much higher p95. Small paired runs also showed plan variation at temperature zero. Treat the differences as measurements on this cohort. [Follow-ups off](outputs/phase6/cohort-single.score.json), [follow-ups on](outputs/phase6/cohort-followups.score.json), [thinking on](outputs/phase6/cohort-thinking.score.json).
+
+### Fresh questions and regressions
+
+The six new CLI cases checked an absent edition, bronze medalists in two similarly named events, publication cutoffs on either side of a schedule revision, a stale ticket, and a penalty assumed by the question. The first run passed four cases and exposed a label mismatch in the two time lookups. The corpus represents some events by gender alone in the title suffix. Alias recovery now accepts the explicit sport as that label when the other scope filters still apply. Both cutoff rechecks passed after the fix. The earlier cutoff returned the published evening schedule. The later cutoff returned the binding morning reschedule. The ticket carried the superseded time, and the shooting jury confirmed no penalty.
+
+The six fresh questions and the two focused rechecks reconciled 37 and 10 TigerGraph invocations. The structured and evidence regression suites passed 26 and 16 live cases, reconciling 42 and 21 invocations. All 43 unit tests passed. The offline lock check and `git diff --check` passed. [Fresh question manifest](outputs/phase6/fresh-fixtures.run.json), [cutoff recheck manifest](outputs/phase6/cutoff-recheck.run.json), [structured regression](outputs/phase6/structured-regression.run.json), [evidence regression](outputs/phase6/evidence-regression.run.json).
+
+### Recommended configuration
+
+Use Gödel Machines `deepseek/deepseek-v4.1-flash` at temperature zero, with thinking off, evidence-triggered follow-ups on, and the document-diversity reranker for broad search. Keep the 36-model-attempt, 20-tool-call, and 80-graph-call limits, three provider retries, and the 90-second model timeout. Use the verified `Round2DevV2` graph on TigerGraph 4.2.6 and the corpus checksum recorded above. Reinstall `round2_claim_events` alongside the other installed queries in the judge-ready build. [Provider model settings](https://inference.goedelmachines.com/docs).
+
+```sh
+TG_GRAPH=Round2DevV2 ROUND2_MODEL=deepseek/deepseek-v4.1-flash \
+  ROUND2_THINKING=false ROUND2_FOLLOWUPS=true ROUND2_PASSAGE_RANK=diverse \
+  ROUND2_RETRIES=3 ROUND2_MODEL_TIMEOUT=90 ROUND2_MAX_MODEL_CALLS=36 \
+  ROUND2_MAX_TOOL_CALLS=20 ROUND2_MAX_GRAPH_CALLS=80 \
+  ./run.sh outputs/phase6/public_questions.jsonl outputs/phase6/public-recheck.jsonl > outputs/phase6/public-recheck.run.json
+```
+
+The recommended run validated 37 `answered`, six `partial`, and seven `not_in_corpus` responses. It reconciled 172 model attempts and 138 TigerGraph invocations. It used 170,425 input and 16,376 output tokens and took 495.569 seconds. The tools returned every labeled document on 29/32 multi-document questions, with 94.01% mean recall. The final citations covered every labeled document on 22/32, with 77.40% mean recall. [Public answers](outputs/phase6/freeze-candidate.jsonl), [run manifest](outputs/phase6/freeze-candidate.run.json), [request log](outputs/phase6/freeze-candidate-run-1_ramf81/tigergraph.requests.jsonl), [fact adjudication](outputs/phase6/freeze-candidate.adjudication.jsonl).
+
+A separate valid-time guard for preliminary claims was added after the measured run started and passed a focused unit test at the validity boundary. The 50 public plans used current and publication-cutoff modes. The source manifests allow the public run and the current freeze recommendation to be checked independently. [Public-run source hashes](outputs/phase6/public-run-source.sha256), [recommended source hashes](outputs/phase6/freeze-source.sha256).
+
+### Remaining weaknesses
+
+The 13 strict misses cover four scope errors, three ingestion gaps, three entity-resolution errors, and one each in verification, formatting, and authority. The scope tally includes both source-supported medals omitted from the public key. Some participation extrema remain partial because coverage gaps could change the result. Questions that refer to a source without naming its event can still select the wrong edition or miss the linked authority. The financial comparison and an ambiguous succession chain also remain unreliable. Use these cases in the Phase 7 rehearsal alongside the normal clean-build and trace checks.
+- Questions exceeding a call limit, repeated model failures, and unavailable graph endpoints take the execution-error path. The run directory keeps completed rows and the failure trace for diagnosis. Public-set accuracy, follow-up ablations, and model-cost tuning belong to Phase 6.

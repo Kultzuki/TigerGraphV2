@@ -1,0 +1,14 @@
+ADD VERTEX Round2EvidenceBuild (PRIMARY_ID id STRING, corpus_sha256 STRING, dataset_sha256 STRING,
+    verified BOOL) WITH primary_id_as_attribute="true";
+ADD VERTEX EvidenceClaim (PRIMARY_ID id STRING, doc_id STRING, passage_id STRING,
+    predicate_key STRING, qualifier STRING, value_json STRING, source_name STRING, source_type STRING,
+    claim_status STRING, published_at STRING, published_epoch INT, observed_at STRING,
+    effective_from STRING, effective_until STRING, valid_from_epoch INT, valid_until_epoch INT,
+    start_offset INT, end_offset INT, evidence_text STRING) WITH primary_id_as_attribute="true";
+
+ADD DIRECTED EDGE DocumentHasEvidenceClaim (FROM Document, TO EvidenceClaim);
+ADD DIRECTED EDGE EventHasEvidenceClaim (FROM Event, TO EvidenceClaim);
+ADD DIRECTED EDGE PersonHasEvidenceClaim (FROM Person, TO EvidenceClaim);
+ADD DIRECTED EDGE EvidenceClaimInPassage (FROM EvidenceClaim, TO Passage);
+ADD DIRECTED EDGE EvidenceClaimBasedOn (FROM EvidenceClaim, TO EvidenceClaim);
+ADD DIRECTED EDGE EvidenceClaimSupersedes (FROM EvidenceClaim, TO EvidenceClaim);

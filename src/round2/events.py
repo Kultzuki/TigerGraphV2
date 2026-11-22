@@ -5,7 +5,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 
 from .corpus import Document, Field, Infobox, stable_id
-from .values import UNKNOWN, normalized, raw
+from .values import UNKNOWN, looks_like_name, normalized, raw
 
 EDITION_TITLE = re.compile(r"([0-9]{4}) (Summer|Winter) Olympics", re.IGNORECASE)
 EVENT_TITLE = re.compile(r"(.+?) at the ([0-9]{4}) (Summer|Winter) Olympics\s+[–—-]\s+(.+)",
@@ -102,6 +102,8 @@ def event_identity(doc: Document) -> EventIdentity | None:
     source_sport, year, season, title_label = match.groups()
     sport = normalized(source_sport)
     label = event_words(title_label)
+    if label in {"qualification", "qualification summary"}:
+        return None
     gender_match = GENDER.match(label)
     gender = gender_match[1] if gender_match else "unspecified"
     label = label[gender_match.end():] if gender_match else label
@@ -208,3 +210,36 @@ def podium_slots(box: Infobox) -> list[PodiumSlot]:
                  "bronze": ("third_other", "third")}
     return [PodiumSlot(color, 1, recipient=field, team_field=True)
             for color, keys in alternate.items() if (field := box.get(*keys))]
+
+
+def table_podium(doc: Document) -> list[PodiumSlot]:
+    """Recover a three-cell podium summary, never the ranks of a qualifying heat."""
+    pattern = (r"(?m)^Results table\s*\n(?:!\s*\|\s*Gold:\s*\|\s*!\s*\|\s*Silver:\s*"
+               r"\|\s*!\s*\|\s*Bronze:\s*\n)?([^\n]+)$")
+    match = re.search(pattern, doc.text[doc.body_start:])
+    if not match or "Medalists" not in doc.text[doc.body_start:doc.body_start + match.start()]:
+        return []
+    line = match[1]
+    cells = list(re.finditer(r"[^|]+", line))
+    if len(cells) != 3:
+        return []
+    slots = []
+    for color, cell in zip(("gold", "silver", "bronze"), cells):
+        value = cell[0].strip()
+        pair = re.fullmatch(r"(.+?)(?:,?\s+([A-Z]{3}))?", value)
+        if not pair or not looks_like_name(pair[1]):
+            return []
+        start = doc.body_start + match.start(1) + cell.start() + cell[0].index(value)
+        def field(key, text, offset):
+            return Field(stable_id(doc.id, offset, offset + len(text)), key, text, offset, offset + len(text))
+        name = field(color, pair[1], start)
+        noc = None
+        if pair[2]:
+            noc = field(color + "noc", pair[2], start + pair.start(2))
+        else:
+            affiliations = list(re.finditer(r"(?:^|\|)\s*" + re.escape(name.value)
+                                           + r"\s*\|\s*([A-Z]{3})(?=\s*(?:\||$))", doc.text, re.M))
+            if len({m[1] for m in affiliations}) == 1:
+                noc = field(color + "noc", affiliations[0][1], affiliations[0].start(1))
+        slots.append(PodiumSlot(color, 1, name, noc))
+    return slots

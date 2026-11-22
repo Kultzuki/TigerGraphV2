@@ -508,12 +508,14 @@ source = { editable = "." }
 dependencies = [
     { name = "python-dotenv" },
     { name = "pytigergraph" },
+    { name = "requests" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "python-dotenv", specifier = "==1.2.1" },
     { name = "pytigergraph", specifier = "==2.0.5" },
+    { name = "requests", specifier = "==2.34.2" },
 ]
 
 [[package]]

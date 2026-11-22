@@ -1,5 +1,5 @@
 CREATE OR REPLACE QUERY round2_athlete_results(
-    STRING person_id, STRING name_key, INT year_from, INT year_to, STRING season,
+    STRING person_id, STRING name_key, SET<INT> years, STRING relative_edition, INT year_from, INT year_to, STRING season,
     STRING sport, STRING discipline, STRING gender, STRING event_format, STRING event_class,
     STRING event_name, STRING series_id, STRING event_id, STRING source_doc_id, INT synthetic_scope,
     INT page_offset, INT page_size
@@ -18,7 +18,14 @@ CREATE OR REPLACE QUERY round2_athlete_results(
     editions = SELECT g FROM GamesEdition:g
         WHERE (year_from == 0 OR g.year >= year_from)
           AND (year_to == 0 OR g.year <= year_to)
-          AND (season == "" OR g.season == season);
+          AND (season == "" OR g.season == season)
+          AND (years.size() == 0 OR g.year IN years);
+    IF relative_edition == "next" THEN
+        editions = SELECT n FROM editions:g -(NextGamesEdition>)- GamesEdition:n;
+    END;
+    IF relative_edition == "previous" THEN
+        editions = SELECT p FROM GamesEdition:p -(NextGamesEdition>)- editions:g;
+    END;
     edition_events = SELECT e FROM editions:g -(GamesHasEvent>)- Event:e
         POST-ACCUM e.@in_edition = true;
     series = SELECT s FROM EventSeries:s

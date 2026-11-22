@@ -1,0 +1,16 @@
+CREATE OR REPLACE QUERY round2_claim_events(SET<VERTEX<Document>> source_docs)
+FOR GRAPH $graphname SYNTAX v2 {
+    TYPEDEF TUPLE<STRING claim_id, STRING subject_id, STRING doc_id> SubjectLink;
+    ListAccum<SubjectLink> @@event_links;
+    ListAccum<SubjectLink> @@person_links;
+    docs = source_docs;
+    claims = SELECT c FROM docs:d -(DocumentHasEvidenceClaim>)- EvidenceClaim:c;
+    events = SELECT e FROM Event:e -(EventHasEvidenceClaim>)- claims:c
+        ACCUM @@event_links += SubjectLink(c.id, e.id, c.doc_id);
+    people = SELECT p FROM Person:p -(PersonHasEvidenceClaim>)- claims:c
+        ACCUM @@person_links += SubjectLink(c.id, p.id, c.doc_id);
+    series = SELECT s FROM EventSeries:s -(SeriesHasEvent>)- events:e;
+    records = SELECT r FROM events:e -(EventHasRecord>)- EventRecord:r;
+    PRINT events AS rows, series AS series, records AS records, people AS people,
+        @@event_links AS event_links, @@person_links AS person_links;
+}

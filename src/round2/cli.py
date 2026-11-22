@@ -9,8 +9,11 @@ from requests.exceptions import RequestException
 from .config import ROOT, Settings
 from .graph import GraphError
 from .ingest import build as build_corpus, install_tools
+from .model import AgentError
+from .runner import run_questions
 from .smoke import Document, build as build_smoke
 from .structured import run_structured
+from .trace import GraphCallLimit
 
 
 def input_file(value: str) -> Path:
@@ -50,17 +53,16 @@ def main(argv: list[str] | None = None) -> int:
         if args.questions.resolve() == args.answers.resolve() or args.answers.is_dir():
             raise ValueError("Choose an answer file distinct from the questions file.")
         settings = Settings.load()
-        if args.structured:
-            result = run_structured(settings, args.questions, args.answers)
-            print(json.dumps(result, ensure_ascii=False, indent=2))
-            return 0
-        raise ValueError("Question answering is scheduled for Phase 5. Use ./build.sh <corpus> to load the graph.")
+        run = run_structured if args.structured else run_questions
+        result = run(settings, args.questions, args.answers)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
     except (RequestException, TigerGraphException) as exc:
         # SDK messages can contain raw responses or authentication details.
         response = getattr(exc, "response", None)
         status = f", HTTP {response.status_code}" if response is not None else ""
         print(f"TigerGraph request failed ({type(exc).__name__}{status}). "
               "Check the endpoint, credentials and graph privileges.", file=sys.stderr)
-    except (ValueError, GraphError, OSError) as exc:
+    except (ValueError, AgentError, GraphCallLimit, GraphError, OSError) as exc:
         print(str(exc), file=sys.stderr)
     return 1

@@ -14,6 +14,10 @@ from uuid import uuid4
 GraphResponse = TypeVar("GraphResponse", bound=Sized)
 
 
+class GraphCallLimit(RuntimeError):
+    pass
+
+
 def elapsed_ms(start_ns: int) -> int:
     return (perf_counter_ns() - start_ns) // 1_000_000
 
@@ -28,6 +32,7 @@ class Usage:
     """Set usage from the provider as soon as a call (including a retry) reports it."""
 
     counts: tuple[int, int] | None = None
+    reasoning_tokens: int | None = None
 
     def report(self, input_tokens: int, output_tokens: int) -> None:
         if any(type(n) is not int or n < 0 for n in (input_tokens, output_tokens)):
@@ -36,11 +41,13 @@ class Usage:
 
 
 class TraceRecorder:
-    def __init__(self, qid: str, request_log: Path):
+    def __init__(self, qid: str, request_log: Path, *, max_graph_calls: int | None = None):
         self.qid = qid
         self.request_log = request_log
         self.steps: list[dict] = []
         self.start_ns = perf_counter_ns()
+        self.max_graph_calls = max_graph_calls
+        self.graph_calls = 0
 
     @contextmanager
     def _step(self, tool: str, tigergraph: bool, **fields) -> Iterator[dict]:
@@ -59,12 +66,16 @@ class TraceRecorder:
                 append_jsonl(self.request_log, {"qid": self.qid, **step})
 
     @contextmanager
-    def stage(self, tool: str) -> Iterator[None]:
-        with self._step(tool, False):
+    def stage(self, tool: str, **fields) -> Iterator[None]:
+        with self._step(tool, False, **fields):
             yield
 
     def graph_call(self, query: str, params: dict, fetch: Callable[[], GraphResponse],
                    row_count: Callable[[GraphResponse], int] = len) -> GraphResponse:
+        if self.max_graph_calls is not None and self.graph_calls >= self.max_graph_calls:
+            with self.stage("graph_call_limit"):
+                raise GraphCallLimit("Question reached ROUND2_MAX_GRAPH_CALLS.")
+        self.graph_calls += 1
         with self._step("run_gsql", True, query=query, params=deepcopy(params), rows=0,
                         invocation_id=str(uuid4()), timestamp=datetime.now(UTC).isoformat()) as step:
             response = fetch()
@@ -86,6 +97,8 @@ class TraceRecorder:
                     step["input_tokens"] = step["output_tokens"] = 0
                 else:
                     step["input_tokens"], step["output_tokens"] = usage.counts
+                    if usage.reasoning_tokens is not None:
+                        step["reasoning_tokens"] = usage.reasoning_tokens
 
     def answer(self, status: str, answer: object, explanation: str, citations: list[str]) -> dict:
         if status not in {"answered", "partial", "not_in_corpus"}:

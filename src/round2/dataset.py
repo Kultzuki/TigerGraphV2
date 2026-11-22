@@ -8,8 +8,8 @@ from collections import Counter, defaultdict
 from functools import lru_cache
 
 from .corpus import Coverage, Document, Field, Infobox, Passage, stable_id
-from .events import EDITION_TITLE, EVENT_TITLE, EventIdentity, event_box, event_identity, podium_slots
-from .values import ParsedNames, money_value, names_in_value, normalized, raw, summary_count, term_date
+from .events import EDITION_TITLE, EVENT_TITLE, EventIdentity, event_box, event_identity, podium_slots, table_podium
+from .values import NUMBER, ParsedNames, money_value, names_in_value, normalized, raw, summary_count, term_date
 
 PERSON_BOXES = ("person", "officeholder", "writer", "scientist")
 FILM_ROLES = {"director", "producer", "starring", "cinematography", "editing", "music",
@@ -28,6 +28,32 @@ TERM_FIELDS = {"term_start", "term_end", "predecessor", "successor", "preceded",
 ORDINAL_PREFIX = re.compile(r"^\d+(?:st|nd|rd|th)(?:\s+and\s+\d+(?:st|nd|rd|th))?\s+", re.I)
 PERSON_PLACEHOLDERS = re.compile(r"\b(?:abolished|created|vacant|established|position|constituency|"
                                 r"office|restored|himself|herself)\b", re.IGNORECASE)
+NO_NAMED_HOLDER = re.compile(
+    r"(?:(?:office|position|constituency|party)\s+(?:abolished|established|created|restored)|"
+    r"multi-member district|vacant)", re.I,
+)
+PARTICIPATION = re.compile(
+    rf"\b(?P<competitors>{NUMBER})\s+(?P<unit>athletes|competitors|riders|cyclists|rowers|swimmers|judokas|"
+    rf"shooters|runners|skiers|skaters|players|teams|pairs|boats|crews|duets)\s+"
+    rf"(?:from|representing|across)\s+(?P<nations>{NUMBER})\s+(?:different\s+)?(?:nations|countries|NOCs)\b", re.I,
+)
+NON_PARTICIPATION = re.compile(r"\b(?:qualif\w*|expect\w*|previous|quota|maximum|up to|could)\b", re.I)
+
+
+def lead_participation(lead: str) -> tuple[re.Match, int, str, int] | None:
+    matches = []
+    for match in PARTICIPATION.finditer(lead):
+        prefix = lead[:match.start()].rsplit(".", 1)[-1]
+        suffix = lead[match.end():].split(".", 1)[0]
+        if NON_PARTICIPATION.search(prefix) or NON_PARTICIPATION.search(suffix):
+            continue
+        unit = match["unit"].lower()
+        unit = unit[:-1] if unit in {"teams", "boats", "pairs", "crews", "duets"} else "competitors"
+        matches.append((match, int(match["competitors"].replace(",", "")), unit,
+                        int(match["nations"].replace(",", ""))))
+    if len({item[1:] for item in matches}) == 1:
+        return matches[0]
+    return None
 
 
 class Dataset:
@@ -90,6 +116,16 @@ class CorpusModel:
                 self.biographies[normalized(biography_name(doc, box))].append(doc.id)
         for doc in sorted(documents, key=lambda item: item.id):
             SourceModel(self, doc).add()
+        editions = self.graph.vertices["GamesEdition"]
+        for source, edition in editions.items():
+            year, season = edition["year"], edition["season"]
+            next_year = 1994 if (season, year) == ("Winter", 1992) else year + 4
+            # Cancelled Games are not editions. Postponed Games retain their edition year.
+            while next_year in {1916, 1940, 1944}:
+                next_year += 4
+            target = f"{next_year}-{season.lower()}"
+            if target in editions:
+                self.graph.edge("NextGamesEdition", source, target)
 
     def person(self, name: str, kind: str = "named", namespace: str = "") -> str:
         name_key = normalized(name)
@@ -218,12 +254,28 @@ class SourceModel:
                         "teams": field("teams", "num_teams")}
         competitors, nations, teams = (summary_count(count_fields[k], unit) for k, unit in
                                       (("competitors", "competitors"), ("nations", "nation"), ("teams", "team")))
-        unit_evidence = self.competitor_unit(event, competitors)
+        lead = doc.text[doc.body_start:].lstrip().split("\n\n", 1)[0]
+        lead_ref = {"participation_passage": "", "participation_start": -1,
+                    "participation_end": -1, "participation_text": ""}
+        unit_in_lead = False
+        if (participation := lead_participation(lead)) and (
+                nations["state"] == "missing" or competitors["state"] == "missing"):
+            match, people, unit, delegations = participation
+            start = doc.text.index(lead, doc.body_start) + match.start()
+            end = start + len(match[0])
+            passage = self.passage_for(start, end, match[0])
+            lead_ref.update(participation_passage=passage.id, participation_start=start,
+                            participation_end=end, participation_text=match[0])
+            if nations["state"] == "missing":
+                nations.update(value=delegations, state="reported", unit="nation")
+            if competitors["state"] == "missing":
+                competitors.update(value=people, state="reported", unit=unit)
+            unit_in_lead = competitors["value"] == people and competitors["unit"] == unit
+        unit_evidence = self.competitor_unit(event, competitors, unit_in_lead=unit_in_lead)
+
         for key, value in zip(count_fields, (competitors, nations, teams)):
             if value["state"] != "reported":
                 self.note("event_count_" + value["state"], key)
-        if box is None:
-            self.note("event_without_structured_results")
 
         self.graph.vertex("EventRecord", doc.id, doc_id=doc.id, event_id=event.event_id,
                           source_sport=EVENT_TITLE.fullmatch(doc.title)[1], source_label=event.title_label,
@@ -231,7 +283,7 @@ class SourceModel:
                           winning_value=raw(winning_value), winning_label=raw(winning_label),
                           prev_raw=raw(prev), next_raw=raw(next_event),
                           competitors=competitors["value"], competitors_state=competitors["state"],
-                          competitors_unit=competitors["unit"], **unit_evidence,
+                          competitors_unit=competitors["unit"], **unit_evidence, **lead_ref,
                           competitors_secondary=competitors["secondary"],
                           competitors_secondary_unit=competitors["secondary_unit"],
                           nations=nations["value"], nations_state=nations["state"],
@@ -240,12 +292,25 @@ class SourceModel:
         self.graph.edge("EventHasRecord", event.event_id, doc.id)
         self.uses("RecordUsesField", doc.id, label, venue, date, winning_value, winning_label, prev,
                   next_event, field("games"), *count_fields.values())
-        if box:
-            self.add_podium(event, box)
+        slots = podium_slots(box) if box else []
+        if not slots and event.format == "individual":
+            slots = table_podium(doc)
+            for slot in slots:
+                for field in (slot.recipient, slot.noc):
+                    if field:
+                        p = self.passage_for(field.start, field.end, field.value)
+                        self.graph.vertex("InfoboxField", field.id, doc_id=doc.id, template="results table",
+                                          box_index=-1, field_name=field.name, field_key=field.key,
+                                          raw_value=field.value, start_offset=field.start, end_offset=field.end)
+                        self.graph.edge("PassageHasField", p.id, field.id)
+        if not slots:
+            self.note("event_without_podium_slots" if box else "event_without_structured_results",
+                      box.template if box else "")
+        self.add_podium(event, slots)
 
-    def competitor_unit(self, event: EventIdentity, count: dict) -> dict:
+    def competitor_unit(self, event: EventIdentity, count: dict, *, unit_in_lead: bool = False) -> dict:
         evidence = {"unit_passage": "", "unit_start": -1, "unit_end": -1, "unit_text": ""}
-        if (event.format == "individual" or count["unit"] != "competitors"
+        if (unit_in_lead or count["state"] != "reported" or event.format == "individual" or count["unit"] != "competitors"
                 or count["secondary_unit"]):
             return evidence
         # A bare competitors field in a team event can count people or entries.
@@ -269,13 +334,10 @@ class SourceModel:
             self.note("event_count_unknown_unit", "competitors")
         return evidence
 
-    def add_podium(self, event: EventIdentity, box: Infobox) -> None:
+    def add_podium(self, event: EventIdentity, slots) -> None:
         doc = self.doc
         group = event.format != "individual"
         award_kind = "team" if group else "individual"
-        slots = podium_slots(box)
-        if not slots:
-            self.note("event_without_podium_slots", box.template)
         occurrences: Counter = Counter()
         for slot in slots:
             noc, prefix, state, recipient = slot.attributes(group)
@@ -407,6 +469,8 @@ class SourceModel:
     def add_term_relation(self, edge: str, term: str, field: Field | None) -> str:
         if field is None or not field.value.strip():
             return "missing"
+        if NO_NAMED_HOLDER.fullmatch(field.value.strip().rstrip(".")):
+            return "no_named_holder"
         parsed = names_in_value(field.value, self.attested, multiple=True, office=True)
         linked = 0
         for name in parsed.names:

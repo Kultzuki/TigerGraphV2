@@ -1,15 +1,23 @@
 CREATE OR REPLACE QUERY round2_events(
-    INT year_from, INT year_to, STRING season, STRING sport, STRING discipline,
+    SET<INT> years, STRING relative_edition, INT year_from, INT year_to, STRING season, STRING sport, STRING discipline,
     STRING gender, STRING event_format, STRING event_class, STRING event_name,
     STRING series_id, STRING event_id, STRING source_doc_id, INT synthetic_scope,
     INT page_offset, INT page_size
 ) FOR GRAPH $graphname SYNTAX v2 {
     OrAccum @in_edition;
+    SumAccum<INT> @claim_count;
 
     editions = SELECT g FROM GamesEdition:g
         WHERE (year_from == 0 OR g.year >= year_from)
           AND (year_to == 0 OR g.year <= year_to)
-          AND (season == "" OR g.season == season);
+          AND (season == "" OR g.season == season)
+          AND (years.size() == 0 OR g.year IN years);
+    IF relative_edition == "next" THEN
+        editions = SELECT n FROM editions:g -(NextGamesEdition>)- GamesEdition:n;
+    END;
+    IF relative_edition == "previous" THEN
+        editions = SELECT p FROM GamesEdition:p -(NextGamesEdition>)- editions:g;
+    END;
     edition_events = SELECT e FROM editions:g -(GamesHasEvent>)- Event:e
         POST-ACCUM e.@in_edition = true;
     series = SELECT s FROM EventSeries:s
@@ -35,6 +43,8 @@ CREATE OR REPLACE QUERY round2_events(
     page_series = SELECT s FROM series:s -(SeriesHasEvent>)- page:e;
     records = SELECT r FROM page:e -(EventHasRecord>)- EventRecord:r;
     fields = SELECT f FROM records:r -(RecordUsesField>)- InfoboxField:f;
-    PRINT page AS rows, matches.size() AS matched, page_series AS series,
+    evidence = SELECT c FROM page:e -(EventHasEvidenceClaim>)- EvidenceClaim:c
+        ACCUM e.@claim_count += 1;
+    PRINT page[page.games_id, page.series_id, page.synthetic, page.@claim_count] AS rows, matches.size() AS matched, page_series AS series,
         records AS records, fields AS fields;
 }

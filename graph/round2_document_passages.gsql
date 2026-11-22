@@ -3,5 +3,5 @@ CREATE OR REPLACE QUERY round2_document_passages(VERTEX<Document> source_doc)
     documents = {source_doc};
     passages = SELECT p FROM documents:d -(DocumentHasPassage>)- Passage:p
         ORDER BY p.start_offset;
-    PRINT passages AS rows;
+    PRINT passages AS rows, documents AS documents;
 }

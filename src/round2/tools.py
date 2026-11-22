@@ -24,6 +24,18 @@ QUERY_NAMES = (EVENTS, MEDALS, ATHLETES, FILMS, OFFICES)
 
 COLORS = ("gold", "silver", "bronze")
 METRIC_FIELDS = {"competitors": ("competitors",), "nations": ("nations",), "teams": ("teams", "num_teams")}
+SPORT_ALIASES = {
+    "short track speed skating": ("short-track speed skating", ""),
+    "long track speed skating": ("speed skating", ""),
+    "cross country skiing": ("cross-country skiing", ""),
+    "track and field": ("athletics", ""),
+    "artistic gymnastics": ("gymnastics", "artistic"),
+    "track cycling": ("cycling", "track"),
+    "road cycling": ("cycling", "road"),
+}
+METRIC_ALIASES = {"athletes": "competitors", "athlete": "competitors", "participants": "competitors",
+                  "competitor": "competitors", "countries": "nations", "nocs": "nations",
+                  "country": "nations", "nation": "nations", "noc": "nations", "team": "teams"}
 EVENT_GROUPS = ("year", "season", "sport", "discipline", "gender", "event_format", "event_class", "series_id")
 
 EVENT_BASIS = "Distinct graph events and their event articles in the selected scope."
@@ -56,6 +68,9 @@ class EventScope:
     source_doc_id: str = ""
     synthetic: bool | None = None
 
+    years: tuple[int, ...] = ()
+    relative_edition: str = ""
+
     def params(self) -> dict:
         params = asdict(self)
         for key in ("season", "sport", "discipline", "gender", "event_format", "event_class", "event_name",
@@ -63,6 +78,24 @@ class EventScope:
             params[key] = clean_text(params[key], key)
         for key in ("sport", "discipline", "gender", "event_format"):
             params[key] = normalized(params[key])
+        alias = SPORT_ALIASES.get(params["sport"].replace("-", " "))
+        if alias:
+            params["sport"], discipline = alias
+            params["discipline"] = params["discipline"] or discipline
+        discipline_alias = SPORT_ALIASES.get(params["discipline"].replace("-", " "))
+        if discipline_alias:
+            sport, discipline = discipline_alias
+            if discipline and params["sport"] in ("", sport):
+                params["sport"], params["discipline"] = sport, discipline
+        years = params["years"]
+        if not isinstance(years, (list, tuple)) or any(type(y) is not int or not 1 <= y <= 9999 for y in years):
+            raise ValueError("years must be a list of edition years.")
+        if years and any(params[k] is not None for k in ("year", "year_from", "year_to")):
+            raise ValueError("Use years alone for an explicit set of editions.")
+        params["years"] = sorted(set(years))
+        if params["relative_edition"] not in ("", "next", "previous") or (
+                params["relative_edition"] and (params["year"] is None or not params["season"])):
+            raise ValueError("A relative edition needs a reference year, season, and next or previous.")
         for key in ("event_class", "event_name"):
             params[key] = event_words(params[key])
         params["season"] = params["season"].title()
@@ -128,6 +161,10 @@ def _measure(event: dict, metric: str, unit: str) -> tuple[dict, Gap | None]:
     observations, values = [], set()
     for record in event["records"]:
         refs = [ref for ref in record["references"] if ref.get("field_key") in METRIC_FIELDS[metric]]
+        if metric in {"nations", "competitors"} and record.get("participation_passage"):
+            refs.append({"doc_id": record["doc_id"], "passage_id": record["participation_passage"],
+                         "start_offset": record["participation_start"], "end_offset": record["participation_end"],
+                         "text": record["participation_text"]})
         if metric == "competitors" and record.get("unit_passage"):
             refs.append({"doc_id": record["doc_id"], "passage_id": record["unit_passage"],
                          "start_offset": record["unit_start"], "end_offset": record["unit_end"],
@@ -159,6 +196,7 @@ def _measure(event: dict, metric: str, unit: str) -> tuple[dict, Gap | None]:
         )
         refs = row_references(observations)
     row = {k: event[k] for k in ("id", "series_id", "year", "season", "sport", "event_name", "gender")}
+    row["event_label"] = event["records"][0]["source_label"]
     row.update(metric=metric, value=value, unit=reported_unit, state=state, observations=observations, references=refs)
     return row, None if state == "reported" else Gap(event["id"], metric, state, refs)
 
@@ -234,7 +272,9 @@ def _podium_page(payload: dict, events: list[dict], color: str, *,
         if len(nocs) != 1:
             gaps.append(Gap(award["id"], "noc", "conflicting_noc" if nocs else "missing_noc", refs))
         event = by_event[award["event_id"]]
-        rows.append({**award, **{key: event[key] for key in ("year", "season", "sport", "event_name", "gender")},
+        rows.append({**award, **{key: event[key] for key in (
+                         "year", "season", "sport", "event_name", "gender", "series_id", "event_format")},
+                     "event_label": event["records"][0]["source_label"],
                      "noc_code": next(iter(nocs)) if len(nocs) == 1 else None,
                      "state": "conflicting" if award["id"] in conflicted else "reported",
                      "claims": reports, "references": refs})
@@ -279,8 +319,10 @@ class StructuredTools:
             rows.extend(_event_rows(payload))
         scanned = len(rows)
         matched = payload["matched"]
+        missing = (sorted(set(scope.years) - {r["year"] for r in rows}) if scanned == matched else [])
+        gaps = tuple(Gap(str(year), "year", "missing_edition") for year in missing)
         end = (offset or 0) + scanned
-        return ToolResult(rows, Coverage(asdict(scope), "event", matched, scanned, scanned, EVENT_BASIS,
+        return ToolResult(rows, Coverage(asdict(scope), "event", matched, scanned, scanned, EVENT_BASIS, gaps,
                                          truncated=scanned < matched, next_offset=end if end < matched else None))
 
     def event_counts(self, scope: EventScope, *,
@@ -300,13 +342,14 @@ class StructuredTools:
                      unit: str = "", page_size: int = DEFAULT_PAGE_SIZE) -> ToolResult:
         """Read source-specific series observations and compare like units across editions."""
         metric = normalized(clean_text(metric, "metric"))
+        metric = METRIC_ALIASES.get(metric, metric)
         if metric not in METRIC_FIELDS:
             raise ValueError("metric must be competitors, nations, or teams.")
-        if not (scope.series_id or (scope.sport and scope.event_name)):
-            raise ValueError("Specify a series_id or both sport and event_name for a series trend.")
+        if not (scope.series_id or scope.event_name):
+            raise ValueError("Specify a series ID or an event name for a series trend.")
         unit = normalized(clean_text(unit, "unit"))
         events = self.events(scope, page_size=page_size)
-        rows, gaps, summaries = [], [], []
+        rows, gaps, summaries = [], list(events.coverage.gaps), []
         for event in events.rows:
             row, gap = _measure(event, metric, unit)
             rows.append(row)
@@ -316,7 +359,7 @@ class StructuredTools:
             groups = rows_by((row for row in members if row["state"] == "reported"), "unit")
             if len(groups) > 1:
                 gaps.append(Gap(series_id, metric, "mixed_units", row_references(members)))
-            established = len(groups) == 1 and all(row["state"] == "reported" for row in members)
+            established = len(groups) == 1 and not events.coverage.gaps and all(row["state"] == "reported" for row in members)
             summaries.append({"series_id": series_id, "extrema_by_unit": {
                 key: extrema(group, key="id", value="value", established=established)
                 for key, group in sorted(groups.items())
@@ -325,14 +368,43 @@ class StructuredTools:
                            gaps=gap_order(gaps))
         return ToolResult(rows, coverage, {"series": summaries})
 
+    def event_extrema(self, scope: EventScope, *, metric: Literal["competitors", "nations", "teams"],
+                      unit: str = "", page_size: int = DEFAULT_PAGE_SIZE) -> ToolResult:
+        metric = normalized(clean_text(metric, "metric"))
+        metric = METRIC_ALIASES.get(metric, metric)
+        if metric not in METRIC_FIELDS or not (scope.sport or scope.discipline or scope.event_name):
+            raise ValueError("Specify a metric and the sport, discipline or event to compare.")
+        events = self.events(scope, page_size=page_size)
+        rows, gaps = [], list(events.coverage.gaps)
+        for event in events.rows:
+            row, gap = _measure(event, metric, unit)
+            rows.append(row)
+            if gap:
+                gaps.append(gap)
+        measured = [r for r in rows if r["state"] == "reported"]
+        comparable = len({r["unit"] for r in measured}) == 1
+        if measured and not comparable:
+            gaps.append(Gap("events", metric, "mixed_units", row_references(measured)))
+        coverage = replace(events.coverage, scope={**events.coverage.scope, "metric": metric, "unit": unit},
+                           gaps=gap_order(gaps))
+        reported_only = metric == "nations" and all(g.reason == "missing" for g in gaps)
+        bounds = extrema(measured, key="id", value="value", established=comparable and (not gaps or reported_only))
+        return ToolResult(rows, coverage, {"extrema": bounds, "reported": len(measured),
+                                          "omitted": len(rows) - len(measured)})
+
     def _medals(self, scope: EventScope, color: str, page_size: int,
                 *, include_recipients: bool) -> tuple[ToolResult, dict[str, set[str]]]:
         rows, gaps, vacancies = [], [], []
         by_noc = defaultdict(set)
+        years_seen = set()
+        claim_event = None
         for payload in pages(self.conn, self.trace, EVENTS, scope.params(), page_size=page_size):
             events = _event_rows(payload)
+            years_seen.update(e["year"] for e in events)
             if not events:
                 continue
+            if include_recipients and payload["matched"] == 1 and events[0].get("claim_count"):
+                claim_event = events[0]
             medal_payload = installed_result(self.conn, self.trace, MEDALS, {
                 "event_ids": [event["id"] for event in events], "color": color,
                 "include_recipients": include_recipients,
@@ -348,10 +420,12 @@ class StructuredTools:
                 by_noc[noc_code].update(award_ids)
         rows.sort(key=lambda row: (row["year"], row["season"], row["sport"], row["event_name"],
                                    row["gender"], row["event_id"], COLORS.index(row["color"]), row["id"]))
+        gaps.extend(Gap(str(y), "year", "missing_edition") for y in sorted(set(scope.years) - years_seen))
         vacancies.sort(key=lambda row: (row["event_id"], COLORS.index(row["color"]), row["slot"]))
         coverage = Coverage({**asdict(scope), "color": color}, "event", payload["matched"],
                             payload["matched"], len(rows), MEDAL_BASIS, gap_order(gaps))
-        return ToolResult(rows, coverage, {"vacancies": vacancies}), by_noc
+        return ToolResult(rows, coverage, {"vacancies": vacancies,
+                                           **({"claim_event": claim_event} if claim_event else {})}), by_noc
 
     def medal_results(self, scope: EventScope, *, color: Literal["", "gold", "silver", "bronze"] = "",
                       page_size: int = DEFAULT_PAGE_SIZE) -> ToolResult:
@@ -385,12 +459,14 @@ class StructuredTools:
         params = {**scope.params(), "person_id": person_id, "name_key": name_key}
         rows, gaps = [], {}
         matched_events = None
+        years_seen = set()
         for payload in pages(self.conn, self.trace, ATHLETES, params, page_size=page_size):
             checked = payload["matched_events"]
             if matched_events is not None and checked != matched_events:
                 raise GraphError("The athlete event scope changed between pages.")
             matched_events = checked
             events = {row["id"]: row for row in _event_rows(payload, "events")}
+            years_seen.update(event["year"] for event in events.values())
             by_award = rows_by((_recipient(r) for r in payload["appearances"]), "award_id")
             for award in vertices(payload, "rows"):
                 event = events[award["event_id"]]
@@ -398,7 +474,9 @@ class StructuredTools:
                                     key=lambda row: (row["person_id"], row["doc_id"], row["start_offset"]))
                 if not recipients:
                     raise GraphError(f"Athlete award {award['id']} is missing its linked recipients.")
-                rows.append({**award, **{k: event[k] for k in ("year", "season", "sport", "event_name", "gender")},
+                rows.append({**award, **{k: event[k] for k in (
+                                 "year", "season", "sport", "event_name", "gender", "event_format", "series_id")},
+                             "event_label": event["records"][0]["source_label"],
                              "recipients": recipients, "references": row_references(recipients)})
             for gap in payload["gaps"]:
                 key = (gap["event_id"], gap["field"], gap["reason"], gap["doc_id"])
@@ -411,6 +489,8 @@ class StructuredTools:
                 by_person[id].append(row)
         if len(by_person) > 1:
             gaps[("person",)] = Gap(person_id or name_key, "person", "ambiguous_person", row_references(rows))
+        for year in sorted(set(scope.years) - years_seen):
+            gaps[("year", year)] = Gap(str(year), "year", "missing_edition")
         coverage = Coverage({**asdict(scope), **asdict(person)}, "medal_award",
                             payload["matched"], len(rows), len(rows), ATHLETE_BASIS, gap_order(gaps.values()))
         people = [{"id": candidate["id"], "name": candidate["name"],
@@ -511,9 +591,19 @@ class StructuredTools:
                 row, missing = _office_term(term, fields.get(term["id"], []), people.get(term["id"], []))
                 rows.append(row)
                 gaps.extend(missing)
+        if holder and office_key and not office_id and not rows:
+            broader = self.office_succession(holder=holder, page_size=page_size)
+            def tokens(label):
+                return set(re.findall(r"\w+", normalized(label))) - {"the", "of", "for", "republic"}
+            wanted = tokens(office_key)
+            matches = [r for r in broader.rows if wanted and wanted <= tokens(r["office_name"])]
+            if len({r["office_id"] for r in matches}) == 1:
+                rows = matches
+                ids = {r["id"] for r in rows}
+                gaps.extend(g for g in broader.coverage.gaps if g.item_id in ids)
         if holder and len({row["holder"]["id"] for row in rows}) > 1:
             gaps.append(Gap(holder_id or holder_key, "holder", "ambiguous_person", row_references(rows)))
-        coverage = Coverage(params, "office_term", payload["matched"], len(rows), len(rows), OFFICE_BASIS,
+        coverage = Coverage(params, "office_term", len(rows), len(rows), len(rows), OFFICE_BASIS,
                             gap_order(gaps))
         return ToolResult(rows, coverage)
 
@@ -543,7 +633,7 @@ def _office_term(term: dict, fields: list[dict], people: list[dict]) -> tuple[di
         term[f"{relation}s"] = links
         if term.get(f"{relation}_state") == "partial":
             gaps.append(Gap(term["id"], relation, "partially_parsed_people", evidence))
-        elif not links:
+        elif not links and term.get(f"{relation}_state") != "no_named_holder":
             reason = "unresolved_person" if term[f"{relation}_raw"] else "missing"
             gaps.append(Gap(term["id"], relation, reason, evidence or [{"doc_id": term["doc_id"]}]))
     for end in ("start", "end"):

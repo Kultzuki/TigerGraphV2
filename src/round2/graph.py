@@ -1,6 +1,7 @@
 """Shared TigerGraph connection and installed-query interface."""
 
 import re
+from urllib.parse import urlsplit
 
 from pyTigerGraph import TigerGraphConnection
 from pyTigerGraph.common.exception import TigerGraphException
@@ -14,8 +15,17 @@ class GraphError(RuntimeError):
     """An unexpected response from a graph operation."""
 
 
+class Round2Connection(TigerGraphConnection):
+    def _do_request(self, method, url, headers, data, json_data, params, timeout):
+        # SDK calls without GSQL-TIMEOUT otherwise wait indefinitely for HTTPS.
+        if timeout is None:
+            bulk_write = method.upper() == "POST" and "/graph/" in urlsplit(url).path
+            timeout = (10, 45 if bulk_write else 180)
+        return super()._do_request(method, url, headers, data, json_data, params, timeout)
+
+
 def connect(settings: Settings) -> TigerGraphConnection:
-    conn = TigerGraphConnection(
+    conn = Round2Connection(
         host=settings.host, graphname=settings.graph,
         username=settings.username, password=settings.password, gsqlSecret=settings.secret,
         apiToken=settings.token, gsPort=settings.gsql_port, restppPort=settings.restpp_port,

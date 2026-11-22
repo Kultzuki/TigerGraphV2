@@ -1,0 +1,9 @@
+CREATE OR REPLACE QUERY round2_passages_by_id(SET<VERTEX<Passage>> passage_ids)
+    FOR GRAPH $graphname SYNTAX v2 {
+    SetAccum<STRING> @@document_ids;
+    candidates = passage_ids;
+    passages = SELECT p FROM candidates:p ACCUM @@document_ids += p.doc_id;
+    documents = SELECT d FROM Document:d WHERE d.id IN @@document_ids;
+    builds = SELECT b FROM Round2Build:b WHERE b.id == "corpus";
+    PRINT passages AS rows, documents AS documents, builds AS builds;
+}
