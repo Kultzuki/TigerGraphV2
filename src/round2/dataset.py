@@ -9,7 +9,7 @@ from functools import lru_cache
 
 from .corpus import Coverage, Document, Field, Infobox, Passage, stable_id
 from .events import EDITION_TITLE, EVENT_TITLE, EventIdentity, event_box, event_identity, podium_slots
-from .values import money_value, names_in_value, normalized, raw, summary_count, term_date
+from .values import ParsedNames, money_value, names_in_value, normalized, raw, summary_count, term_date
 
 PERSON_BOXES = ("person", "officeholder", "writer", "scientist")
 FILM_ROLES = {"director", "producer", "starring", "cinematography", "editing", "music",
@@ -218,6 +218,7 @@ class SourceModel:
                         "teams": field("teams", "num_teams")}
         competitors, nations, teams = (summary_count(count_fields[k], unit) for k, unit in
                                       (("competitors", "competitors"), ("nations", "nation"), ("teams", "team")))
+        unit_evidence = self.competitor_unit(event, competitors)
         for key, value in zip(count_fields, (competitors, nations, teams)):
             if value["state"] != "reported":
                 self.note("event_count_" + value["state"], key)
@@ -230,7 +231,8 @@ class SourceModel:
                           winning_value=raw(winning_value), winning_label=raw(winning_label),
                           prev_raw=raw(prev), next_raw=raw(next_event),
                           competitors=competitors["value"], competitors_state=competitors["state"],
-                          competitors_unit=competitors["unit"], competitors_secondary=competitors["secondary"],
+                          competitors_unit=competitors["unit"], **unit_evidence,
+                          competitors_secondary=competitors["secondary"],
                           competitors_secondary_unit=competitors["secondary_unit"],
                           nations=nations["value"], nations_state=nations["state"],
                           teams=teams["value"], teams_state=teams["state"], teams_unit=teams["unit"])
@@ -240,6 +242,32 @@ class SourceModel:
                   next_event, field("games"), *count_fields.values())
         if box:
             self.add_podium(event, box)
+
+    def competitor_unit(self, event: EventIdentity, count: dict) -> dict:
+        evidence = {"unit_passage": "", "unit_start": -1, "unit_end": -1, "unit_text": ""}
+        if (event.format == "individual" or count["unit"] != "competitors"
+                or count["secondary_unit"]):
+            return evidence
+        # A bare competitors field in a team event can count people or entries.
+        # Accept a matching participation statement about this edition in the article lead.
+        lead = self.doc.text[self.doc.body_start:].lstrip().split("\n\n", 1)[0]
+        pattern = (rf"(?<![\w.,]){count['value']}\s+(rowers|athletes|competitors|swimmers|cyclists|"
+                   r"sailors|players|runners|skiers|skaters|teams|pairs|boats|duets|crews)\s+"
+                   r"(?:from|representing|competed|raced|participated|entered|took part)\b")
+        matches = list(re.finditer(pattern, lead, re.I))
+        count["unit"] = "unknown"
+        units = [m[1].lower().rstrip("s") if m[1].lower() in {"teams", "pairs", "boats", "duets", "crews"}
+                 else "competitors" for m in matches]
+        if len(set(units)) == 1:
+            match = matches[0]
+            start = self.doc.text.index(lead, self.doc.body_start) + match.start()
+            end = start + len(match[0])
+            passage = self.passage_for(start, end, match[0])
+            count["unit"] = units[0]
+            evidence.update(unit_passage=passage.id, unit_start=start, unit_end=end, unit_text=match[0])
+        else:
+            self.note("event_count_unknown_unit", "competitors")
+        return evidence
 
     def add_podium(self, event: EventIdentity, box: Infobox) -> None:
         doc = self.doc
@@ -252,8 +280,12 @@ class SourceModel:
         for slot in slots:
             noc, prefix, state, recipient = slot.attributes(group)
             name_base = len(raw(slot.recipient)) - len(raw(slot.recipient).lstrip()) + prefix
-            names = (names_in_value(slot.recipient.value[name_base:], self.attested, group=group)
-                     if slot.recipient and state == "reported" and not slot.team_field else [])
+            roster = (names_in_value(slot.recipient.value[name_base:], self.attested, group=group,
+                                     roster_size=event.fixed_roster_size)
+                      if slot.recipient and state == "reported" and not slot.team_field else ParsedNames([], []))
+            roster_state = roster.state
+            if roster.names and event.fixed_roster_size and len(roster.names) != event.fixed_roster_size:
+                roster_state = "partial"
             # In team events the award belongs to the entry. Member rows carry their own evidence.
             identity = (noc if group and noc else normalized(recipient)) or noc
             key = (slot.color, identity)
@@ -262,7 +294,7 @@ class SourceModel:
             self.graph.vertex("MedalClaim", claim_id, doc_id=doc.id, color=slot.color, slot=slot.slot,
                               award_kind=award_kind, state=state, recipient_raw=raw(slot.recipient),
                               noc_raw=raw(slot.noc), noc_code=noc,
-                              roster_state="parsed" if names else "unresolved")
+                              roster_state=roster_state)
             self.graph.edge("RecordHasClaim", doc.id, claim_id)
             self.uses("ClaimUsesField", claim_id, slot.recipient, slot.noc)
             if state != "reported":
@@ -277,9 +309,9 @@ class SourceModel:
                 self.graph.edge("ClaimHasNOC", claim_id, noc)
             else:
                 self.note("medal_missing_noc", award_kind)
-            if not names:
-                self.note("medal_team_roster_unresolved" if group else "medal_individual_name_unresolved")
-            for name in names:
+            if roster_state != "parsed":
+                self.note(f"medal_team_roster_{roster_state}" if group else "medal_individual_name_unresolved")
+            for name in roster.names:
                 start, end = (slot.recipient.start + name_base + offset for offset in (name.start, name.end))
                 p = self.passage_for(start, end, name.value)
                 recipient_id = stable_id(claim_id, start, end)
@@ -320,17 +352,18 @@ class SourceModel:
         def attested(name: str) -> bool:
             return normalized(name) in self.corpus.biographies or self.attested(name)
 
-        names = names_in_value(field.value, attested, multiple=True)
-        if not names:
+        parsed = names_in_value(field.value, attested, multiple=True)
+        if parsed.state != "parsed":
             self.note("film_credit_unresolved", field.key)
-        for name in names or [None]:
-            start, end = ((field.start + name.start, field.start + name.end) if name else (field.start, field.end))
+        for part in [*parsed.names, *parsed.unresolved]:
+            reported = part in parsed.names
+            start, end = field.start + part.start, field.start + part.end
             id = stable_id(field.id, start, end)
-            if name:
-                self.passage_for(start, end, name.value)
-                self.graph.edge("CreditIsPerson", id, self.corpus.person(name.value))
+            self.passage_for(start, end, part.value)
+            if reported:
+                self.graph.edge("CreditIsPerson", id, self.corpus.person(part.value))
             self.graph.vertex("FilmCredit", id, doc_id=self.doc.id, role=field.key,
-                              name=name.value if name else "", state="reported" if name else "unresolved",
+                              name=part.value if reported else "", state="reported" if reported else "unresolved",
                               start_offset=start, end_offset=end)
             self.graph.edge("FilmHasCredit", self.doc.id, id)
             self.uses("CreditUsesField", id, field)
@@ -345,7 +378,7 @@ class SourceModel:
             label, basis = office_label(fields)
             if label:
                 office, identity_fields = label, basis
-            if not (label or TERM_FIELDS & fields.keys()):
+            if not any(raw(fields.get(key)).strip() for key in TERM_FIELDS):
                 continue
             basis_state = "explicit" if label else "inherited" if office else "missing"
             if basis_state == "missing":
@@ -355,10 +388,13 @@ class SourceModel:
             end, end_precision = term_date(raw(fields.get("term_end")))
             predecessor = fields.get("predecessor") or fields.get("preceded")
             successor = fields.get("successor") or fields.get("succeeded")
+            predecessor_state = self.add_term_relation("TermHasPredecessor", term, predecessor)
+            successor_state = self.add_term_relation("TermHasSuccessor", term, successor)
             self.graph.vertex("OfficeTerm", term, doc_id=self.doc.id, slot=slot, office_basis=basis_state,
                               start_raw=raw(fields.get("term_start")), start_date=start, start_precision=start_precision,
                               end_raw=raw(fields.get("term_end")), end_date=end, end_precision=end_precision,
-                              predecessor_raw=raw(predecessor), successor_raw=raw(successor))
+                              predecessor_raw=raw(predecessor), successor_raw=raw(successor),
+                              predecessor_state=predecessor_state, successor_state=successor_state)
             self.graph.edge("PersonHasTerm", self.doc.id, term)
             self.uses("TermUsesField", term, *identity_fields, *fields.values())
             if office:
@@ -367,15 +403,20 @@ class SourceModel:
                 if id not in self.graph.vertices["Office"]:
                     self.graph.vertex("Office", id, name=office, name_key=key)
                 self.graph.edge("OfficeHasTerm", id, term)
-            for edge, field in (("TermHasPredecessor", predecessor), ("TermHasSuccessor", successor)):
-                self.add_term_relation(edge, term, field)
 
-    def add_term_relation(self, edge: str, term: str, field: Field | None) -> None:
-        if field is None or PERSON_PLACEHOLDERS.search(field.value):
-            return
-        value = field.value.strip()
-        relation_names = names_in_value(value, self.attested, multiple=True)
-        if not relation_names:
-            self.note("office_term_relation_unresolved", field.key)
-        for name in relation_names:
+    def add_term_relation(self, edge: str, term: str, field: Field | None) -> str:
+        if field is None or not field.value.strip():
+            return "missing"
+        parsed = names_in_value(field.value, self.attested, multiple=True, office=True)
+        linked = 0
+        for name in parsed.names:
+            if PERSON_PLACEHOLDERS.search(name.value):
+                continue
             self.graph.edge(edge, term, self.corpus.person(name.value))
+            linked += 1
+        state = parsed.state
+        if linked < len(parsed.names):
+            state = "partial" if linked else "unresolved"
+        if state != "parsed":
+            self.note("office_term_relation_unresolved", field.key)
+        return state

@@ -8,8 +8,9 @@ from requests.exceptions import RequestException
 
 from .config import ROOT, Settings
 from .graph import GraphError
-from .ingest import build as build_corpus
+from .ingest import build as build_corpus, install_tools
 from .smoke import Document, build as build_smoke
+from .structured import run_structured
 
 
 def input_file(value: str) -> Path:
@@ -23,16 +24,24 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="round2")
     commands = parser.add_subparsers(dest="command", required=True)
     builder = commands.add_parser("build", prog="./build.sh", description="Load and verify a corpus on TigerGraph.")
-    builder.add_argument("corpus", type=input_file)
-    builder.add_argument("--smoke", action="store_true", help="Run the one-document development check.")
+    builder.add_argument("corpus", nargs="?", type=input_file)
+    build_mode = builder.add_mutually_exclusive_group()
+    build_mode.add_argument("--smoke", action="store_true", help="Run the one-document development check.")
+    build_mode.add_argument("--install-tools", action="store_true",
+                            help="Install the structured queries on an existing verified corpus graph.")
     runner = commands.add_parser("run", prog="./run.sh", description="Round 2 question runner.")
     runner.add_argument("questions", type=input_file)
     runner.add_argument("answers", type=Path)
+    runner.add_argument("--structured", action="store_true", help="Read explicit JSONL tool plans.")
     args = parser.parse_args(argv)
+    if args.command == "build" and (args.corpus is None) != args.install_tools:
+        builder.error("specify either a corpus file or --install-tools")
     try:
         if args.command == "build":
             settings = Settings.load()
-            if args.smoke or args.corpus.resolve() == ROOT / "tests/fixtures/smoke_corpus.jsonl":
+            if args.install_tools:
+                result = install_tools(settings)
+            elif args.smoke or args.corpus.resolve() == ROOT / "tests/fixtures/smoke_corpus.jsonl":
                 result = build_smoke(settings, Document.first_from(args.corpus))
             else:
                 result = build_corpus(settings, args.corpus)
@@ -40,7 +49,11 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.questions.resolve() == args.answers.resolve() or args.answers.is_dir():
             raise ValueError("Choose an answer file distinct from the questions file.")
-        Settings.load()
+        settings = Settings.load()
+        if args.structured:
+            result = run_structured(settings, args.questions, args.answers)
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return 0
         raise ValueError("Question answering is scheduled for Phase 5. Use ./build.sh <corpus> to load the graph.")
     except (RequestException, TigerGraphException) as exc:
         # SDK messages can contain raw responses or authentication details.

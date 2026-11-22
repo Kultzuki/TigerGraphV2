@@ -1,0 +1,82 @@
+CREATE OR REPLACE QUERY round2_athlete_results(
+    STRING person_id, STRING name_key, INT year_from, INT year_to, STRING season,
+    STRING sport, STRING discipline, STRING gender, STRING event_format, STRING event_class,
+    STRING event_name, STRING series_id, STRING event_id, STRING source_doc_id, INT synthetic_scope,
+    INT page_offset, INT page_size
+) FOR GRAPH $graphname SYNTAX v2 {
+    TYPEDEF TUPLE<STRING award_id, STRING claim_id, STRING doc_id, STRING person_id,
+        STRING person_name, STRING name, STRING passage_id, INT start_offset, INT end_offset,
+        STRING noc_code> Appearance;
+    TYPEDEF TUPLE<STRING event_id, STRING doc_id, STRING field, STRING reason> Gap;
+
+    OrAccum @in_edition;
+    SetAccum<STRING> @podium_colors;
+    SumAccum<STRING> @passage_id;
+    ListAccum<Appearance> @@appearances;
+    ListAccum<Gap> @@gaps;
+
+    editions = SELECT g FROM GamesEdition:g
+        WHERE (year_from == 0 OR g.year >= year_from)
+          AND (year_to == 0 OR g.year <= year_to)
+          AND (season == "" OR g.season == season);
+    edition_events = SELECT e FROM editions:g -(GamesHasEvent>)- Event:e
+        POST-ACCUM e.@in_edition = true;
+    series = SELECT s FROM EventSeries:s
+        WHERE (series_id == "" OR s.id == series_id)
+          AND (sport == "" OR s.sport == sport)
+          AND (discipline == "" OR s.discipline == discipline)
+          AND (gender == "" OR s.gender == gender)
+          AND (event_format == "" OR s.event_format == event_format)
+          AND (event_class == "" OR s.event_class == event_class)
+          AND (event_name == "" OR s.event_name == event_name);
+    events = SELECT e FROM series:s -(SeriesHasEvent>)- Event:e
+        WHERE e.@in_edition AND (event_id == "" OR e.id == event_id)
+          AND (synthetic_scope == -1 OR (synthetic_scope == 1 AND e.synthetic)
+               OR (synthetic_scope == 0 AND NOT e.synthetic));
+    IF source_doc_id != "" THEN
+        events = SELECT e FROM events:e -(EventHasRecord>)- EventRecord:r
+            WHERE r.doc_id == source_doc_id;
+    END;
+    awards = SELECT a FROM events:e -(EventHasAward>)- MedalAward:a;
+    people = SELECT p FROM Person:p
+        WHERE p.kind == "athlete" AND (person_id == "" OR p.id == person_id)
+          AND (name_key == "" OR p.name_key == name_key);
+    matches = SELECT a FROM awards:a -(AwardHasClaim>)- MedalClaim:c
+        -(ClaimHasRecipient>)- MedalRecipient:r -(RecipientIsPerson>)- people:p;
+    page = SELECT a FROM matches:a ORDER BY a.event_id, a.color, a.id LIMIT page_size OFFSET page_offset;
+    recipients = SELECT r FROM page:a -(AwardHasClaim>)- MedalClaim:c
+        -(ClaimHasRecipient>)- MedalRecipient:r -(RecipientInPassage>)- Passage:p
+        ACCUM r.@passage_id += p.id;
+    supported = SELECT p FROM page:a -(AwardHasClaim>)- MedalClaim:c
+        -(ClaimHasRecipient>)- recipients:r -(RecipientIsPerson>)- people:p
+        ACCUM @@appearances += Appearance(a.id, c.id, c.doc_id, p.id, p.name, r.name,
+            r.@passage_id, r.start_offset, r.end_offset, c.noc_code);
+
+    page_events = SELECT e FROM events:e -(EventHasAward>)- page:a;
+    page_series = SELECT s FROM series:s -(SeriesHasEvent>)- page_events:e;
+    page_records = SELECT r FROM page_events:e -(EventHasRecord>)- EventRecord:r;
+
+    // Roster gaps are computed over the whole event scope, once per exhaustive run.
+    IF page_offset == 0 THEN
+        records = SELECT r FROM events:e -(EventHasRecord>)- EventRecord:r;
+        slots = SELECT c FROM records:r -(RecordHasClaim>)- MedalClaim:c
+            ACCUM r.@podium_colors += c.color,
+                IF c.state != "vacant" AND c.roster_state != "parsed" THEN
+                    @@gaps += Gap(r.event_id, r.doc_id, c.color, "unresolved_roster")
+                END;
+        incomplete = SELECT r FROM records:r
+            ACCUM IF NOT r.@podium_colors.contains("gold") THEN
+                    @@gaps += Gap(r.event_id, r.doc_id, "gold", "missing_medal")
+                END,
+                IF NOT r.@podium_colors.contains("silver") THEN
+                    @@gaps += Gap(r.event_id, r.doc_id, "silver", "missing_medal")
+                END,
+                IF NOT r.@podium_colors.contains("bronze") THEN
+                    @@gaps += Gap(r.event_id, r.doc_id, "bronze", "missing_medal")
+                END;
+    END;
+
+    PRINT page AS rows, matches.size() AS matched, events.size() AS matched_events,
+        page_events AS events, page_series AS series, page_records AS records,
+        people AS candidates, @@appearances AS appearances, @@gaps AS gaps;
+}

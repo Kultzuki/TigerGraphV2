@@ -53,16 +53,20 @@ def install_queries(conn: TigerGraphConnection, sources: dict[str, str]) -> None
         raise GraphError(f"GSQL did not confirm installation on {conn.graphname} for {', '.join(sources)}.")
 
 
-def installed_rows(conn: TigerGraphConnection, trace: TraceRecorder,
-                   query: str, params: dict) -> list[dict]:
-    """Call an installed query whose GSQL ends in a single PRINT ... AS rows."""
-    def fetch() -> list[dict]:
+def installed_result(conn: TigerGraphConnection, trace: TraceRecorder, query: str, params: dict) -> dict:
+    """Call an installed query that prints rows and any associated evidence or coverage."""
+    def fetch() -> dict:
         result = conn.runInstalledQuery(query, params=params, timeout=30_000)
         if not isinstance(result, list) or len(result) != 1 or not isinstance(result[0], dict):
             raise GraphError(f"{query} returned an unexpected rows envelope.")
         rows = result[0].get("rows")
         if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
             raise GraphError(f"{query} must return a list of records under 'rows'.")
-        return rows
+        return result[0]
 
-    return trace.graph_call(query, params, fetch)
+    return trace.graph_call(query, params, fetch, row_count=lambda result: len(result["rows"]))
+
+
+def installed_rows(conn: TigerGraphConnection, trace: TraceRecorder,
+                   query: str, params: dict) -> list[dict]:
+    return installed_result(conn, trace, query, params)["rows"]

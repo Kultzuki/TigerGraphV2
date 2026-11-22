@@ -18,6 +18,7 @@ from .config import ROOT, Settings
 from .corpus import Document, read_corpus
 from .dataset import CorpusModel, Dataset
 from .graph import GraphError, connect, ensure_graph, install_queries, installed_rows
+from .tools import QUERY_NAMES
 from .trace import TraceRecorder
 
 GRAPH_DIR = ROOT / "graph"
@@ -226,6 +227,18 @@ def live_counts(conn: TigerGraphConnection, trace: TraceRecorder, schema: tuple[
         raise GraphError(f"Live graph counts differ from the corpus model (expected, actual): "
                          f"vertices {wrong_vertices}, edges {wrong_edges}.")
     return vertices, edges
+
+
+def install_tools(settings: Settings) -> dict:
+    queries = {name: (GRAPH_DIR / f"{name}.gsql").read_text(encoding="utf-8") for name in QUERY_NAMES}
+    with connect(settings) as conn:
+        markers = conn.getVertices(BUILD_TYPE, limit=2)
+        if (len(markers) != 1 or markers[0]["v_id"] != BUILD_ID
+                or markers[0]["attributes"].get("verified") is not True):
+            raise GraphError("Load and verify the corpus with ./build.sh <corpus> first.")
+        install_queries(conn, queries)
+    return {"graph": settings.graph, "installed_queries": list(queries),
+            "corpus_sha256": markers[0]["attributes"]["corpus_sha256"]}
 
 
 def build(settings: Settings, path: Path) -> dict:

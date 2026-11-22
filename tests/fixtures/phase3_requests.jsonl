@@ -1,0 +1,26 @@
+{"qid":"phase3-events","tool":"events","arguments":{"scope":{"sport":"Archery","year":2024},"page_size":2}}
+{"qid":"phase3-medal-tie","tool":"medal_counts","arguments":{"scope":{"sport":"Skateboarding","year":2024},"color":"gold","page_size":2}}
+{"qid":"phase3-event-counts","tool":"event_counts","arguments":{"scope":{"sport":"Archery","year":2024},"by":"gender","page_size":2}}
+{"qid":"phase3-road-trend","tool":"series_trend","arguments":{"scope":{"sport":"Cycling","discipline":"road","gender":"men","event_name":"road time trial","year_from":1996,"year_to":2024},"metric":"nations","page_size":4}}
+{"qid":"phase3-keirin-gap","tool":"series_trend","arguments":{"scope":{"sport":"Cycling","discipline":"track","gender":"women","event_name":"keirin"},"metric":"competitors","page_size":1}}
+{"qid":"phase3-athlete-career","tool":"athlete_results","arguments":{"person":{"name":"Yelena Isinbayeva"},"scope":{"sport":"Athletics","gender":"women","event_name":"pole vault"},"page_size":2}}
+{"qid":"phase3-film-path","tool":"related_films","arguments":{"title":"Swades","anchor_role":"director","role":"director"}}
+{"qid":"phase3-film-budget","tool":"films","arguments":{"film_id":"Q262778","role":"director"}}
+{"qid":"phase3-office-terms","tool":"office_succession","arguments":{"holder":{"person_id":"Q7747"},"office":"Prime Minister of Russia","page_size":1}}
+{"qid":"phase3-team-award","tool":"medal_results","arguments":{"scope":{"source_doc_id":"Q303623"},"color":"gold"}}
+{"qid":"phase3-empty","tool":"events","arguments":{"scope":{"sport":"Archery","year":2025}}}
+{"qid":"phase3-crew","tool":"medal_results","arguments":{"scope":{"source_doc_id":"Q116820680"},"color":"gold"}}
+{"qid":"phase3-relay-athlete","tool":"athlete_results","arguments":{"scope":{"source_doc_id":"Q116496048"},"person":{"name":"Sophia Junk"}}}
+{"qid":"phase3-medley-trend","tool":"series_trend","arguments":{"scope":{"sport":"Swimming","gender":"women","event_name":"4 × 100 metre medley relay"},"metric":"nations"}}
+{"qid":"phase3-medley-trend-hyphen","tool":"series_trend","arguments":{"scope":{"sport":"Swimming","gender":"women","event_name":"4 × 100-metre medley relay"},"metric":"nations"}}
+{"qid":"phase3-relay-medal","tool":"medal_results","arguments":{"scope":{"source_doc_id":"Q116496048"},"color":"bronze"}}
+{"qid":"phase3-producer","tool":"films","arguments":{"film_id":"Q1427204","role":"producer"}}
+{"qid":"phase3-crew-trend","tool":"series_trend","arguments":{"scope":{"year_from":2020,"year_to":2024,"sport":"Rowing","gender":"women","event_name":"quadruple sculls"},"metric":"competitors"}}
+{"qid":"phase3-madison-athlete","tool":"athlete_results","arguments":{"scope":{"source_doc_id":"Q117156498"},"person":{"name":"Chiara Consonni"}}}
+{"qid":"phase3-madison-roster","tool":"medal_results","arguments":{"scope":{"source_doc_id":"Q117156498"},"color":"gold"}}
+{"qid":"phase3-male-1988-boxing","tool":"events","arguments":{"scope":{"source_doc_id":"Q10572462","gender":"men"}}}
+{"qid":"phase3-mixed-470","tool":"events","arguments":{"scope":{"source_doc_id":"Q117156660","gender":"mixed"}}}
+{"qid":"phase3-cast","tool":"films","arguments":{"film_id":"Q1543439","role":"starring"}}
+{"qid":"phase3-parliament","tool":"office_succession","arguments":{"holder":{"person_id":"Q783823"},"office":"Nauruan Parliament, Ubenide"}}
+{"qid":"phase3-predecessors","tool":"office_succession","arguments":{"holder":{"person_id":"Q1124"},"office":"Governor of Arkansas"}}
+{"qid":"phase3-incomplete-lookup","tool":"athlete_results","arguments":{"scope":{"source_doc_id":"Q963453"},"person":{"name":"Shannon Miller"}}}

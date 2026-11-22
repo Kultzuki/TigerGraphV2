@@ -1,0 +1,64 @@
+CREATE OR REPLACE QUERY round2_film_relationships(
+    STRING film_id, STRING film_title, STRING person_id, STRING name_key,
+    STRING anchor_role, STRING role, BOOL related, INT page_offset, INT page_size
+) FOR GRAPH $graphname SYNTAX v2 {
+    TYPEDEF TUPLE<STRING owner_id, STRING doc_id, STRING field_id, STRING field_key,
+        INT start_offset, INT end_offset, STRING text> FieldRef;
+    TYPEDEF TUPLE<STRING credit_id, STRING person_id, STRING person_name> CreditPerson;
+
+    OrAccum @is_anchor;
+    OrAccum @shares_credit;
+    ListAccum<CreditPerson> @@people;
+    ListAccum<CreditPerson> @@anchor_people;
+    ListAccum<FieldRef> @@fields;
+
+    films = {Film.*};
+    selected = SELECT f FROM Document:d -(DocumentHasFilm>)- Film:f
+        WHERE (film_id == "" OR f.id == film_id)
+          AND (film_title == "" OR lower(f.name) == lower(film_title) OR lower(d.title) == lower(film_title));
+    anchors = SELECT f FROM selected:f WHERE related
+        POST-ACCUM f.@is_anchor = true;
+    anchor_credits = SELECT c FROM anchors:f -(FilmHasCredit>)- FilmCredit:c
+        WHERE anchor_role == "" OR c.role == anchor_role;
+    anchors_people = SELECT p FROM anchor_credits:c -(CreditIsPerson>)- Person:p
+        ACCUM p.@shares_credit += true, @@anchor_people += CreditPerson(c.id, p.id, p.name);
+
+    matches = selected;
+    IF related THEN
+        matches = SELECT f FROM films:f -(FilmHasCredit>)- FilmCredit:c -(CreditIsPerson>)- Person:p
+            WHERE NOT f.@is_anchor AND p.@shares_credit AND (role == "" OR c.role == role);
+    ELSE
+        IF person_id != "" OR name_key != "" THEN
+            matches = SELECT f FROM selected:f -(FilmHasCredit>)- FilmCredit:c -(CreditIsPerson>)- Person:p
+                WHERE (person_id == "" OR p.id == person_id)
+                  AND (name_key == "" OR p.name_key == name_key) AND (role == "" OR c.role == role);
+        END;
+    END;
+    page = SELECT f FROM matches:f ORDER BY f.id LIMIT page_size OFFSET page_offset;
+    credits = SELECT c FROM page:f -(FilmHasCredit>)- FilmCredit:c WHERE role == "" OR c.role == role;
+    people = SELECT p FROM credits:c -(CreditIsPerson>)- Person:p
+        WHERE (NOT related OR p.@shares_credit) AND (person_id == "" OR p.id == person_id)
+          AND (name_key == "" OR p.name_key == name_key)
+        ACCUM @@people += CreditPerson(c.id, p.id, p.name);
+    money = SELECT m FROM page:f -(FilmHasMoney>)- FilmMoney:m;
+    film_fields = SELECT v FROM page:f -(FilmUsesField>)- InfoboxField:v
+        ACCUM @@fields += FieldRef(f.id, v.doc_id, v.id, v.field_key, v.start_offset, v.end_offset, v.raw_value);
+    money_fields = SELECT v FROM money:m -(MoneyUsesField>)- InfoboxField:v
+        ACCUM @@fields += FieldRef(m.id, v.doc_id, v.id, v.field_key, v.start_offset, v.end_offset, v.raw_value);
+
+    search_films = selected;
+    IF related THEN
+        search_films = films;
+    END;
+    unresolved = SELECT c FROM search_films:f -(FilmHasCredit>)- FilmCredit:c
+        WHERE page_offset == 0 AND (related OR person_id != "" OR name_key != "")
+          AND (NOT related OR NOT f.@is_anchor)
+          AND (role == "" OR c.role == role) AND c.state != "reported";
+    all_credits = credits UNION anchor_credits UNION unresolved;
+    credit_fields = SELECT v FROM all_credits:c -(CreditUsesField>)- InfoboxField:v
+        ACCUM @@fields += FieldRef(c.id, v.doc_id, v.id, v.field_key, v.start_offset, v.end_offset, v.raw_value);
+
+    PRINT page AS rows, matches.size() AS matched, anchors AS anchors,
+        anchor_credits AS anchor_credits, credits AS credits, unresolved AS unresolved,
+        @@people AS people, @@anchor_people AS anchor_people, money AS money, @@fields AS fields;
+}

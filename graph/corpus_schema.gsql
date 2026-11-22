@@ -20,6 +20,7 @@ ADD VERTEX EventRecord (PRIMARY_ID id STRING, doc_id STRING, event_id STRING, so
     source_label STRING, infobox_label STRING, venue STRING, date_raw STRING, winning_value STRING,
     winning_label STRING, prev_raw STRING, next_raw STRING, competitors INT, competitors_state STRING,
     competitors_unit STRING, competitors_secondary INT, competitors_secondary_unit STRING,
+    unit_passage STRING, unit_start INT, unit_end INT, unit_text STRING,
     nations INT, nations_state STRING, teams INT, teams_state STRING, teams_unit STRING)
     WITH primary_id_as_attribute="true";
 ADD VERTEX MedalAward (PRIMARY_ID id STRING, event_id STRING, color STRING, award_kind STRING)
@@ -45,7 +46,8 @@ ADD VERTEX Office (PRIMARY_ID id STRING, name STRING, name_key STRING)
     WITH primary_id_as_attribute="true";
 ADD VERTEX OfficeTerm (PRIMARY_ID id STRING, doc_id STRING, slot INT, office_basis STRING,
     start_raw STRING, start_date STRING, start_precision STRING, end_raw STRING, end_date STRING,
-    end_precision STRING, predecessor_raw STRING, successor_raw STRING)
+    end_precision STRING, predecessor_raw STRING, successor_raw STRING, predecessor_state STRING,
+    successor_state STRING)
     WITH primary_id_as_attribute="true";
 
 ADD DIRECTED EDGE DocumentHasPassage (FROM Document, TO Passage);

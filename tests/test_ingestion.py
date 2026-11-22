@@ -7,9 +7,11 @@ from unittest.mock import Mock
 from round2.config import ROOT
 from round2.corpus import parse_infoboxes, read_corpus, stable_id
 from round2.dataset import CorpusModel, Dataset
+from round2.events import event_identity
 from round2.graph import GraphError
 from round2.ingest import live_counts, reserve_build, verify_relationships
 from round2.trace import TraceRecorder
+from round2.values import names_in_value
 
 CORPUS = ROOT / "hackathon-resources-round2/corpus.jsonl"
 
@@ -69,6 +71,49 @@ class IngestionTests(unittest.TestCase):
         record = self.graph.vertices["EventRecord"]["Q26263572"]
         self.assertEqual((record["competitors_state"], record["nations_state"]), ("missing", "missing"))
         self.assertEqual((record["competitors"], record["nations"]), (-1, -1))
+
+    def test_fixed_crews_and_footnoted_relay_recipients(self):
+        for doc_id, color, expected in (
+            ("Q116820680", "gold", {"Lennart van Lierop", "Finn Florijn", "Tone Wieten", "Koen Metsemakers"}),
+            ("Q117156498", "gold", {"Chiara Consonni", "Vittoria Guazzini"}),
+            ("Q116496048", "bronze", {"Alexandra Burghardt", "Lisa Mayer", "Gina Lückenkemper",
+                                      "Rebekka Haase", "Sophia Junk"}),
+        ):
+            claim_id = stable_id(doc_id, color, 1)
+            claim = self.graph.vertices["MedalClaim"][claim_id]
+            self.assertEqual((claim["award_kind"], claim["roster_state"]), ("team", "parsed"))
+            members = [self.graph.vertices["MedalRecipient"][r] for r in self.targets("ClaimHasRecipient", claim_id)]
+            self.assertEqual({r["name"] for r in members}, expected)
+            for r in members:
+                self.assertEqual(self.documents[doc_id].text[r["start_offset"]:r["end_offset"]], r["name"])
+
+    def test_name_parser_accounts_for_unresolved_fragments(self):
+        result = names_in_value("Alice Baker, ???", lambda _: False, group=True)
+        self.assertEqual(result.state, "partial")
+        self.assertEqual([p.value for p in result.unresolved], ["???"])
+        result = names_in_value("Clifton Collins, Jr., Jane Smith", lambda _: False, multiple=True)
+        self.assertEqual([p.value for p in result.names], ["Clifton Collins, Jr.", "Jane Smith"])
+        result = names_in_value("David Pryor, Joe Purcell (acting), ???", lambda _: False, multiple=True, office=True)
+        self.assertEqual(result.state, "partial")
+        self.assertEqual([p.value for p in result.names], ["David Pryor", "Joe Purcell"])
+
+    def test_series_aliases_gender_evidence_and_participation_units(self):
+        def identity(key):
+            return event_identity(self.documents[key])
+
+        self.assertEqual(identity("Q3879579").series_id, identity("Q117156582").series_id)
+        self.assertEqual((identity("Q10572462").gender, identity("Q117156660").gender), ("men", "mixed"))
+        records = self.graph.vertices["EventRecord"]
+        first, last = records["Q62020030"], records["Q116820678"]
+        self.assertEqual((first["competitors"], first["competitors_unit"]), (40, "competitors"))
+        self.assertEqual(self.documents["Q62020030"].text[first["unit_start"]:first["unit_end"]], first["unit_text"])
+        self.assertEqual((last["competitors"], last["competitors_unit"]), (9, "unknown"))
+
+    def test_office_heading_and_inherited_terms(self):
+        terms = self.targets("PersonHasTerm", "Q783823")
+        self.assertEqual({self.graph.vertices["OfficeTerm"][t]["slot"] for t in terms}, {0, 1, 3, 4, 5})
+        for slot in (3, 4, 5):
+            self.assertEqual(self.graph.vertices["OfficeTerm"][stable_id("Q783823", slot)]["office_basis"], "inherited")
 
     def test_currency_range_and_office_suffixes(self):
         budget = self.graph.vertices["FilmMoney"][stable_id("Q262778", "budget")]

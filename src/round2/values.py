@@ -120,8 +120,11 @@ def term_date(value: str) -> tuple[str, str]:
 
 PARTICLES = {"al", "bin", "da", "de", "del", "della", "den", "der", "di", "dos", "du", "la",
              "le", "st.", "van", "von", "y"}
-NAME_SEPARATOR = re.compile(r"\s*(?:[,;/&\n•]|\band\b)\s*", re.IGNORECASE)
+NAME_SEPARATOR = re.compile(r"\s*(?:,(?!\s*(?:Jr|Sr)\b)|[;/&\n•]|\band\b)\s*", re.IGNORECASE)
 NAME_TOKEN = re.compile(r"[^\W\d_]+(?:[-'’][^\W\d_]+)*\.?", re.UNICODE)
+SUFFIX = re.compile(r",?\s+(?:Jr|Sr)\.?$", re.I)
+ROSTER_NOTE = re.compile(r"\s+\*+\s*indicates\s+(?:the\s+)?(?:athlete|swimmer|runner)s?\b", re.I)
+OFFICE_QUALIFIER = re.compile(r"\s*\((acting|interim|designate)\)", re.I)
 
 
 @dataclass(frozen=True)
@@ -131,17 +134,31 @@ class Name:
     end: int
 
 
+@dataclass
+class ParsedNames:
+    names: list[Name]
+    unresolved: list[Name]
+
+    @property
+    def state(self) -> str:
+        if not self.names:
+            return "unresolved"
+        return "partial" if self.unresolved else "parsed"
+
+
 def looks_like_name(value: str) -> bool:
-    parts = value.split()
+    parts = SUFFIX.sub("", value).split()
     return (1 < len(parts) <= 8 and any(part[0].isupper() for part in parts)
             and all(NAME_TOKEN.fullmatch(part) and (part[0].isupper() or part.casefold() in PARTICLES)
                     for part in parts))
 
 
-def names_in_value(value: str, attested: Callable[[str], bool], *,
-                   group: bool = False, multiple: bool = False) -> list[Name]:
+def names_in_value(value: str, attested: Callable[[str], bool], *, group: bool = False,
+                   multiple: bool = False, roster_size: int | None = None, office: bool = False) -> ParsedNames:
     """Use explicit separators or a uniquely attested split of flattened names."""
-    cuts = [[0, len(value)]]
+    if group and (note := ROSTER_NOTE.search(value)):
+        value = value[:note.start()]
+    cuts = [(0, len(value))]
     if group or multiple:
         separators = list(NAME_SEPARATOR.finditer(value))
         if not separators:
@@ -152,7 +169,11 @@ def names_in_value(value: str, attested: Callable[[str], bool], *,
                         [*(m.start() for m in separators), len(value)]))
 
     def candidate(start: int, end: int) -> Name | None:
-        name = value[start:end].strip(" \t\r\n*†‡")
+        fragment = value[start:end]
+        if office and (annotation := OFFICE_QUALIFIER.search(fragment)):
+            if not fragment[annotation.end():].strip():
+                fragment = fragment[:annotation.start()]
+        name = fragment.strip(" \t\r\n*†‡")
         if not name or not (looks_like_name(name) or attested(name)):
             return None
         offset = value.index(name, start, end)
@@ -186,15 +207,34 @@ def names_in_value(value: str, attested: Callable[[str], bool], *,
         options = covers(0)
         return options[0] if len(options) == 1 and len(options[0]) > 1 else ()
 
-    found = []
+    found, unresolved = [], []
     for start, end in cuts:
         name = candidate(start, end)
-        if name and attested(name.value) and (not group or len(cuts) > 1):
+        if not value[start:end].strip():
+            continue
+        # Where the event fixes the crew size, unspaced case changes can identify all names
+        # directly in the roster. Require exactly that many independently plausible components.
+        if roster_size and len(cuts) == 1:
+            boundaries = [i for i in range(start + 1, end) if value[i - 1].islower() and value[i].isupper()]
+            parts = [candidate(a, b) for a, b in zip([start, *boundaries], [*boundaries, end])]
+            if len(parts) == roster_size and all(p and looks_like_name(p.value) for p in parts):
+                found.extend(parts)
+                continue
+        glued = any(a.islower() and b.isupper() for a, b in zip(value[start:end], value[start + 1:end]))
+        # A mixed-case surname such as DeRoburt is valid. A repeated table cell
+        # containing two joined full names cannot attest to one person's identity.
+        attested_single = name and attested(name.value) and (not glued or len(name.value.split()) <= 2)
+        if attested_single and (not group or len(cuts) > 1):
             found.append(name)
             continue
         partition = split(start, end) if group or multiple else ()
         if partition:
             found.extend(partition)
-        elif name and (len(cuts) > 1 or (not group and not re.search(r"[a-z][A-Z]", name.value))):
+        elif name and (len(cuts) > 1 or (not group and not glued and
+                                         (not multiple or len(name.value.split()) <= 4))):
             found.append(name)
-    return found
+        else:
+            unresolved.append(Name(value[start:end], start, end))
+    if not found and not unresolved:
+        unresolved.append(Name(value, 0, len(value)))
+    return ParsedNames(found, unresolved)

@@ -1,0 +1,42 @@
+CREATE OR REPLACE QUERY round2_medal_results(
+    SET<STRING> event_ids, STRING color, BOOL include_recipients
+) FOR GRAPH $graphname SYNTAX v2 {
+    TYPEDEF TUPLE<STRING claim_id, STRING doc_id, STRING field_id, STRING field_key,
+        INT start_offset, INT end_offset, STRING text> FieldRef;
+    TYPEDEF TUPLE<STRING claim_id, STRING person_id, STRING doc_id, STRING passage_id,
+        STRING name, INT start_offset, INT end_offset> Recipient;
+
+    SumAccum<STRING> @award_id;
+    SumAccum<STRING> @passage_id;
+    ListAccum<FieldRef> @@claim_fields;
+    ListAccum<Recipient> @@recipients;
+    MapAccum<STRING, SetAccum<STRING>> @@by_noc;
+
+    events = SELECT e FROM Event:e WHERE e.id IN event_ids;
+    awards = SELECT a FROM events:e -(EventHasAward>)- MedalAward:a
+        WHERE color == "" OR a.color == color;
+    records = SELECT r FROM events:e -(EventHasRecord>)- EventRecord:r;
+    claims = SELECT c FROM records:r -(RecordHasClaim>)- MedalClaim:c
+        WHERE color == "" OR c.color == color;
+
+    linked = SELECT c FROM awards:a -(AwardHasClaim>)- claims:c
+        ACCUM c.@award_id += a.id;
+    nocs = SELECT n FROM linked:c -(ClaimHasNOC>)- NOC:n
+        ACCUM @@by_noc += (n.code -> c.@award_id);
+    fields = SELECT f FROM claims:c -(ClaimUsesField>)- InfoboxField:f
+        ACCUM @@claim_fields += FieldRef(c.id, f.doc_id, f.id, f.field_key,
+            f.start_offset, f.end_offset, f.raw_value);
+    IF include_recipients THEN
+        recipients = SELECT r FROM linked:c -(ClaimHasRecipient>)- MedalRecipient:r
+            -(RecipientInPassage>)- Passage:p
+            ACCUM r.@passage_id += p.id;
+        people = SELECT p FROM linked:c -(ClaimHasRecipient>)- recipients:r -(RecipientIsPerson>)- Person:p
+            ACCUM @@recipients += Recipient(c.id, p.id, r.doc_id, r.@passage_id,
+                r.name, r.start_offset, r.end_offset);
+    END;
+
+    PRINT awards AS rows, events.size() AS matched_events, claims[claims.doc_id, claims.color, claims.slot, claims.state,
+        claims.recipient_raw, claims.noc_raw, claims.noc_code, claims.roster_state,
+        claims.@award_id] AS claims, @@claim_fields AS claim_fields,
+        @@recipients AS recipients, @@by_noc AS by_noc;
+}

@@ -134,14 +134,26 @@ Run    question → typed plan → installed GSQL tools → evidence checks → 
 | Phase | State | Key files, verification, and open dependencies |
 |---|---|---|
 | 1 Foundation | Complete | `./build.sh tests/fixtures/smoke_corpus.jsonl` passed with working credentials on Savanna Database-1 / Workspace-1, graph `Round2Dev`, engine **4.2.6**. The installed `round2_smoke_lookup` returned one row for `Q303623` with the expected title “Canoeing at the 2012 Summer Olympics – Men's K-2 1000 metres”. The [answer trace](outputs/phase1-sb8w_3ad/answers_smoke.jsonl) and [request log](outputs/phase1-sb8w_3ad/tigergraph.requests.jsonl) matched on every query field, including invocation `7e292d0c-1ed0-4c7a-84ec-8f0e4685a396` at `2026-11-22T09:24:38.879877+00:00`. Local outputs are gitignored and the build regenerates them. `.venv/bin/python -m unittest discover -s tests -v` passed all 7 tests. `uv lock --check --offline --cache-dir .uv-cache` passed. Both root scripts exit 2 with usage when called without arguments. Phase 2 can extend `build.sh` using `src/round2/graph.py`, `src/round2/trace.py` and the workspace configuration. The Phase 1 loader reads one document. |
-| 2 Ingestion | Complete | The full build and repeat load passed on `Round2Dev` (TigerGraph 4.2.6). Both exports matched across 19 vertex types and 30 edge types, including all 3,530 documents and 217,568 verified relationships. See the [Phase 2 handoff](#phase-2-handoff) for the command, exports, parsing checks, and schema interfaces. |
-| 3 GSQL tools | Pending | |
+| 2 Ingestion | Complete | The [reviewed build](#reviewed-build-for-phase-4) on `Round2DevV2` contains all 3,530 documents and 220,605 verified relationships. |
+| 3 GSQL tools | Complete | All 26 live acceptance cases passed at both page sizes on `Round2DevV2`. The validator reconciled 42 initial and 31 repeat TigerGraph calls. Use the [reviewed build](#reviewed-build-for-phase-4) for Phase 4. |
 | 4 Passage and claim evidence | Pending | |
 | 5 Agent | Pending | |
 | 6 Public evaluation | Pending | |
 | 7 Submission | Pending | |
 
+## Reviewed build for Phase 4
+
+Use `TG_GRAPH=Round2DevV2` on the development deployment running TigerGraph 4.2.6. The [reviewed graph counts](outputs/phase2-hpsyuzi7/graph_counts.json) cover 133,283 vertices, 220,605 verified relationships, and four passage readbacks. The corpus SHA-256 remains `904476101022d8090f430d844eb11e5ddab76c3e26662c5c7f60fa01e4206250`. The parsed dataset SHA-256 is `aa640a3f6b24a9400017e753cb6a4a459ac6d960560e36598112c27fe1d24728`.
+
+The repeat build returned `previous_verified_build: true` and a byte-identical [count export](outputs/phase2-86oh1hjr/graph_counts.json), including the full relationship digest. Its [coverage report](outputs/phase2-86oh1hjr/coverage.json) records 384 team-event competitor counts with unconfirmed units, 507 unresolved team rosters, and two partially parsed rosters. A clean copy of the staged source installed its locked dependencies offline and passed the unit suite.
+
+Run the build and the structured checks using the commands in the project README. The suite now includes the 11 original cases and 15 regressions. Both live runs produced 19 answered, six partial, and one empty-scope result, with identical ordered rows, coverage, explanations, and citations. All 23 unit tests and the offline lock check passed. [Run manifest](outputs/phase3-v2/run.json), [page-size 128 repeat](outputs/phase3-v2/run_repeat.json).
+
+The revised graph links individual crew members and footnoted relay medalists, combines the two swimming relay title spellings, and uses explicit event descriptions to supplement missing title genders. A supported passage can establish whether a bare team-event participation count represents people or entries. Unknown units prevent a confirmed extremum. Source-backed names retain suffixes and office qualifiers. Office headings supply context for dated terms. Partially parsed lists and empty lookups with evidence gaps identify source documents for Phase 4 follow-up.
+
 ## Phase 2 handoff
+
+The following records describe the original `Round2Dev` build.
 
 ### Live build and repeat load
 
@@ -174,3 +186,39 @@ The live spot checks covered the alias, team award, missing counts, office terms
 `round2_document_passages` returns the passages for a `Document` primary ID in source order. Pass `{"source_doc": (doc_id,)}` to the shared Python client. `start_offset` and `end_offset` index the decoded corpus text with an exclusive end. All 39 LA 2028 source records are available through this interface for Phase 4.
 
 The [coverage export](outputs/phase2-9mmvvv6b/coverage.json) identifies 795 team medal claims with unresolved rosters, six events with results in the body alone, and infobox templates and fields kept as raw evidence. Currency marks such as `$` stay available when the source leaves the currency code ambiguous. A different corpus or parsed dataset uses an empty `TG_GRAPH` so the graph keeps a single build fingerprint.
+
+## Phase 3 handoff
+
+### Installation and structured answer run
+
+`./build.sh --install-tools` installed the five Phase 3 queries on the verified `Round2Dev` corpus (3,530 documents, engine 4.2.6, SHA-256 `904476101022d8090f430d844eb11e5ddab76c3e26662c5c7f60fa01e4206250`). The full corpus build also installs these queries. Run the following from the workspace root with access to the verified graph.
+
+```sh
+./build.sh --install-tools
+mkdir -p outputs/phase3
+./run.sh --structured tests/fixtures/phase3_requests.jsonl outputs/phase3/answers_structured.jsonl > outputs/phase3/run.json
+.venv/bin/python tests/validate_phase3.py outputs/phase3/run.json
+.venv/bin/python -m unittest discover -s tests -v
+uv lock --check --offline --cache-dir .uv-cache
+```
+
+The live run produced eight `answered`, two `partial`, and one `not_in_corpus` result. The validator checked the factual rows, coverage, and each cited document, field span, and recipient passage against the corpus. All 24 TigerGraph trace steps matched their log entries on invocation ID, UTC timestamp, query, parameters, row count, and elapsed time. The same 11 fixtures at page size 128 returned identical rows, coverage, and citations in the same order and reconciled all 13 repeat calls. The unit suite passed all 18 tests and the offline lock check passed. [Answers](outputs/phase3-LcaL6f/answers_structured.jsonl), [request log](outputs/phase3-LcaL6f/answers_structured.lbanc39p.tigergraph.requests.jsonl), [run manifest](outputs/phase3-LcaL6f/run.json), [repeat run manifest](outputs/phase3-LcaL6f/repeat_run.json).
+
+### Live corpus checks
+
+| Check | Verified result |
+|---|---|
+| Complete list and event grouping | Five Paris 2024 archery events covered across three pages of 2, 2, and 1. Grouping by gender yielded two men's, two women's, and one mixed event, with both tied groups retained. Sources `Q117156624` through `Q117156628`. |
+| Medal count and ties | Four distinct Paris 2024 skateboarding gold awards grouped as AUS 2 and JPN 2, with both countries at the maximum. Sources `Q117156611` through `Q117156614`. |
+| Cross-edition trend | The men's cycling road time trial series returned 1996 (23 nations), 2000 (26), 2008 (29), 2012 (30), and 2024 (27). The spans for the low and peak came from `Q275887` and `Q916174`. |
+| Missing input for an extremum | The women's keirin series reported 18 competitors in 2012 (`Q2329168`). The 2016 and 2024 counts (`Q26263572`, `Q117156663`) were missing. The observed extrema are marked with `established: false`. |
+| Athlete career | Yelena Isinbayeva's three linked pole-vault medals were 2004 gold, 2008 gold, and 2012 bronze. The evidence includes name spans in `Q2557677`, `Q847592`, and `Q1798873`. |
+| Film path and budget | *Swades* and *Lagaan* link through director Ashutosh Gowariker, with credits in `Q1759650` and `Q843949`. The *Munna Bhai M.B.B.S.* budget matched INR 100–120 million and retained the original field from `Q262778`. |
+| Office succession | Two prime ministerial terms in `Q7747` preserved their own dates and succession fields. The earlier term links Sergei Stepashin and Mikhail Kasyanov, and the later successor field is preserved as unresolved raw text. |
+| Team award and empty scope | One Hungarian gold award in `Q303623` retains separate source spans for both crew members. The scan for 2025 archery events returned zero matched events and `not_in_corpus`. |
+
+### Runtime interfaces and open dependencies
+
+`src/round2/tools.py` exposes `StructuredTools`, `EventScope`, and `PersonSelector`. `round2_events` supplies distinct event lookups, lists, comparison groups, and series observations. `round2_medal_results` traverses awards and claims and groups their distinct award IDs by NOC. The other endpoints are `round2_athlete_results`, `round2_film_relationships`, and `round2_office_succession`. `ToolResult` carries `rows` with `references`, `coverage` for the scoped enumeration and evidence gaps, and a `summary` for derived values. Count and trend tools consume every page before computing extrema. An explicit `events` offset returns one page with a continuation offset when more rows remain.
+
+The structured runner accepts JSONL with `qid`, `tool`, and `arguments`. It emits the submission answer schema and a per-run request log. The graph tools read Phase 2's parsed infobox evidence. Body-only facts, incompletely parsed team rosters, and time-sensitive LA 2028 claims require passage or claim evidence in Phase 4. Phase 5 will choose tools from question text and use coverage to decide whether to follow up or return a partial answer.

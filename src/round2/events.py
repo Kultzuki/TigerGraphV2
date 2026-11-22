@@ -15,8 +15,8 @@ EVENT_BOXES = {"olympic event", "international football competition", "internati
                "rugby tournament"}
 TOURNAMENT_SPORTS = {"football", "handball", "ice hockey", "field hockey", "water polo",
                      "rugby sevens", "volleyball", "curling", "basketball"}
-PAIR_BOATS = {"470", "49er", "49er fx", "elliott 6m", "flying dutchman", "nacra 17", "star", "tornado"}
-CREW_BOATS = {"yngling", "soling"}
+PAIR_BOATS = {"470", "49er", "49er fx", "flying dutchman", "nacra 17", "star", "tornado"}
+CREW_BOATS = {"yngling", "soling", "elliott 6 m"}
 TRACK_EVENTS = {"sprint", "team sprint", "individual pursuit", "team pursuit", "keirin", "madison",
                 "omnium", "points race", "track time trial"}
 CANOES = re.compile(r"\b([ck])-?([124])\b")
@@ -31,6 +31,7 @@ VACANCY = {"vacant", "not awarded", "no medal", "no award"}
 def event_words(label: str) -> str:
     value = normalized(label).replace("ladies'", "women's").replace("×", "x")
     value = re.sub(r"(?<=[0-9]),(?=[0-9]{3}\b)", "", value)
+    value = re.sub(r"(?<=\d)-(?=(?:kilo)?met(?:re|er)s?\b|km\b|m\b)", " ", value)
     value = re.sub(r"(?<=[0-9])\s*(?:kilomet(?:re|er)s?|km)\b", " km", value)
     value = re.sub(r"(?<=[0-9])\s*(?:met(?:re|er)s?|m)\b", " m", value)
     value = re.sub(r"(?<=[0-9])\s*(?:kilograms?|kg)\b", " kg", value)
@@ -40,6 +41,10 @@ def event_words(label: str) -> str:
 def event_format(sport: str, label: str) -> str:
     if "relay" in label:
         return "relay"
+    if sport == "cycling" and label == "madison":
+        return "pair"
+    if sport == "rowing" and label in {"quadruple sculls", "coxed pair"}:
+        return "crew"
     if (re.search(r"\b(?:doubles|duet|pairs?|synchroni[sz]ed|two-man|two-woman|double sculls)\b", label)
             or sport == "beach volleyball" or sport == "sailing" and label in PAIR_BOATS
             or sport == "canoeing" and (m := CANOES.search(label)) and m[2] == "2"):
@@ -78,6 +83,17 @@ class EventIdentity:
     def games_id(self) -> str:
         return f"{self.year}-{self.season.casefold()}"
 
+    @property
+    def fixed_roster_size(self) -> int | None:
+        if self.format == "pair":
+            return 2
+        if self.sport == "rowing":
+            return {"quadruple sculls": 4, "coxed pair": 3, "coxed four": 5, "coxless four": 4,
+                    "lightweight coxless four": 4, "eight": 9}.get(self.label)
+        if self.sport == "sailing" and self.label in CREW_BOATS:
+            return 3
+        return None
+
 
 def event_identity(doc: Document) -> EventIdentity | None:
     match = EVENT_TITLE.fullmatch(doc.title)
@@ -92,6 +108,14 @@ def event_identity(doc: Document) -> EventIdentity | None:
     box = doc.box("olympic event")
     described = event_words(raw(box.get("event") if box else None))
     lead = normalized(doc.text[doc.body_start:doc.body_start + 550])
+    if gender == "unspecified":
+        # Require the gender to introduce this event, not a historical comparison in its article.
+        lead_event = re.sub(r"^the\s+", "", event_words(lead))
+        for description in (described, lead_event):
+            prefix = GENDER.match(description)
+            if prefix and re.match(re.escape(label) + r"(?!\w)", description[prefix.end():]):
+                gender = prefix[1]
+                break
     discipline = sport
     if sport == "cycling":
         if label == "bmx" and ("bmx racing" in lead or "bmx racing" in described):

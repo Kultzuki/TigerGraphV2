@@ -1,0 +1,40 @@
+CREATE OR REPLACE QUERY round2_events(
+    INT year_from, INT year_to, STRING season, STRING sport, STRING discipline,
+    STRING gender, STRING event_format, STRING event_class, STRING event_name,
+    STRING series_id, STRING event_id, STRING source_doc_id, INT synthetic_scope,
+    INT page_offset, INT page_size
+) FOR GRAPH $graphname SYNTAX v2 {
+    OrAccum @in_edition;
+
+    editions = SELECT g FROM GamesEdition:g
+        WHERE (year_from == 0 OR g.year >= year_from)
+          AND (year_to == 0 OR g.year <= year_to)
+          AND (season == "" OR g.season == season);
+    edition_events = SELECT e FROM editions:g -(GamesHasEvent>)- Event:e
+        POST-ACCUM e.@in_edition = true;
+    series = SELECT s FROM EventSeries:s
+        WHERE (series_id == "" OR s.id == series_id)
+          AND (sport == "" OR s.sport == sport)
+          AND (discipline == "" OR s.discipline == discipline)
+          AND (gender == "" OR s.gender == gender)
+          AND (event_format == "" OR s.event_format == event_format)
+          AND (event_class == "" OR s.event_class == event_class)
+          AND (event_name == "" OR s.event_name == event_name);
+    matches = SELECT e FROM series:s -(SeriesHasEvent>)- Event:e
+        WHERE e.@in_edition AND (event_id == "" OR e.id == event_id)
+          AND (synthetic_scope == -1 OR (synthetic_scope == 1 AND e.synthetic)
+               OR (synthetic_scope == 0 AND NOT e.synthetic));
+    IF source_doc_id != "" THEN
+        matches = SELECT e FROM matches:e -(EventHasRecord>)- EventRecord:r
+            WHERE r.doc_id == source_doc_id;
+    END;
+
+    page = SELECT e FROM matches:e
+        ORDER BY e.games_id, e.id
+        LIMIT page_size OFFSET page_offset;
+    page_series = SELECT s FROM series:s -(SeriesHasEvent>)- page:e;
+    records = SELECT r FROM page:e -(EventHasRecord>)- EventRecord:r;
+    fields = SELECT f FROM records:r -(RecordUsesField>)- InfoboxField:f;
+    PRINT page AS rows, matches.size() AS matched, page_series AS series,
+        records AS records, fields AS fields;
+}

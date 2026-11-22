@@ -1,14 +1,17 @@
 """Record operations at their call sites and serialize the Round 2 answer format."""
 
 import json
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sized
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from time import perf_counter_ns
+from typing import TypeVar
 from uuid import uuid4
+
+GraphResponse = TypeVar("GraphResponse", bound=Sized)
 
 
 def elapsed_ms(start_ns: int) -> int:
@@ -60,12 +63,13 @@ class TraceRecorder:
         with self._step(tool, False):
             yield
 
-    def graph_call(self, query: str, params: dict, fetch: Callable[[], list[dict]]) -> list[dict]:
+    def graph_call(self, query: str, params: dict, fetch: Callable[[], GraphResponse],
+                   row_count: Callable[[GraphResponse], int] = len) -> GraphResponse:
         with self._step("run_gsql", True, query=query, params=deepcopy(params), rows=0,
                         invocation_id=str(uuid4()), timestamp=datetime.now(UTC).isoformat()) as step:
-            rows = fetch()
-            step["rows"] = len(rows)
-            return rows
+            response = fetch()
+            step["rows"] = row_count(response)
+            return response
 
     @contextmanager
     def llm_call(self, tool: str) -> Iterator[Usage]:

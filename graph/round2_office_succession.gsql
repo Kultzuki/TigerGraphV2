@@ -1,0 +1,38 @@
+CREATE OR REPLACE QUERY round2_office_succession(
+    STRING holder_id, STRING holder_key, STRING office_id, STRING office_key,
+    INT page_offset, INT page_size
+) FOR GRAPH $graphname SYNTAX v2 {
+    TYPEDEF TUPLE<STRING term_id, STRING id, STRING name, STRING relation> TermPerson;
+    TYPEDEF TUPLE<STRING owner_id, STRING doc_id, STRING field_id, STRING field_key,
+        INT start_offset, INT end_offset, STRING text> FieldRef;
+    OrAccum @office_selected;
+    ListAccum<TermPerson> @@people;
+    ListAccum<FieldRef> @@fields;
+    SumAccum<STRING> @office_id;
+    SumAccum<STRING> @office_name;
+
+    holders = SELECT p FROM Person:p
+        WHERE (holder_id == "" OR p.id == holder_id) AND (holder_key == "" OR p.name_key == holder_key);
+    offices = SELECT o FROM Office:o
+        WHERE (office_id == "" OR o.id == office_id) AND (office_key == "" OR o.name_key == office_key);
+    terms_in_office = SELECT t FROM offices:o -(OfficeHasTerm>)- OfficeTerm:t
+        ACCUM t.@office_selected += true, t.@office_id += o.id, t.@office_name += o.name;
+    matches = SELECT t FROM holders:p -(PersonHasTerm>)- OfficeTerm:t
+        WHERE (office_id == "" AND office_key == "") OR t.@office_selected;
+    page = SELECT t FROM matches:t
+        ORDER BY t.start_date DESC, t.doc_id, t.slot, t.id LIMIT page_size OFFSET page_offset;
+    page_holders = SELECT p FROM holders:p -(PersonHasTerm>)- page:t
+        ACCUM @@people += TermPerson(t.id, p.id, p.name, "holder");
+    predecessors = SELECT p FROM page:t -(TermHasPredecessor>)- Person:p
+        ACCUM @@people += TermPerson(t.id, p.id, p.name, "predecessor");
+    successors = SELECT p FROM page:t -(TermHasSuccessor>)- Person:p
+        ACCUM @@people += TermPerson(t.id, p.id, p.name, "successor");
+    fields = SELECT f FROM page:t -(TermUsesField>)- InfoboxField:f
+        ACCUM @@fields += FieldRef(t.id, f.doc_id, f.id, f.field_key, f.start_offset, f.end_offset, f.raw_value);
+
+    PRINT page[page.doc_id, page.slot, page.office_basis, page.start_raw, page.start_date,
+        page.start_precision, page.end_raw, page.end_date, page.end_precision,
+        page.predecessor_raw, page.successor_raw, page.predecessor_state, page.successor_state,
+        page.@office_id, page.@office_name] AS rows,
+        matches.size() AS matched, @@people AS people, @@fields AS fields;
+}
