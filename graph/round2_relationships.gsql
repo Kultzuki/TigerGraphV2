@@ -1,0 +1,10 @@
+CREATE OR REPLACE QUERY round2_relationships(SET<VERTEX> sources, SET<STRING> edge_types)
+    FOR GRAPH $graphname SYNTAX v2 {
+    TYPEDEF TUPLE<STRING edge_type, STRING source_id, STRING target_id> Relationship;
+    ListAccum<Relationship> @@links;
+    start = sources;
+    targets = SELECT t FROM start:s -(_>:e)- :t
+        WHERE e.type IN edge_types
+        ACCUM @@links += Relationship(e.type, s.getAttr("id", "STRING"), t.getAttr("id", "STRING"));
+    PRINT @@links AS rows;
+}

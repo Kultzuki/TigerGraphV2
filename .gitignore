@@ -1,0 +1,15 @@
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+.venv/
+.uv-cache/
+__pycache__/
+*.egg-info/
+.DS_Store
+/outputs/
+/hackathon-resources-round2/*.jsonl
+answers*.jsonl
+*.requests.jsonl
+/metrics.json

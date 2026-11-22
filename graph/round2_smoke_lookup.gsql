@@ -1,0 +1,5 @@
+CREATE OR REPLACE QUERY round2_smoke_lookup(STRING source_id) FOR GRAPH $graphname SYNTAX v1 {
+    documents = {Round2SmokeDocument.*};
+    hits = SELECT d FROM documents:d WHERE d.doc_id == source_id;
+    PRINT hits AS rows;
+}

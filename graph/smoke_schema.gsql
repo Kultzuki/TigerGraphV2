@@ -1,0 +1,2 @@
+ADD VERTEX Round2SmokeDocument (PRIMARY_ID doc_id STRING, title STRING)
+    WITH primary_id_as_attribute="true";

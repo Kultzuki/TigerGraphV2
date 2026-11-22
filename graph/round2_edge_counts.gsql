@@ -1,0 +1,13 @@
+CREATE OR REPLACE QUERY round2_edge_counts() FOR GRAPH $graphname SYNTAX v2 {
+    TYPEDEF TUPLE<STRING edge_type, INT edge_count> EdgeCount;
+    MapAccum<STRING, SumAccum<INT>> @@counts;
+    ListAccum<EdgeCount> @@rows;
+    start = ANY;
+    directed_targets = SELECT t FROM start:s -(_>:e)- :t
+        ACCUM @@counts += (e.type -> 1);
+    // Count undirected edges if the selected graph has that type of edge.
+    FOREACH (edge_type, edge_count) IN @@counts DO
+        @@rows += EdgeCount(edge_type, edge_count);
+    END;
+    PRINT @@rows AS rows;
+}

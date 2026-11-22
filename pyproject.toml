@@ -1,0 +1,16 @@
+[build-system]
+requires = ["uv_build==0.9.7"]
+build-backend = "uv_build"
+
+[project]
+name = "round2"
+version = "0.1.0"
+description = "Corpus-backed question answering with TigerGraph"
+requires-python = ">=3.11,<3.14"
+dependencies = [
+    "pytigergraph==2.0.5",
+    "python-dotenv==1.2.1",
+]
+
+[project.scripts]
+round2 = "round2.cli:main"
