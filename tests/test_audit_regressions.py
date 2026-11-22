@@ -177,6 +177,20 @@ class AuditRegressions(unittest.TestCase):
         self.assertFalse(finding.complete)
         search.assert_not_called()
 
+    def test_scope_recovers_from_a_guessed_event_label(self):
+        events = [{"series_id": key, "event_name": key, "sport": "weightlifting", "discipline": "weightlifting",
+                   "records": [{"source_label": key}]} for key in ("73 kg", "89 kg")]
+        self.agent.question = "Who won the 89 kg weightlifting events at the stated Games?"
+        def select(name, instructions, data, schema):
+            self.assertEqual(data["question"], self.agent.question)
+            self.assertEqual(data["options"]["2"]["label"], "89 kg")
+            return {"key": "2"}
+        scope = {"sport": "weightlifting", "event_name": "weightlifting", "years": [2008, 2012]}
+        with (patch.object(self.agent, "call", return_value=result(events)),
+              patch.object(self.agent.model, "ask", side_effect=select)):
+            alias = self.agent.event_alias({"request": self.agent.question}, scope)
+        self.assertEqual(alias, {"sport": "weightlifting", "years": [2008, 2012], "series_id": "89 kg"})
+
     def test_reported_history_is_partial_when_official_value_is_unknown(self):
         recorded = {"claim_id": "official", "doc_id": "audit", "source_name": "Organizer", "source_type": "operations_audit",
                     "claim_status": "unavailable", "predicate_key": "pause_duration_minutes", "qualifier": "",
