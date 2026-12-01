@@ -20,6 +20,7 @@ MEDALS = "round2_medal_results"
 ATHLETES = "round2_athlete_results"
 FILMS = "round2_film_relationships"
 OFFICES = "round2_office_succession"
+CATALOG = "round2_catalog"
 QUERY_NAMES = (EVENTS, MEDALS, ATHLETES, FILMS, OFFICES)
 
 COLORS = ("gold", "silver", "bronze")
@@ -130,6 +131,56 @@ class PersonSelector:
         if not (person_id or key):
             raise ValueError("Supply a person name or a person ID.")
         return person_id, key
+
+
+@dataclass(frozen=True)
+class CorpusCatalog:
+    summer_years: tuple[int, ...] = ()
+    winter_years: tuple[int, ...] = ()
+    sports: tuple[str, ...] = ()
+    disciplines: tuple[str, ...] = ()
+
+    def prompt_block(self) -> str:
+        summer = ", ".join(str(y) for y in self.summer_years) or "none"
+        winter = ", ".join(str(y) for y in self.winter_years) or "none"
+        sports = ", ".join(self.sports) or "none"
+        return (
+            "\nLoaded Olympic Corpus Catalog:\n"
+            f"- Summer editions: {summer}\n"
+            f"- Winter editions: {winter}\n"
+            f"- Sports: {sports}\n"
+            "Never retry structured searches for Games editions absent from this catalog."
+        )
+
+
+def load_corpus_catalog(conn: TigerGraphConnection) -> CorpusCatalog:
+    """Fetch loaded Games editions and sport names once at startup (outside per-question traces)."""
+    result = conn.runInstalledQuery(CATALOG, params={}, timeout=30_000)
+    if not isinstance(result, list) or len(result) != 1 or not isinstance(result[0], dict):
+        raise GraphError(f"{CATALOG} returned an unexpected rows envelope.")
+    payload = result[0]
+    if not isinstance(payload.get("rows"), list):
+        raise GraphError(f"{CATALOG} must return a list of records under 'rows'.")
+    summer_years: set[int] = set()
+    winter_years: set[int] = set()
+    for row in vertices(payload, "rows"):
+        year = row.get("year")
+        season = str(row.get("season") or "").strip().title()
+        if type(year) is int:
+            if season == "Summer":
+                summer_years.add(year)
+            elif season == "Winter":
+                winter_years.add(year)
+    sports = tuple(sorted({s.strip() for s in (payload.get("sports") or ()) if isinstance(s, str) and s.strip()}))
+    disciplines = tuple(
+        sorted({d.strip() for d in (payload.get("disciplines") or ()) if isinstance(d, str) and d.strip()})
+    )
+    return CorpusCatalog(
+        summer_years=tuple(sorted(summer_years)),
+        winter_years=tuple(sorted(winter_years)),
+        sports=sports,
+        disciplines=disciplines,
+    )
 
 
 def _event_rows(payload: dict, key: str = "rows") -> list[dict]:

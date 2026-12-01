@@ -1,0 +1,1089 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Round 2 TigerGraph QA — Live Judging Console</title>
+  <style>
+    :root {
+      --bg: #0b0f17;
+      --bg-elev: #121826;
+      --bg-card: #161e2e;
+      --bg-input: #0e1420;
+      --border: #253047;
+      --border-strong: #344463;
+      --text: #e6edf7;
+      --text-muted: #93a4bf;
+      --text-dim: #6c7c99;
+      --accent: #3b82f6;
+      --accent-soft: rgba(59, 130, 246, 0.14);
+      --green: #22c55e;
+      --green-soft: rgba(34, 197, 94, 0.14);
+      --amber: #f59e0b;
+      --amber-soft: rgba(245, 158, 11, 0.14);
+      --red: #ef4444;
+      --red-soft: rgba(239, 68, 68, 0.14);
+      --violet: #a855f7;
+      --violet-soft: rgba(168, 85, 247, 0.14);
+      --teal: #14b8a6;
+      --teal-soft: rgba(20, 184, 166, 0.14);
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 14px;
+      line-height: 1.5;
+    }
+
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      background: rgba(11, 15, 23, 0.94);
+      backdrop-filter: blur(8px);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 24px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .brand-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 999px;
+      background: var(--green);
+      box-shadow: 0 0 10px var(--green);
+    }
+    .brand h1 {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 650;
+      letter-spacing: -0.01em;
+    }
+
+    .status-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--bg-elev);
+      font-size: 12px;
+      color: var(--text-muted);
+      font-family: var(--mono);
+    }
+    .pill strong { color: var(--text); font-weight: 600; }
+
+    .tabs {
+      display: flex;
+      gap: 8px;
+      padding: 12px 24px 0;
+      border-bottom: 1px solid var(--border);
+      background: var(--bg-elev);
+    }
+    .tab-btn {
+      appearance: none;
+      background: transparent;
+      border: 1px solid transparent;
+      border-bottom: none;
+      color: var(--text-muted);
+      padding: 10px 16px;
+      border-radius: 8px 8px 0 0;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .tab-btn:hover { color: var(--text); background: rgba(255,255,255,0.03); }
+    .tab-btn.active {
+      color: var(--text);
+      background: var(--bg);
+      border-color: var(--border);
+      margin-bottom: -1px;
+      padding-bottom: 11px;
+    }
+
+    .container {
+      max-width: 1440px;
+      margin: 0 auto;
+      padding: 20px 24px 48px;
+    }
+    .tab-panel { display: none; }
+    .tab-panel.active { display: block; }
+
+    .card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px 18px;
+      margin-bottom: 16px;
+    }
+    .card-title {
+      margin: 0 0 12px;
+      font-size: 13px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-muted);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .btn {
+      appearance: none;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-elev);
+      color: var(--text);
+      padding: 8px 14px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .btn:hover:not(:disabled) { border-color: var(--accent); background: var(--accent-soft); }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btn-primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
+    .btn-primary:hover:not(:disabled) { background: #2563eb; border-color: #2563eb; }
+
+    input[type="text"], textarea, select {
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 8px;
+      padding: 9px 12px;
+      font-family: inherit;
+      font-size: 13px;
+      outline: none;
+    }
+    input[type="text"]:focus, textarea:focus, select:focus {
+      border-color: var(--accent);
+    }
+    textarea { width: 100%; resize: vertical; min-height: 70px; }
+
+    .ask-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+      margin-top: 10px;
+    }
+    .examples {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 12px;
+    }
+    .example-pill {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--bg-elev);
+      color: var(--text-muted);
+      padding: 5px 11px;
+      border-radius: 999px;
+      font-size: 12px;
+      cursor: pointer;
+      text-align: left;
+    }
+    .example-pill:hover {
+      border-color: var(--accent);
+      color: var(--text);
+      background: var(--accent-soft);
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      font-family: var(--mono);
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+    }
+    .badge-answered { background: var(--green-soft); color: var(--green); border: 1px solid rgba(34,197,94,0.35); }
+    .badge-partial { background: var(--amber-soft); color: var(--amber); border: 1px solid rgba(245,158,11,0.35); }
+    .badge-not_in_corpus { background: var(--red-soft); color: var(--red); border: 1px solid rgba(239,68,68,0.35); }
+    .badge-info { background: var(--accent-soft); color: #93c5fd; border: 1px solid rgba(59,130,246,0.35); }
+    .badge-violet { background: var(--violet-soft); color: #d8b4fe; border: 1px solid rgba(168,85,247,0.35); }
+    .badge-teal { background: var(--teal-soft); color: #5eead4; border: 1px solid rgba(20,184,166,0.35); }
+
+    .metrics-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin: 12px 0;
+    }
+    .metric-box {
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 12px;
+      min-width: 115px;
+    }
+    .metric-box .label { font-size: 11px; color: var(--text-dim); text-transform: uppercase; }
+    .metric-box .val { font-size: 15px; font-weight: 700; font-family: var(--mono); margin-top: 2px; }
+
+    .answer-box {
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px 14px;
+      font-size: 14px;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .citations { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+    .cit-pill {
+      font-family: var(--mono);
+      font-size: 12px;
+      padding: 3px 8px;
+      border-radius: 6px;
+      background: var(--bg-elev);
+      border: 1px solid var(--border-strong);
+      color: #93c5fd;
+    }
+
+    .timeline { display: flex; flex-direction: column; gap: 10px; }
+    .step-card {
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--border-strong);
+      border-radius: 8px;
+      padding: 10px 12px;
+    }
+    .step-card.is-tg { border-left-color: var(--teal); }
+    .step-card.is-llm { border-left-color: var(--accent); }
+    .step-card.is-grounding { border-left-color: var(--green); }
+    .step-card.is-grounding-fail { border-left-color: var(--amber); }
+    .step-card.is-verified { border-left-color: var(--violet); }
+    .step-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .step-title {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-family: var(--mono);
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .step-meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+    .callout-violet {
+      margin-top: 8px;
+      background: var(--violet-soft);
+      border: 1px solid rgba(168,85,247,0.35);
+      border-radius: 6px;
+      padding: 8px 10px;
+      font-size: 12px;
+    }
+    .callout-violet ul { margin: 4px 0 0 18px; padding: 0; }
+    .bridge-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 8px;
+    }
+    details { margin-top: 8px; }
+    summary {
+      cursor: pointer;
+      color: var(--text-muted);
+      font-size: 12px;
+      font-family: var(--mono);
+    }
+    pre {
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 10px;
+      overflow-x: auto;
+      font-family: var(--mono);
+      font-size: 11.5px;
+      line-height: 1.45;
+      margin: 6px 0 0;
+      color: #cbd5e1;
+    }
+
+    .replay-grid {
+      display: grid;
+      grid-template-columns: 360px 1fr;
+      gap: 16px;
+      align-items: start;
+    }
+    @media (max-width: 980px) {
+      .replay-grid { grid-template-columns: 1fr; }
+    }
+    .q-list {
+      max-height: 70vh;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .q-item {
+      padding: 10px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg-elev);
+      cursor: pointer;
+      transition: all 0.12s ease;
+    }
+    .q-item:hover { border-color: var(--border-strong); }
+    .q-item.active { border-color: var(--accent); background: var(--accent-soft); }
+    .q-item-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+      margin-bottom: 4px;
+      font-family: var(--mono);
+      font-size: 11px;
+    }
+    .q-item-text {
+      font-size: 12.5px;
+      color: var(--text);
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+
+    .side-by-side {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+    }
+    @media (max-width: 900px) {
+      .side-by-side { grid-template-columns: 1fr; }
+    }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+    .kpi-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px 16px;
+    }
+    .kpi-card .k-label { font-size: 11px; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.04em; }
+    .kpi-card .k-val { font-size: 22px; font-weight: 700; font-family: var(--mono); margin-top: 4px; }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12.5px;
+    }
+    th, td {
+      text-align: left;
+      padding: 7px 10px;
+      border-bottom: 1px solid var(--border);
+    }
+    th {
+      color: var(--text-muted);
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    td.num, th.num { text-align: right; font-family: var(--mono); }
+    tr.highlight-row td:first-child { color: #5eead4; font-weight: 600; }
+
+    .error-banner {
+      background: var(--red-soft);
+      border: 1px solid rgba(239,68,68,0.45);
+      color: #fecaca;
+      padding: 10px 14px;
+      border-radius: 8px;
+      margin-bottom: 12px;
+      font-size: 13px;
+    }
+    .muted { color: var(--text-muted); }
+    .mono { font-family: var(--mono); }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <h1>Round 2 TigerGraph QA — Live Judging Console</h1>
+    </div>
+    <div class="status-pills" id="header-pills">
+      <span class="pill">Loading graph &amp; model...</span>
+    </div>
+  </header>
+
+  <nav class="tabs" role="tablist">
+    <button class="tab-btn active" data-tab="live-ask">Live Ask</button>
+    <button class="tab-btn" data-tab="replay">Submission Replay &amp; Live Reproduce</button>
+    <button class="tab-btn" data-tab="graph-metrics">Live Graph &amp; Metrics</button>
+  </nav>
+
+  <main class="container">
+    <!-- TAB 1: LIVE ASK -->
+    <section id="tab-live-ask" class="tab-panel active">
+      <div class="card">
+        <div class="card-title">
+          <span>Ask Any Question Live Against TigerGraph</span>
+          <span class="muted mono" id="ask-timer"></span>
+        </div>
+        <textarea id="ask-input" placeholder="Enter any Olympic, Film, Officeholder, or LA 2028 bi-temporal question..."></textarea>
+        <div class="ask-row">
+          <input type="text" id="ask-qid" value="live-001" placeholder="QID (optional)" style="width: 150px;">
+          <button class="btn btn-primary" id="ask-submit-btn">Ask Live on TigerGraph</button>
+          <span class="muted" id="ask-status-msg"></span>
+        </div>
+        <div class="examples" id="example-pills"></div>
+      </div>
+      <div id="ask-error"></div>
+      <div id="ask-result"></div>
+    </section>
+
+    <!-- TAB 2: SUBMISSION REPLAY & LIVE REPRODUCE -->
+    <section id="tab-replay" class="tab-panel">
+      <div class="card">
+        <div class="card-title">
+          <span>Submission Runs &amp; Live Repeatability Check</span>
+          <span class="muted mono" id="replay-summary"></span>
+        </div>
+        <div class="ask-row" style="margin-top: 0;">
+          <label class="muted">Submission:</label>
+          <select id="replay-sub-select"></select>
+          <label class="muted">Split:</label>
+          <select id="replay-split-select">
+            <option value="public">public</option>
+            <option value="hidden">hidden</option>
+          </select>
+          <label class="muted">Status:</label>
+          <select id="replay-status-filter">
+            <option value="all">all</option>
+            <option value="answered">answered</option>
+            <option value="partial">partial</option>
+            <option value="not_in_corpus">not_in_corpus</option>
+          </select>
+          <input type="text" id="replay-search" placeholder="Filter by QID or question text..." style="flex: 1; min-width: 220px;">
+        </div>
+      </div>
+      <div id="replay-body" class="replay-grid">
+        <div class="card">
+          <div class="card-title"><span>Questions (<span id="replay-count">0</span>)</span></div>
+          <div class="q-list" id="replay-q-list"></div>
+        </div>
+        <div id="replay-detail"></div>
+      </div>
+    </section>
+
+    <!-- TAB 3: LIVE GRAPH & METRICS -->
+    <section id="tab-graph-metrics" class="tab-panel">
+      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+        <span class="muted">Live schema counts from TigerGraph &amp; recorded submission metrics</span>
+        <button class="btn" id="stats-refresh-btn">Refresh Live Counts</button>
+      </div>
+      <div id="stats-error"></div>
+      <div id="stats-content">Loading live graph statistics...</div>
+    </section>
+  </main>
+
+  <script>
+    const EXAMPLE_QUESTIONS = [
+      { label: "Paris 2024 Decathlon", q: "Who won the men's decathlon at Paris 2024?" },
+      { label: "Women's Marathon Nations", q: "How many nations competed in the women's marathon at the 2024 Summer Olympics?" },
+      { label: "Film Gross / Budget", q: "What is the gross-to-budget ratio of the 2004 film Miracle?" },
+      { label: "LA 2028 Bi-Temporal", q: "According to the official records, why were there fewer confirmed starters than registered entry slots in the LA 2028 rowing test event?" },
+      { label: "Office Succession", q: "Who preceded and succeeded Thomas Bach as IOC President?" },
+      { label: "2036 Trap (Not in Corpus)", q: "Who won the men's 100m at the 2036 Summer Olympics?" }
+    ];
+
+    const HIGHLIGHT_VERTICES = new Set(["Document", "Passage", "EvidenceClaim"]);
+    const HIGHLIGHT_EDGES = new Set([
+      "ClaimSupersedes", "ClaimRepeats", "ClaimCorroborates", "ClaimContradicts", "ClaimClarifies",
+      "PassageMentionsEvent", "PassageMentionsFilm", "PassageMentionsOffice", "PassageMentionsPerson"
+    ]);
+
+    const state = {
+      stats: null,
+      submissions: [],
+      selectedSubIdx: 0,
+      selectedSplit: "public",
+      selectedQid: null,
+      reproduceByQid: {},
+      askTimerId: null
+    };
+
+    function escapeHtml(val) {
+      return String(val ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+    }
+
+    function formatAnswer(val) {
+      if (val === null || val === undefined) return "";
+      if (typeof val === "string") return val;
+      return JSON.stringify(val, null, 2);
+    }
+
+    function statusBadge(status) {
+      const s = String(status || "unknown");
+      return `<span class="badge badge-${escapeHtml(s)}">${escapeHtml(s)}</span>`;
+    }
+
+    async function apiFetch(url, options = {}) {
+      const resp = await fetch(url, options);
+      const data = await resp.json().catch(() => ({ error: `HTTP ${resp.status}` }));
+      if (!resp.ok) {
+        throw new Error(data.error || `HTTP ${resp.status}`);
+      }
+      return data;
+    }
+
+    // Tabs
+    document.querySelectorAll(".tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
+        document.querySelectorAll(".tab-panel").forEach((p) => p.classList.remove("active"));
+        btn.classList.add("active");
+        document.getElementById(`tab-${btn.dataset.tab}`).classList.add("active");
+      });
+    });
+
+    // Example pills
+    const pillsEl = document.getElementById("example-pills");
+    EXAMPLE_QUESTIONS.forEach((ex) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "example-pill";
+      btn.textContent = ex.label;
+      btn.title = ex.q;
+      btn.addEventListener("click", () => {
+        document.getElementById("ask-input").value = ex.q;
+      });
+      pillsEl.appendChild(btn);
+    });
+
+    function renderTraceTimeline(trace, requestLogEntries) {
+      const steps = Array.isArray(trace) ? trace : [];
+      const reqByInv = new Map();
+      (Array.isArray(requestLogEntries) ? requestLogEntries : []).forEach((entry) => {
+        if (entry && entry.invocation_id) reqByInv.set(entry.invocation_id, entry);
+      });
+
+      const htmlSteps = steps.map((step) => {
+        const isTg = Boolean(step.tigergraph);
+        const tool = String(step.tool || "");
+        const isLlm = "input_tokens" in step || tool.startsWith("agent_turn");
+        const isGrounding = tool === "grounding_check";
+        const isVerified = tool === "verified_fact";
+
+        let cls = "step-card";
+        if (isTg) cls += " is-tg";
+        else if (isLlm) cls += " is-llm";
+        else if (isGrounding) cls += step.passed ? " is-grounding" : " is-grounding-fail";
+        else if (isVerified) cls += " is-verified";
+
+        let titleLabel = tool;
+        if (isTg) titleLabel = `TG: ${step.query || tool}`;
+        else if (step.tool_name) titleLabel = `${tool} (${step.tool_name})`;
+
+        const badges = [];
+        if (isTg) badges.push(`<span class="badge badge-teal">TigerGraph</span>`);
+        if (isLlm) badges.push(`<span class="badge badge-info">LLM</span>`);
+        if (isGrounding) {
+          badges.push(step.passed
+            ? `<span class="badge badge-answered">GROUNDING PASSED</span>`
+            : `<span class="badge badge-partial">GROUNDING REJECTED</span>`);
+        }
+        if (isVerified) {
+          badges.push(step.complete
+            ? `<span class="badge badge-answered">VERIFIED COMPLETE</span>`
+            : step.supported
+              ? `<span class="badge badge-partial">VERIFIED PARTIAL</span>`
+              : `<span class="badge badge-not_in_corpus">UNESTABLISHED</span>`);
+        }
+
+        const metaParts = [];
+        if (isTg) metaParts.push(`rows=${step.rows ?? 0}`);
+        metaParts.push(`${step.ms ?? 0} ms`);
+        if ("input_tokens" in step) metaParts.push(`in=${step.input_tokens}`);
+        if ("output_tokens" in step) metaParts.push(`out=${step.output_tokens}`);
+        if ("cache_hit_tokens" in step) metaParts.push(`cache_hit=${step.cache_hit_tokens}`);
+        if (step.invocation_id) metaParts.push(`inv=${String(step.invocation_id).slice(0, 8)}...`);
+
+        let extraHtml = "";
+        if (Array.isArray(step.resolution_notes) && step.resolution_notes.length) {
+          extraHtml += `<div class="callout-violet"><strong>Graphiti Resolution Notes</strong><ul>${
+            step.resolution_notes.map((n) => `<li>${escapeHtml(n)}</li>`).join("")
+          }</ul></div>`;
+        }
+        if (Array.isArray(step.bridge_entities) && step.bridge_entities.length) {
+          extraHtml += `<div class="bridge-list">${
+            step.bridge_entities.map((b) =>
+              `<span class="badge badge-teal">${escapeHtml(b.label || "")} (${escapeHtml(b.entity_type || "")} · ${Number(b.score || 0).toFixed(3)})</span>`
+            ).join("")
+          }</div>`;
+        }
+        if (isGrounding && !step.passed) {
+          const nums = (step.ungrounded_numbers || []).join(", ");
+          const names = (step.ungrounded_names || []).join(", ");
+          extraHtml += `<div class="muted" style="margin-top:6px;font-size:12px;">Flagged: ${
+            nums ? `numbers=[${escapeHtml(nums)}] ` : ""
+          }${names ? `names=[${escapeHtml(names)}]` : ""}</div>`;
+        }
+        if (isVerified) {
+          const cits = (step.citations || []).map((c) => `<span class="cit-pill">${escapeHtml(c)}</span>`).join("");
+          extraHtml += `<div style="margin-top:6px;font-size:12px;"><span class="muted">${escapeHtml(step.request || "")}</span><div class="citations">${cits}</div></div>`;
+        }
+
+        if (isTg) {
+          const reqEntry = step.invocation_id ? reqByInv.get(step.invocation_id) : null;
+          extraHtml += `<details><summary>Params &amp; Request Log Entry</summary><pre>${escapeHtml(JSON.stringify({
+            invocation_id: step.invocation_id,
+            query: step.query,
+            params: step.params,
+            raw_log_entry: reqEntry || null
+          }, null, 2))}</pre></details>`;
+        } else if (step.arguments) {
+          extraHtml += `<details><summary>Tool Arguments</summary><pre>${escapeHtml(JSON.stringify(step.arguments, null, 2))}</pre></details>`;
+        } else if (step.evidence_doc_ids && step.evidence_doc_ids.length) {
+          extraHtml += `<details><summary>Evidence Doc IDs (${step.evidence_doc_ids.length})</summary><pre>${escapeHtml(JSON.stringify(step.evidence_doc_ids))}</pre></details>`;
+        }
+
+        return `<div class="${cls}">
+          <div class="step-head">
+            <div class="step-title"><span>#${escapeHtml(step.step)}</span><span>${escapeHtml(titleLabel)}</span>${badges.join("")}</div>
+            <div class="step-meta">${metaParts.map((m) => `<span>${escapeHtml(m)}</span>`).join("")}</div>
+          </div>
+          ${extraHtml}
+        </div>`;
+      }).join("");
+
+      return `<div class="timeline">${htmlSteps || '<span class="muted">No trace steps recorded.</span>'}</div>`;
+    }
+
+    function renderRecordPanel(rec, title = "Answer") {
+      const citations = (rec.citations || []).map((c) => `<span class="cit-pill">${escapeHtml(c)}</span>`).join("") || '<span class="muted">(none)</span>';
+      const reqLog = Array.isArray(rec.request_log_entries) ? rec.request_log_entries : [];
+      return `
+        <div class="card">
+          <div class="card-title">
+            <span>${escapeHtml(title)} — <span class="mono">${escapeHtml(rec.qid || "")}</span></span>
+            ${statusBadge(rec.status)}
+          </div>
+          <div class="metrics-strip">
+            <div class="metric-box"><div class="label">Latency</div><div class="val">${escapeHtml(rec.latency_ms ?? 0)} ms</div></div>
+            <div class="metric-box"><div class="label">Input Tokens</div><div class="val">${escapeHtml(rec.input_tokens ?? 0)}</div></div>
+            <div class="metric-box"><div class="label">Output Tokens</div><div class="val">${escapeHtml(rec.output_tokens ?? 0)}</div></div>
+            ${rec.cache_hit_rate_pct !== undefined ? `<div class="metric-box"><div class="label">Cache Hit</div><div class="val">${Number(rec.cache_hit_rate_pct).toFixed(1)}%</div></div>` : ""}
+            ${rec.estimated_cost_usd !== undefined ? `<div class="metric-box"><div class="label">Est. Cost</div><div class="val">$${Number(rec.estimated_cost_usd).toFixed(6)}</div></div>` : ""}
+          </div>
+          <div style="margin-bottom: 10px;">
+            <div class="muted" style="font-size:12px;margin-bottom:4px;">Answer</div>
+            <div class="answer-box">${escapeHtml(formatAnswer(rec.answer))}</div>
+          </div>
+          <div style="margin-bottom: 10px;">
+            <div class="muted" style="font-size:12px;margin-bottom:4px;">Explanation</div>
+            <div class="answer-box">${escapeHtml(rec.explanation || "")}</div>
+          </div>
+          <div>
+            <div class="muted" style="font-size:12px;">Citations</div>
+            <div class="citations">${citations}</div>
+          </div>
+          ${rec.request_log ? `<div class="muted mono" style="margin-top:10px;font-size:11px;">Log: ${escapeHtml(rec.request_log)}</div>` : ""}
+        </div>
+        <div class="card">
+          <div class="card-title"><span>Trace Timeline (${(rec.trace || []).length} steps)</span></div>
+          ${renderTraceTimeline(rec.trace, reqLog)}
+          <details style="margin-top:12px;">
+            <summary>Raw TigerGraph Request Log (${reqLog.length} entries)</summary>
+            <pre>${escapeHtml(JSON.stringify(reqLog, null, 2))}</pre>
+          </details>
+        </div>
+      `;
+    }
+
+    // Live Ask handler
+    document.getElementById("ask-submit-btn").addEventListener("click", async () => {
+      const question = document.getElementById("ask-input").value.trim();
+      const qid = document.getElementById("ask-qid").value.trim() || "live-001";
+      const errEl = document.getElementById("ask-error");
+      const resEl = document.getElementById("ask-result");
+      const btn = document.getElementById("ask-submit-btn");
+      const timerEl = document.getElementById("ask-timer");
+      errEl.innerHTML = "";
+      if (!question) {
+        errEl.innerHTML = `<div class="error-banner">Enter a question first.</div>`;
+        return;
+      }
+
+      btn.disabled = true;
+      const start = performance.now();
+      clearInterval(state.askTimerId);
+      state.askTimerId = setInterval(() => {
+        timerEl.textContent = `${((performance.now() - start) / 1000).toFixed(1)}s`;
+      }, 100);
+      document.getElementById("ask-status-msg").textContent = "Querying TigerGraph & LLM...";
+
+      try {
+        const data = await apiFetch("/api/ask", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ qid, question })
+        });
+        resEl.innerHTML = renderRecordPanel(data, "Live Answer");
+      } catch (err) {
+        errEl.innerHTML = `<div class="error-banner">${escapeHtml(err.message)}</div>`;
+      } finally {
+        clearInterval(state.askTimerId);
+        timerEl.textContent = `${((performance.now() - start) / 1000).toFixed(2)}s`;
+        document.getElementById("ask-status-msg").textContent = "";
+        btn.disabled = false;
+      }
+    });
+
+    // Submission Replay & Live Reproduce
+    function currentSubmission() {
+      return state.submissions[state.selectedSubIdx] || null;
+    }
+
+    function currentSplitObj() {
+      const sub = currentSubmission();
+      return sub && sub.splits ? sub.splits[state.selectedSplit] || null : null;
+    }
+
+    function renderReplayList() {
+      const splitObj = currentSplitObj();
+      const listEl = document.getElementById("replay-q-list");
+      const countEl = document.getElementById("replay-count");
+      const summaryEl = document.getElementById("replay-summary");
+
+      if (!splitObj) {
+        listEl.innerHTML = `<div class="muted">No recorded runs found for this split.</div>`;
+        countEl.textContent = "0";
+        summaryEl.textContent = "";
+        document.getElementById("replay-detail").innerHTML = "";
+        return;
+      }
+
+      const meta = splitObj.meta || {};
+      summaryEl.textContent = `${meta.model || ""} · ${meta.questions || splitObj.rows.length}q · cache=${meta.cache_hit_rate_pct ?? 0}% · $${Number(meta.estimated_cost_usd || 0).toFixed(4)}`;
+
+      const statusFilter = document.getElementById("replay-status-filter").value;
+      const query = document.getElementById("replay-search").value.trim().toLowerCase();
+      const filtered = splitObj.rows.filter((r) => {
+        if (statusFilter !== "all" && r.status !== statusFilter) return false;
+        if (query) {
+          const hay = `${r.qid || ""} ${r.question || ""}`.toLowerCase();
+          if (!hay.includes(query)) return false;
+        }
+        return true;
+      });
+
+      countEl.textContent = String(filtered.length);
+      if (!filtered.length) {
+        listEl.innerHTML = `<div class="muted">No matching questions.</div>`;
+        document.getElementById("replay-detail").innerHTML = "";
+        return;
+      }
+
+      if (!filtered.some((r) => r.qid === state.selectedQid)) {
+        state.selectedQid = filtered[0].qid;
+      }
+
+      listEl.innerHTML = filtered.map((r) => `
+        <div class="q-item ${r.qid === state.selectedQid ? "active" : ""}" data-qid="${escapeHtml(r.qid)}">
+          <div class="q-item-head">
+            <span>${escapeHtml(r.qid)}</span>
+            ${statusBadge(r.status)}
+          </div>
+          <div class="q-item-text">${escapeHtml(r.question || "(question text unavailable)")}</div>
+        </div>
+      `).join("");
+
+      listEl.querySelectorAll(".q-item").forEach((el) => {
+        el.addEventListener("click", () => {
+          state.selectedQid = el.dataset.qid;
+          renderReplayList();
+          renderReplayDetail();
+        });
+      });
+
+      renderReplayDetail();
+    }
+
+    function renderDiffPanel(repro) {
+      const d = repro.diff;
+      const matchBadge = (ok, label) =>
+        `<span class="badge ${ok ? "badge-answered" : "badge-partial"}">${escapeHtml(label)}: ${ok ? "MATCH" : "DIFF"}</span>`;
+      return `
+        <div class="card">
+          <div class="card-title">
+            <span>Live Reproduce Diff</span>
+            <div style="display:flex;flex-wrap:wrap;gap:6px;">
+              ${matchBadge(d.status_match, "Status")}
+              ${matchBadge(d.citation_match, `Citations (J=${Number(d.citation_jaccard).toFixed(2)})`)}
+              ${matchBadge(d.tg_query_sequence_match, "TG Sequence")}
+              ${matchBadge(d.answer_match, "Answer")}
+            </div>
+          </div>
+          <div class="metrics-strip">
+            <div class="metric-box"><div class="label">Latency (Sub → Live)</div><div class="val">${d.latency_ms.submitted} → ${d.latency_ms.live} ms</div></div>
+            <div class="metric-box"><div class="label">Total Tokens (Sub → Live)</div><div class="val">${d.total_tokens.submitted} → ${d.total_tokens.live}</div></div>
+          </div>
+          <div class="side-by-side">
+            <div>
+              <div class="muted" style="font-size:12px;margin-bottom:4px;">Submitted Answer (${escapeHtml(repro.submitted.status)})</div>
+              <div class="answer-box">${escapeHtml(formatAnswer(repro.submitted.answer))}</div>
+              <div class="citations">${(d.submitted_citations || []).map((c) => `<span class="cit-pill">${escapeHtml(c)}</span>`).join("")}</div>
+            </div>
+            <div>
+              <div class="muted" style="font-size:12px;margin-bottom:4px;">Live Rerun Answer (${escapeHtml(repro.live.status)})</div>
+              <div class="answer-box">${escapeHtml(formatAnswer(repro.live.answer))}</div>
+              <div class="citations">${(d.live_citations || []).map((c) => `<span class="cit-pill">${escapeHtml(c)}</span>`).join("")}</div>
+            </div>
+          </div>
+          <details style="margin-top:10px;">
+            <summary>Live Rerun Trace Timeline (${(repro.live.trace || []).length} steps)</summary>
+            <div style="margin-top:10px;">${renderTraceTimeline(repro.live.trace, repro.live.request_log_entries)}</div>
+          </details>
+        </div>
+      `;
+    }
+
+    function renderReplayDetail() {
+      const splitObj = currentSplitObj();
+      const detailEl = document.getElementById("replay-detail");
+      if (!splitObj || !state.selectedQid) {
+        detailEl.innerHTML = "";
+        return;
+      }
+      const row = splitObj.rows.find((r) => r.qid === state.selectedQid);
+      if (!row) {
+        detailEl.innerHTML = "";
+        return;
+      }
+
+      const key = `${currentSubmission().id}:${state.selectedSplit}:${row.qid}`;
+      const repro = state.reproduceByQid[key];
+
+      detailEl.innerHTML = `
+        <div class="card">
+          <div class="card-title">
+            <span>Question — <span class="mono">${escapeHtml(row.qid)}</span></span>
+            <button class="btn btn-primary" id="reproduce-btn" ${row.question ? "" : "disabled"}>Reproduce Live on TigerGraph</button>
+          </div>
+          <div class="answer-box">${escapeHtml(row.question || "(Question text not found on disk)")}</div>
+          <div id="reproduce-error" style="margin-top:10px;"></div>
+        </div>
+        <div id="reproduce-panel">${repro ? renderDiffPanel(repro) : ""}</div>
+        ${renderRecordPanel(row, "Recorded Submission")}
+      `;
+
+      const reproBtn = document.getElementById("reproduce-btn");
+      if (reproBtn && row.question) {
+        reproBtn.addEventListener("click", async () => {
+          reproBtn.disabled = true;
+          reproBtn.textContent = "Running Live on TigerGraph...";
+          document.getElementById("reproduce-error").innerHTML = "";
+          try {
+            const data = await apiFetch("/api/reproduce", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                qid: row.qid,
+                question: row.question,
+                submitted: row
+              })
+            });
+            state.reproduceByQid[key] = data;
+            document.getElementById("reproduce-panel").innerHTML = renderDiffPanel(data);
+          } catch (err) {
+            document.getElementById("reproduce-error").innerHTML = `<div class="error-banner">${escapeHtml(err.message)}</div>`;
+          } finally {
+            reproBtn.disabled = false;
+            reproBtn.textContent = "Reproduce Live on TigerGraph";
+          }
+        });
+      }
+    }
+
+    async function loadRuns() {
+      try {
+        const data = await apiFetch("/api/runs");
+        state.submissions = data.submissions || [];
+        const subSelect = document.getElementById("replay-sub-select");
+        subSelect.innerHTML = state.submissions.length
+          ? state.submissions.map((s, idx) => `<option value="${idx}">${escapeHtml(s.id)}</option>`).join("")
+          : `<option value="">(none)</option>`;
+        state.selectedSubIdx = 0;
+        const firstSub = currentSubmission();
+        if (firstSub && firstSub.splits) {
+          if (!firstSub.splits[state.selectedSplit]) {
+            state.selectedSplit = Object.keys(firstSub.splits)[0] || "public";
+          }
+          document.getElementById("replay-split-select").value = state.selectedSplit;
+        }
+        renderReplayList();
+      } catch (err) {
+        document.getElementById("replay-q-list").innerHTML = `<div class="error-banner">${escapeHtml(err.message)}</div>`;
+      }
+    }
+
+    document.getElementById("replay-sub-select").addEventListener("change", (e) => {
+      state.selectedSubIdx = Number(e.target.value) || 0;
+      state.selectedQid = null;
+      renderReplayList();
+    });
+    document.getElementById("replay-split-select").addEventListener("change", (e) => {
+      state.selectedSplit = e.target.value;
+      state.selectedQid = null;
+      renderReplayList();
+    });
+    document.getElementById("replay-status-filter").addEventListener("change", renderReplayList);
+    document.getElementById("replay-search").addEventListener("input", renderReplayList);
+
+    // Live Graph & Metrics
+    function renderStats(data) {
+      state.stats = data;
+      const g = data.graph || {};
+      const cfg = data.model_config || {};
+      const cat = data.catalog || {};
+
+      document.getElementById("header-pills").innerHTML = `
+        <span class="pill">Graph: <strong>${escapeHtml(g.name || "")}</strong>${g.engine_version ? ` (TG ${escapeHtml(g.engine_version)})` : ""}</span>
+        <span class="pill">Model: <strong>${escapeHtml(cfg.model || "")}</strong></span>
+        <span class="pill">Seed: <strong>${escapeHtml(cfg.seed ?? "none")}</strong></span>
+      `;
+
+      const latest = data.latest_submission;
+      let latestHtml = "";
+      if (latest && latest.metrics) {
+        const pub = latest.metrics.public || {};
+        const hid = latest.metrics.hidden || {};
+        latestHtml = `
+          <div class="card">
+            <div class="card-title"><span>Latest Submission Metrics — <span class="mono">${escapeHtml(latest.id)}</span></span></div>
+            <table>
+              <thead><tr><th>Metric</th><th class="num">Public</th><th class="num">Hidden</th></tr></thead>
+              <tbody>
+                <tr><td>Questions</td><td class="num">${escapeHtml(pub.questions ?? "-")}</td><td class="num">${escapeHtml(hid.questions ?? "-")}</td></tr>
+                <tr><td>Accuracy (%)</td><td class="num">${pub.accuracy_pct !== null && pub.accuracy_pct !== undefined ? escapeHtml(pub.accuracy_pct) + "%" : "-"}</td><td class="num">${hid.accuracy_pct !== null && hid.accuracy_pct !== undefined ? escapeHtml(hid.accuracy_pct) + "%" : "blind"}</td></tr>
+                <tr><td>Avg Tokens / Question</td><td class="num">${escapeHtml(pub.tokens_per_question_avg ?? "-")}</td><td class="num">${escapeHtml(hid.tokens_per_question_avg ?? "-")}</td></tr>
+                <tr><td>Latency Avg / p50 / p95 (ms)</td><td class="num">${escapeHtml(pub.latency_ms_avg ?? "-")} / ${escapeHtml(pub.latency_ms_p50 ?? "-")} / ${escapeHtml(pub.latency_ms_p95 ?? "-")}</td><td class="num">${escapeHtml(hid.latency_ms_avg ?? "-")} / ${escapeHtml(hid.latency_ms_p50 ?? "-")} / ${escapeHtml(hid.latency_ms_p95 ?? "-")}</td></tr>
+                <tr><td>LLM Calls / Q</td><td class="num">${escapeHtml(pub.llm_calls_per_question_avg ?? "-")}</td><td class="num">${escapeHtml(hid.llm_calls_per_question_avg ?? "-")}</td></tr>
+                <tr><td>TG Queries / Q</td><td class="num">${escapeHtml(pub.tigergraph_queries_per_question_avg ?? "-")}</td><td class="num">${escapeHtml(hid.tigergraph_queries_per_question_avg ?? "-")}</td></tr>
+                <tr><td>Total Cost (USD)</td><td class="num">$${Number(pub.cost_usd_total || 0).toFixed(4)}</td><td class="num">$${Number(hid.cost_usd_total || 0).toFixed(4)}</td></tr>
+              </tbody>
+            </table>
+          </div>
+        `;
+      }
+
+      const vertexRows = Object.entries(data.vertices || {}).map(([k, v]) =>
+        `<tr class="${HIGHLIGHT_VERTICES.has(k) ? "highlight-row" : ""}"><td class="mono">${escapeHtml(k)}</td><td class="num">${Number(v).toLocaleString()}</td></tr>`
+      ).join("");
+      const edgeRows = Object.entries(data.edges || {}).map(([k, v]) =>
+        `<tr class="${HIGHLIGHT_EDGES.has(k) ? "highlight-row" : ""}"><td class="mono">${escapeHtml(k)}</td><td class="num">${Number(v).toLocaleString()}</td></tr>`
+      ).join("");
+
+      document.getElementById("stats-content").innerHTML = `
+        <div class="kpi-grid">
+          <div class="kpi-card"><div class="k-label">Total Vertices</div><div class="k-val">${Number(g.total_vertices || 0).toLocaleString()}</div></div>
+          <div class="kpi-card"><div class="k-label">Total Edges</div><div class="k-val">${Number(g.total_edges || 0).toLocaleString()}</div></div>
+          <div class="kpi-card"><div class="k-label">Documents</div><div class="k-val">${Number(g.documents || 0).toLocaleString()}</div></div>
+          <div class="kpi-card"><div class="k-label">Passages (HNSW 512d)</div><div class="k-val">${Number(g.passages || 0).toLocaleString()}</div></div>
+          <div class="kpi-card"><div class="k-label">Graphiti Claims / Lineage</div><div class="k-val">${Number(g.evidence_claims || 0).toLocaleString()} / ${Number(g.claim_lineage_edges || 0).toLocaleString()}</div></div>
+          <div class="kpi-card"><div class="k-label">HippoRAG Mention Edges</div><div class="k-val">${Number(g.hipporag_mention_edges || 0).toLocaleString()}</div></div>
+        </div>
+        ${latestHtml}
+        <div class="side-by-side">
+          <div class="card">
+            <div class="card-title"><span>Corpus Catalog</span></div>
+            <div class="muted" style="font-size:12px;">Summer Editions (${(cat.summer_years || []).length})</div>
+            <div class="citations" style="margin-bottom:10px;">${(cat.summer_years || []).map((y) => `<span class="cit-pill">${escapeHtml(y)}</span>`).join("")}</div>
+            <div class="muted" style="font-size:12px;">Winter Editions (${(cat.winter_years || []).length})</div>
+            <div class="citations" style="margin-bottom:10px;">${(cat.winter_years || []).map((y) => `<span class="cit-pill">${escapeHtml(y)}</span>`).join("")}</div>
+            <div class="muted" style="font-size:12px;">Sports (${(cat.sports || []).length})</div>
+            <div class="citations">${(cat.sports || []).map((s) => `<span class="cit-pill">${escapeHtml(s)}</span>`).join("")}</div>
+          </div>
+          <div class="card">
+            <div class="card-title"><span>Active Runtime Config (Sanitized)</span></div>
+            <pre>${escapeHtml(JSON.stringify(cfg, null, 2))}</pre>
+          </div>
+        </div>
+        <div class="side-by-side">
+          <div class="card">
+            <div class="card-title"><span>Live Vertex Counts</span></div>
+            <table><thead><tr><th>Vertex Type</th><th class="num">Count</th></tr></thead><tbody>${vertexRows}</tbody></table>
+          </div>
+          <div class="card">
+            <div class="card-title"><span>Live Edge Counts</span></div>
+            <table><thead><tr><th>Edge Type</th><th class="num">Count</th></tr></thead><tbody>${edgeRows}</tbody></table>
+          </div>
+        </div>
+      `;
+    }
+
+    async function loadStats(refresh = false) {
+      const errEl = document.getElementById("stats-error");
+      errEl.innerHTML = "";
+      try {
+        const data = await apiFetch(refresh ? "/api/stats?refresh=1" : "/api/stats");
+        renderStats(data);
+      } catch (err) {
+        errEl.innerHTML = `<div class="error-banner">${escapeHtml(err.message)}</div>`;
+      }
+    }
+
+    document.getElementById("stats-refresh-btn").addEventListener("click", () => loadStats(true));
+
+    // Initial boot
+    loadStats(false);
+    loadRuns();
+  </script>
+</body>
+</html>

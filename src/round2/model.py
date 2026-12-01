@@ -2,6 +2,7 @@
 
 import json
 import os
+from copy import deepcopy
 from dataclasses import dataclass, field
 from time import sleep
 from typing import Any
@@ -98,8 +99,13 @@ class ModelSettings:
         rank = (env.get("ROUND2_PASSAGE_RANK") or "bm25").strip().lower()
         if rank not in ("bm25", "diverse"):
             raise ConfigurationError("ROUND2_PASSAGE_RANK must be bm25 or diverse.")
-        seed = (integer("ROUND2_SEED", 42, 0) if parts.hostname == "api.goedelmachines.com"
-                or env.get("ROUND2_SEED") else None)
+        raw_seed = env.get("ROUND2_SEED")
+        if raw_seed is None or not str(raw_seed).strip():
+            seed = 2028
+        elif str(raw_seed).strip().lower() == "none":
+            seed = None
+        else:
+            seed = integer("ROUND2_SEED", 2028, 0, maximum=2_147_483_647)
         build_model = (env.get("ROUND2_BUILD_MODEL") or model).strip()
         return cls(model, url, key, integer("ROUND2_MAX_MODEL_CALLS", 20, 1),
                    integer("ROUND2_MAX_TOOL_CALLS", 20, 1), integer("ROUND2_MAX_GRAPH_CALLS", 40, 1),
@@ -177,12 +183,61 @@ def validate(schema, value):
         raise InvalidDecision("The response did not match the requested schema.")
 
 
+def _is_gemini_host(url: str) -> bool:
+    return (urlsplit(url).hostname or "") == "generativelanguage.googleapis.com"
+
+
+def _provider_extra_params(cfg: ModelSettings) -> dict[str, Any]:
+    host = urlsplit(cfg.url).hostname or ""
+    if host == "api.deepseek.com":
+        return {"thinking": {"type": "enabled" if cfg.thinking else "disabled"}}
+    if host == "generativelanguage.googleapis.com":
+        return {"reasoning_effort": "low"} if not cfg.thinking else {}
+    if host == "api.goedelmachines.com" or "deepseek" in cfg.model.lower():
+        return {"chat_template_kwargs": {"thinking": cfg.thinking}}
+    return {}
+
+
+def _provider_supports_seed(url: str) -> bool:
+    return not _is_gemini_host(url)
+
+
+def _sanitize_gemini_schema(node: Any) -> Any:
+    if isinstance(node, dict):
+        cleaned: dict[str, Any] = {}
+        for k, v in node.items():
+            if k == "additionalProperties" and v is False:
+                continue
+            cleaned[k] = _sanitize_gemini_schema(v)
+        return cleaned
+    if isinstance(node, list):
+        return [_sanitize_gemini_schema(item) for item in node]
+    return node
+
+
+def _prepare_tools_for_provider(url: str, tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    if not _is_gemini_host(url):
+        return tools
+    prepared = deepcopy(tools)
+    for tool in prepared:
+        fn = tool.get("function")
+        if isinstance(fn, dict):
+            fn.pop("strict", None)
+            if "parameters" in fn:
+                fn["parameters"] = _sanitize_gemini_schema(fn["parameters"])
+    return prepared
+
+
 def _record_usage(counts: dict[str, Any], usage: Any) -> None:
     """Record prompt, completion, reasoning, and cache-hit tokens from a provider usage dict."""
     usage.report(counts.get("prompt_tokens"), counts.get("completion_tokens"))
     details = counts.get("completion_tokens_details")
     reasoning = details.get("reasoning_tokens") if isinstance(details, dict) else None
-    if type(reasoning) is int and 0 <= reasoning <= counts["completion_tokens"]:
+    total_tokens = counts.get("total_tokens")
+    max_reasoning = counts["completion_tokens"]
+    if type(total_tokens) is int and total_tokens >= counts["prompt_tokens"]:
+        max_reasoning = max(max_reasoning, total_tokens - counts["prompt_tokens"])
+    if type(reasoning) is int and 0 <= reasoning <= max_reasoning:
         usage.reasoning_tokens = reasoning
     cached = counts.get("prompt_cache_hit_tokens")
     if type(cached) is not int:
@@ -200,16 +255,18 @@ class Model:
 
     def _generate(self, name, instructions, prompt, schema, usage):
         cfg = self.settings
-        thinking = ({"thinking": {"type": "enabled" if cfg.thinking else "disabled"}}
-                    if urlsplit(cfg.url).hostname == "api.deepseek.com"
-                    else {"chat_template_kwargs": {"thinking": cfg.thinking}})
+        tools = _prepare_tools_for_provider(
+            cfg.url,
+            [{"type": "function", "function": {"name": name, "strict": True, "parameters": schema}}],
+        )
         payload = {
-            "model": cfg.model, "temperature": 0, "max_tokens": 4096 if cfg.thinking else 2048, **thinking,
+            "model": cfg.model, "temperature": 0, "max_tokens": 4096 if cfg.thinking else 2048,
+            **_provider_extra_params(cfg),
             "messages": [{"role": "system", "content": instructions}, {"role": "user", "content": prompt}],
-            "tools": [{"type": "function", "function": {"name": name, "strict": True, "parameters": schema}}],
+            "tools": tools,
             "tool_choice": {"type": "function", "function": {"name": name}},
         }
-        if cfg.seed is not None:
+        if cfg.seed is not None and _provider_supports_seed(cfg.url):
             payload["seed"] = cfg.seed
         response = requests.post(cfg.url, timeout=cfg.timeout, allow_redirects=False,
                                  headers={"Authorization": f"Bearer {cfg.key}"} if cfg.key else {},
@@ -272,20 +329,17 @@ class Model:
         usage,
     ) -> ChatTurnResult:
         cfg = self.settings
-        thinking = ({"thinking": {"type": "enabled" if cfg.thinking else "disabled"}}
-                    if urlsplit(cfg.url).hostname == "api.deepseek.com"
-                    else {"chat_template_kwargs": {"thinking": cfg.thinking}})
         payload: dict[str, Any] = {
             "model": cfg.model,
             "temperature": cfg.temperature,
             "max_tokens": max_tokens or (4096 if cfg.thinking else 2048),
-            **thinking,
+            **_provider_extra_params(cfg),
             "messages": messages,
         }
         if tools:
-            payload["tools"] = tools
+            payload["tools"] = _prepare_tools_for_provider(cfg.url, tools)
             payload["tool_choice"] = tool_choice
-        if cfg.seed is not None:
+        if cfg.seed is not None and _provider_supports_seed(cfg.url):
             payload["seed"] = cfg.seed
         response = requests.post(
             cfg.url,
@@ -338,12 +392,17 @@ class Model:
             if not isinstance(tc_id, str) or not tc_id.strip():
                 tc_id = f"call_{self.calls}_{idx}"
             parsed_calls.append(ToolCall(id=tc_id, name=fn_name, arguments_raw=fn_args))
-            canonical_raw_calls.append({
+            call_entry: dict[str, Any] = {
                 "id": tc_id,
                 "type": "function",
                 "function": {"name": fn_name, "arguments": fn_args},
-            })
+            }
+            if "extra_content" in tc:
+                call_entry["extra_content"] = tc["extra_content"]
+            canonical_raw_calls.append(call_entry)
         raw_message: dict[str, Any] = {"role": "assistant", "content": content}
+        if "extra_content" in message:
+            raw_message["extra_content"] = message["extra_content"]
         if canonical_raw_calls:
             raw_message["tool_calls"] = canonical_raw_calls
         if isinstance(tool_choice, dict) and tool_choice.get("type") == "function":
@@ -399,19 +458,20 @@ class BuildModelClient:
 
     def _generate(self, name: str, instructions: str, prompt: str, schema: dict) -> dict:
         cfg = self.settings
-        thinking = ({"thinking": {"type": "enabled" if cfg.thinking else "disabled"}}
-                    if urlsplit(cfg.url).hostname == "api.deepseek.com"
-                    else {"chat_template_kwargs": {"thinking": cfg.thinking}})
+        tools = _prepare_tools_for_provider(
+            cfg.url,
+            [{"type": "function", "function": {"name": name, "strict": True, "parameters": schema}}],
+        )
         payload = {
             "model": self.model_name,
             "temperature": 0,
             "max_tokens": 4096,
-            **thinking,
+            **_provider_extra_params(cfg),
             "messages": [{"role": "system", "content": instructions}, {"role": "user", "content": prompt}],
-            "tools": [{"type": "function", "function": {"name": name, "strict": True, "parameters": schema}}],
+            "tools": tools,
             "tool_choice": {"type": "function", "function": {"name": name}},
         }
-        if cfg.seed is not None:
+        if cfg.seed is not None and _provider_supports_seed(cfg.url):
             payload["seed"] = cfg.seed
         response = requests.post(
             cfg.url,

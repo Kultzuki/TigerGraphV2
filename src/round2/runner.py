@@ -15,6 +15,7 @@ from .config import ROOT
 from .graph import connect
 from .model import Model, ModelSettings
 from .react_agent import ReActAgent as Agent
+from .tools import load_corpus_catalog
 from .trace import TraceRecorder, append_jsonl, elapsed_ms
 
 
@@ -23,8 +24,9 @@ SOURCE_ROOTS = ("src/round2", "graph", "uv.lock", "pyproject.toml", "build.sh", 
 
 def source_digest():
     digest = hashlib.sha256()
-    for path in sorted([*(ROOT / "src/round2").glob("*.py"), *(ROOT / "graph").glob("*.gsql"),
-                        *(ROOT / name for name in SOURCE_ROOTS[2:])]):
+    py_files = [p for p in (ROOT / "src/round2").rglob("*.py") if "__pycache__" not in p.parts]
+    gsql_files = [p for p in (ROOT / "graph").rglob("*.gsql")]
+    for path in sorted([*py_files, *gsql_files, *(ROOT / name for name in SOURCE_ROOTS[2:])]):
         digest.update(str(path.relative_to(ROOT)).encode() + b"\0")
         digest.update(hashlib.sha256(path.read_bytes()).digest())
     return digest.hexdigest()
@@ -78,6 +80,7 @@ def run_questions(settings, questions: Path, answers: Path):
     seen = set()
     try:
         with connect(settings) as conn, questions.open(encoding="utf-8") as stream:
+            catalog = load_corpus_catalog(conn)
             for line_number, line in enumerate(stream, 1):
                 trace = None
                 try:
@@ -92,7 +95,7 @@ def run_questions(settings, questions: Path, answers: Path):
                     seen.add(qid)
                     trace = TraceRecorder(qid, log, max_graph_calls=cfg.max_graph_calls)
                     model = Model(cfg, trace)
-                    answer = Agent(conn, trace, model).answer(question)
+                    answer = Agent(conn, trace, model, catalog=catalog).answer(question)
                     append_jsonl(staged, answer)
                     meta["questions"] += 1
                     meta["statuses"][answer["status"]] += 1

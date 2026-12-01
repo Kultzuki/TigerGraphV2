@@ -9,7 +9,7 @@ from typing import Any
 from pyTigerGraph import TigerGraphConnection
 
 from .claim_build import CLAIM_LEDGER_QUERY, ledger_params
-from .claim_resolution import cutoff, resolve_ledger
+from .claim_resolution import build_resolution_notes, cutoff, resolve_ledger
 from .config import LocalModelSettings
 from .corpus import stable_id
 from .graph import GraphError, installed_result
@@ -19,7 +19,7 @@ from .passages import INDEX_PATH, MAX_CANDIDATES, PASSAGES_QUERY, TERM, VALID_DO
 from .source_records import EDGE_TO_RELATION
 from .tables import inspect_tables_from_passages
 from .tool_results import Coverage, ToolResult, vertices
-from .tools import _event_rows
+from .tools import FILMS, _event_rows
 from .trace import TraceRecorder
 from .values import normalized
 
@@ -292,6 +292,7 @@ class EvidenceTools:
 
         with self.trace.stage("resolve_claim_ledger"):
             annotated, verdicts = resolve_ledger(claims, mode=mode, at=timestamp)
+            resolution_notes = build_resolution_notes(annotated, verdicts, mode=mode, at=timestamp)
 
         scope = {
             "event_ids": sorted({s for s, k in seeds if k == "Event"}),
@@ -311,6 +312,7 @@ class EvidenceTools:
             "Full bi-temporal Graphiti claim dossier resolved via universal epistemic rules.",
         )
         summary = {
+            "resolution_notes": resolution_notes,
             "verdicts": verdicts,
             "events": events,
             "people": people,
@@ -518,7 +520,127 @@ class EvidenceTools:
             "lexical_seeds": len(lex_seed_ids),
             "ppr_candidates": len(candidates),
         }
+        if (
+            rerank
+            and selected
+            and len(lex_seed_ids) == 0
+            and all(row["scores"].get("rerank", 0.0) < 0.05 for row in selected)
+        ):
+            summary["low_confidence_hits"] = True
+
+        max_calls = self.trace.max_graph_calls if self.trace.max_graph_calls is not None else 40
+        if selected and self.trace.graph_calls < max_calls - 2:
+            src_doc_ids = list(
+                dict.fromkeys(
+                    row["doc_id"]
+                    for row in selected
+                    if row.get("document_kind") == "source_record" and isinstance(row.get("doc_id"), str)
+                )
+            )[:8]
+            infobox_film_docs = {
+                row["doc_id"]
+                for row in selected
+                if row.get("document_kind") == "film"
+                and (row.get("section") or "").strip().casefold() == "infobox"
+            }
+            film_doc_ids = list(
+                dict.fromkeys(
+                    row["doc_id"]
+                    for row in selected
+                    if row.get("document_kind") == "film"
+                    and (row.get("section") or "").strip().casefold() != "infobox"
+                    and row.get("doc_id") not in infobox_film_docs
+                    and isinstance(row.get("doc_id"), str)
+                )
+            )[:4]
+            available = (max_calls - 2) - self.trace.graph_calls
+            if film_doc_ids:
+                film_cap = min(4, available - 1 if (src_doc_ids and available > 1) else available)
+                if film_cap > 0:
+                    doc_titles = {row["doc_id"]: row.get("title", "") for row in selected}
+                    linked_films = self._enrich_film_credits(
+                        film_doc_ids[:film_cap],
+                        doc_titles,
+                        max_calls=max_calls,
+                    )
+                    if linked_films:
+                        summary["linked_film_credits"] = linked_films
+
+            if src_doc_ids and self.trace.graph_calls < max_calls - 2:
+                ce_res = self.claim_events(src_doc_ids)
+                linked_events = [
+                    {
+                        "event_id": r["id"],
+                        "label": r["records"][0].get("source_label", "") if r.get("records") else "",
+                        "year": r["year"],
+                        "sport": r["sport"],
+                        "person_ids": r.get("person_ids", []),
+                        "source_doc_ids": r.get("source_doc_ids", []),
+                        "doc_ids": sorted({rec["doc_id"] for rec in r.get("records", ()) if rec.get("doc_id")}),
+                    }
+                    for r in ce_res.rows
+                ]
+                if linked_events:
+                    summary["linked_claim_events"] = linked_events
+
         return ToolResult(selected, coverage, summary)
+
+    def _enrich_film_credits(
+        self,
+        film_doc_ids: list[str],
+        doc_titles: dict[str, str],
+        *,
+        max_calls: int,
+    ) -> list[dict[str, Any]]:
+        """Fetch 1-hop Film credits for non-infobox film hits within the remaining graph call budget."""
+        enriched: list[dict[str, Any]] = []
+        for doc_id in film_doc_ids:
+            if self.trace.graph_calls >= max_calls - 2:
+                break
+            payload = installed_result(
+                self.conn,
+                self.trace,
+                FILMS,
+                {
+                    "film_id": doc_id,
+                    "film_title": "",
+                    "person_id": "",
+                    "name_key": "",
+                    "anchor_role": "",
+                    "role": "",
+                    "related": False,
+                    "page_offset": 0,
+                    "page_size": 10,
+                },
+            )
+            film_rows = vertices(payload, "rows")
+            if not film_rows:
+                continue
+            film = film_rows[0]
+            people_by_credit = {
+                row["credit_id"]: row.get("person_name")
+                for row in (payload.get("people") or ())
+                if isinstance(row, dict) and row.get("credit_id")
+            }
+            credits_by_role: dict[str, list[str]] = defaultdict(list)
+            raw_credits = sorted(
+                vertices(payload, "credits"),
+                key=lambda row: (row.get("role", ""), row.get("start_offset", 0), row.get("id", "")),
+            )
+            for credit in raw_credits:
+                if credit.get("state") != "reported":
+                    continue
+                role = credit.get("role")
+                name = credit.get("name") or people_by_credit.get(credit.get("id"))
+                if role and name and name not in credits_by_role[role]:
+                    credits_by_role[role].append(name)
+            enriched.append({
+                "doc_id": film.get("doc_id") or doc_id,
+                "title": film.get("name") or doc_titles.get(doc_id, ""),
+                "credits_by_role": dict(sorted(credits_by_role.items())),
+                "release_raw": film.get("release_raw", ""),
+            })
+        return enriched
 
     def inspect_tables(
         self,

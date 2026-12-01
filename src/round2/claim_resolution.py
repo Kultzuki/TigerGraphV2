@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+import re
 from typing import Any
 
+from .source_records import parse_timestamp
 from .values import normalized
 
 SOURCE_CLASS_TIERS: dict[str, int] = {
@@ -229,3 +231,269 @@ def resolve_ledger(
 
     verdicts = [_resolve_group(grouped[key]) for key in sorted(grouped)]
     return filtered, verdicts
+
+
+_INAPPLICABLE_DISPOSITIONS = frozenset({"outside_valid_time", "valid_time_unknown"})
+_DATE_ONLY_RE = re.compile(r"^\d{4}-\d\d-\d\d$")
+_ISO_CLOCK_RE = re.compile(r"^(?:\d{4}-\d\d-\d\d(?:[ T]\d\d:\d\d|\b)|\d{1,2}:\d\d(?::\d\d)?(?:\.\d+)?$)")
+_NUMERIC_VALUE_RE = re.compile(
+    r"^[+-]?\d+(?:,\d{3})*(?:\.\d+)?(?:\s*%|\s+\([^)]+\)|\s+[A-Za-z][A-Za-z -]{0,24})?$"
+)
+_COUNT_TOPIC_WORDS = frozenset({
+    "athlete", "athletes", "badge", "badges", "competitor", "competitors",
+    "count", "counts", "entries", "entry", "medal", "medals", "nation", "nations",
+    "nonstarter", "nonstarters", "number", "participant", "participants",
+    "size", "slot", "slots", "starter", "starters", "team", "teams", "total",
+    "withdrawal", "withdrawals",
+})
+_MONTHS: dict[str, int] = {
+    "january": 1, "jan": 1, "february": 2, "feb": 2, "march": 3, "mar": 3,
+    "april": 4, "apr": 4, "may": 5, "june": 6, "jun": 6,
+    "july": 7, "jul": 7, "august": 8, "aug": 8, "september": 9, "sep": 9, "sept": 9,
+    "october": 10, "oct": 10, "november": 11, "nov": 11, "december": 12, "dec": 12,
+}
+_MONTH_ALT = "|".join(sorted(_MONTHS, key=len, reverse=True))
+_TZ_PART = r"(?:(?:[A-Za-z]{2,5}\s*)?\((?:UTC|GMT)[+\-\u2212\u2013]\d\d:\d\d\)|[+\-\u2212\u2013]\d\d:\d\d|[Zz](?!\w)|[A-Za-z]{2,5}(?!\w))"
+_EMBEDDED_ISO_TS_RE = re.compile(
+    rf"\d{{4}}-\d\d-\d\d[ T]\d\d:\d\d(?::\d\d)?(?:\s*{_TZ_PART})"
+)
+_PROSE_DMY_TS_RE = re.compile(
+    rf"\b(\d{{1,2}})\s+({_MONTH_ALT})\s+(\d{{4}})(?:,\s*|\s+(?:at\s+)?)(\d{{1,2}}:\d\d(?::\d\d)?)\s*({_TZ_PART})",
+    re.IGNORECASE,
+)
+_PROSE_MDY_TS_RE = re.compile(
+    rf"\b({_MONTH_ALT})\s+(\d{{1,2}}),?\s+(\d{{4}})(?:,\s*|\s+(?:at\s+)?)(\d{{1,2}}:\d\d(?::\d\d)?)\s*({_TZ_PART})",
+    re.IGNORECASE,
+)
+_PROSE_TIME_DMY_TS_RE = re.compile(
+    rf"\b(\d{{1,2}}:\d\d(?::\d\d)?)\s*({_TZ_PART})(?:,\s*|\s+on\s+)(\d{{1,2}})\s+({_MONTH_ALT})\s+(\d{{4}})\b",
+    re.IGNORECASE,
+)
+_SPACE_BEFORE_OFFSET_RE = re.compile(r"\s+([+\-\u2212\u2013]\d\d:\d\d|[Zz])$")
+
+
+def _try_parse_instant(raw_display: str, parse_candidate: str) -> tuple[str, str, int, tuple[int, int, int]] | None:
+    candidate = _SPACE_BEFORE_OFFSET_RE.sub(r"\1", parse_candidate.strip())
+    try:
+        moment, tz = parse_timestamp(candidate)
+    except ValueError:
+        return None
+    utc_dt = datetime.fromisoformat(moment.iso).astimezone(UTC)
+    local_dt = utc_dt.astimezone(tz)
+    offset_seconds = int((tz.utcoffset(None) or timedelta(0)).total_seconds())
+    return (
+        raw_display.strip(),
+        utc_dt.strftime("%Y-%m-%dT%H:%MZ"),
+        offset_seconds,
+        (local_dt.hour, local_dt.minute, local_dt.second),
+    )
+
+
+def _pad_hms(hms: str) -> str:
+    parts = hms.split(":")
+    return ":".join([f"{int(parts[0]):02d}", *parts[1:]])
+
+
+def _extract_timestamps(text: str) -> list[tuple[str, str, int, tuple[int, int, int]]]:
+    cleaned = text.strip()
+    if not cleaned or _DATE_ONLY_RE.fullmatch(cleaned):
+        return []
+    direct = _try_parse_instant(cleaned, cleaned)
+    if direct is not None:
+        return [direct]
+
+    found: list[tuple[int, tuple[str, str, int, tuple[int, int, int]]]] = []
+    seen_spans: list[tuple[int, int]] = []
+
+    def _record(start: int, end: int, raw: str, candidate: str) -> None:
+        if any(not (end <= s or start >= e) for s, e in seen_spans):
+            return
+        parsed = _try_parse_instant(raw, candidate)
+        if parsed is not None:
+            seen_spans.append((start, end))
+            found.append((start, parsed))
+
+    for m in _EMBEDDED_ISO_TS_RE.finditer(cleaned):
+        _record(m.start(), m.end(), m.group(0), m.group(0))
+
+    for m in _PROSE_DMY_TS_RE.finditer(cleaned):
+        day, month_name, year, hms, tz_part = m.groups()
+        month = _MONTHS[month_name.casefold()]
+        cand = f"{year}-{month:02d}-{int(day):02d} {_pad_hms(hms)} {tz_part.strip()}"
+        _record(m.start(), m.end(), m.group(0), cand)
+
+    for m in _PROSE_MDY_TS_RE.finditer(cleaned):
+        month_name, day, year, hms, tz_part = m.groups()
+        month = _MONTHS[month_name.casefold()]
+        cand = f"{year}-{month:02d}-{int(day):02d} {_pad_hms(hms)} {tz_part.strip()}"
+        _record(m.start(), m.end(), m.group(0), cand)
+
+    for m in _PROSE_TIME_DMY_TS_RE.finditer(cleaned):
+        hms, tz_part, day, month_name, year = m.groups()
+        month = _MONTHS[month_name.casefold()]
+        cand = f"{year}-{month:02d}-{int(day):02d} {_pad_hms(hms)} {tz_part.strip()}"
+        _record(m.start(), m.end(), m.group(0), cand)
+
+    found.sort(key=lambda item: item[0])
+    return [item[1] for item in found]
+
+
+def _pub_label(row: dict[str, Any]) -> str:
+    pub_at = str(row.get("published_at") or "").strip()
+    if pub_at:
+        return pub_at
+    pub_epoch = row.get("published_epoch")
+    if isinstance(pub_epoch, int) and pub_epoch >= 0:
+        return f"epoch {pub_epoch}"
+    return "unknown"
+
+
+def _is_numeric_or_count_claim(row: dict[str, Any]) -> bool:
+    val = str(row.get("value_text") or "").strip()
+    if not val or _ISO_CLOCK_RE.match(val):
+        return False
+    if _NUMERIC_VALUE_RE.fullmatch(val):
+        return True
+    topic_tokens = set(re.split(r"[^a-z0-9]+", str(row.get("topic_key") or "").casefold()))
+    return bool(topic_tokens & _COUNT_TOPIC_WORDS) and any(ch.isdigit() for ch in val)
+
+
+def build_resolution_notes(
+    annotated_claims: list[dict[str, Any]],
+    verdicts: list[dict[str, Any]],
+    *,
+    mode: str = "current",
+    at: str | None = None,
+) -> list[str]:
+    """Compute deterministic epistemic, timezone, lineage, scope, and absence notes from visible claims."""
+    del mode, at
+    if not annotated_claims:
+        return []
+
+    notes: list[str] = []
+    applicable = [c for c in annotated_claims if c.get("disposition") not in _INAPPLICABLE_DISPOSITIONS]
+    by_claim_id = {c["claim_id"]: c for c in annotated_claims if c.get("claim_id")}
+
+    # 1. Authority Order across visible applicable documents
+    by_doc: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for row in applicable:
+        doc_id = str(row.get("doc_id") or "").strip()
+        if doc_id:
+            by_doc[doc_id].append(row)
+    if by_doc:
+        ranked_docs: list[tuple[int, int, str, str]] = []
+        for doc_id, doc_claims in by_doc.items():
+            best = max(doc_claims, key=lambda c: (int(c.get("tier", 0)), str(c.get("source_class") or "")))
+            max_tier = int(best.get("tier", 0))
+            source_class = str(best.get("source_class") or "unknown")
+            min_pub = min(int(c.get("published_epoch", 0)) for c in doc_claims)
+            ranked_docs.append((-max_tier, min_pub, doc_id, source_class))
+        ranked_docs.sort()
+        chain = " > ".join(
+            f"{doc_id} ({source_class}, tier {-neg_tier})"
+            for neg_tier, _, doc_id, source_class in ranked_docs
+        )
+        notes.append(f"Authority order: {chain}")
+
+    # 2. Cross-Timezone Same-UTC-Instant Equivalence
+    utc_instants: dict[str, dict[str, tuple[str, int]]] = defaultdict(dict)
+    for row in applicable:
+        doc_id = str(row.get("doc_id") or "").strip()
+        if not doc_id:
+            continue
+        for field_name in ("value_text", "exact_quote", "effective_from", "effective_until", "observed_at", "published_at"):
+            val = row.get(field_name)
+            if not isinstance(val, str) or not val.strip():
+                continue
+            for raw_ts, utc_key, offset_sec, local_hms in _extract_timestamps(val):
+                if local_hms == (0, 0, 0) and (
+                    field_name in {"published_at", "observed_at", "effective_from", "effective_until"}
+                    or utc_key.endswith("T00:00Z")
+                ):
+                    continue
+                utc_instants[utc_key].setdefault(doc_id, (raw_ts, offset_sec))
+
+    for utc_key in sorted(utc_instants):
+        doc_entries = utc_instants[utc_key]
+        if len(doc_entries) < 2 or len({offset for _, offset in doc_entries.values()}) < 2:
+            continue
+        parts = [f"{doc_id} ({raw_ts})" for doc_id, (raw_ts, _) in sorted(doc_entries.items())]
+        joined = f"{parts[0]} and {parts[1]}" if len(parts) == 2 else f"{', '.join(parts[:-1])}, and {parts[-1]}"
+        notes.append(
+            f"Same UTC instant {utc_key} stated by {joined} — these describe the exact same moment, not a delay or discrepancy."
+        )
+
+    # 3. Supersession & Stale Repetition Lineage
+    supersessions: dict[tuple[str, str, str], tuple[int, str, int, str]] = {}
+    stale_reps: dict[tuple[str, str], tuple[str, str]] = {}
+    for src in applicable:
+        src_doc = str(src.get("doc_id") or "").strip()
+        if not src_doc:
+            continue
+        for link in src.get("links", ()):
+            rel = link.get("relation")
+            tgt = by_claim_id.get(link.get("related_id", ""))
+            if tgt is None:
+                continue
+            tgt_doc = str(tgt.get("doc_id") or "").strip()
+            if not tgt_doc:
+                continue
+            if rel == "supersedes" and int(src.get("tier", 0)) >= int(tgt.get("tier", 0)) and tgt.get("disposition") == "superseded":
+                topic = str(tgt.get("topic_key") or src.get("topic_key") or "unknown")
+                supersessions.setdefault(
+                    (src_doc, tgt_doc, topic),
+                    (int(src.get("tier", 0)), _pub_label(src), int(tgt.get("tier", 0)), _pub_label(tgt)),
+                )
+            elif rel == "repeats" and src.get("disposition") == "stale_repetition":
+                stale_reps.setdefault((src_doc, tgt_doc), (_pub_label(src), _pub_label(tgt)))
+
+    for (src_doc, tgt_doc, topic), (t1, p1, t2, p2) in sorted(supersessions.items()):
+        notes.append(
+            f"Supersession: {src_doc} (tier {t1}, published {p1}) supersedes {tgt_doc} (tier {t2}, published {p2}) on '{topic}'."
+        )
+    for (src_doc, tgt_doc), (p1, p2) in sorted(stale_reps.items()):
+        notes.append(
+            f"Stale repetition: {src_doc} (published {p1}) repeats provisional/superseded data from {tgt_doc} (published {p2}); publication recency does not confer authority."
+        )
+
+    # 4. Population Scope Separation across numeric/count claims
+    scopes: dict[str, str] = {}
+    for row in applicable:
+        scope = str(row.get("population_scope") or "").strip()
+        if scope and _is_numeric_or_count_claim(row):
+            scopes.setdefault(normalized(scope), scope)
+    if len(scopes) >= 2:
+        scope_list = ", ".join(sorted(scopes.values(), key=str.casefold))
+        notes.append(
+            f"Distinct population scopes present: {scope_list} — report each figure strictly under its own scope and never conflate them."
+        )
+
+    # 5. Unavailability / Absence Warnings
+    unavail_docs: dict[str, set[str]] = defaultdict(set)
+    for verdict in verdicts:
+        if verdict.get("state") not in {"unconfirmed_or_unavailable", "no_authoritative_evidence"}:
+            continue
+        topic = str(verdict.get("topic_key") or "").strip()
+        if not topic:
+            continue
+        docs = {str(d).strip() for d in (verdict.get("supporting_doc_ids") or ()) if str(d).strip()}
+        if not docs:
+            v_scope = normalized(str(verdict.get("population_scope") or ""))
+            for row in applicable:
+                if (
+                    str(row.get("topic_key") or "").strip() == topic
+                    and normalized(str(row.get("population_scope") or "")) == v_scope
+                    and row.get("disposition") in {"non_establishing", "unconfirmed_or_unavailable"}
+                ):
+                    doc_id = str(row.get("doc_id") or "").strip()
+                    if doc_id:
+                        docs.add(doc_id)
+        unavail_docs[topic].update(docs)
+
+    for topic in sorted(unavail_docs):
+        doc_list = ", ".join(sorted(unavail_docs[topic]))
+        notes.append(
+            f"Unconfirmed/unavailable for '{topic}' (docs: [{doc_list}]): absence of an official log entry does not prove non-occurrence, and informal/non-establishing accounts do not constitute confirmation."
+        )
+
+    return notes

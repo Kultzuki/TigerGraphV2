@@ -7,6 +7,7 @@ from dataclasses import asdict, dataclass, field, is_dataclass
 from typing import Any
 
 from .evidence_tools import EvidenceTools
+from .grounding import check_name_grounding, check_numeric_grounding, normalize_typography
 from .model import DecisionError, Model
 from .tool_results import ToolResult
 from .tool_schemas import (
@@ -18,7 +19,7 @@ from .tool_schemas import (
     extract_doc_ids,
     format_tool_observation,
 )
-from .tools import StructuredTools
+from .tools import CorpusCatalog, StructuredTools
 from .trace import TraceRecorder
 
 SYSTEM_PROMPT = """You are a grounded QA agent backed exclusively by TigerGraph.
@@ -35,8 +36,7 @@ TigerGraph tool families:
    - `films`, `related_films`: film metadata, credits, budget/gross, exact gross/budget ratios, and shared-credit links.
    - `office_succession`: officeholder terms, predecessors, successors, and merged service durations.
 2. Bi-Temporal Claim Ledger (Graphiti):
-   - `get_claim_ledger`: retrieve/resolve claims for `event_ids`, `person_ids`, or `doc_ids`. Use `mode="current"` by default, or `mode="known_by"` / `mode="valid_at"` with timezone-aware ISO-8601 `at`; for temporal cutoffs, restrict the answer and citations strictly to records visible/applicable at that cutoff (do not cite post-cutoff records).
-   - `claim_events`: discover linked `event_id`s and `person_id`s from `doc_id`s.
+   - `get_claim_ledger`: retrieve/resolve claims for `event_ids`, `person_ids`, or `doc_ids`. Use `mode="current"` by default, or `mode="known_by"` / `mode="valid_at"` with timezone-aware ISO-8601 `at`; for temporal cutoffs, restrict the answer and citations strictly to records visible/applicable at that cutoff (do not cite post-cutoff records). Read `summary.resolution_notes` first — it pre-computes authority order, cross-timezone UTC equivalences, supersession/stale-repetition lineage, population scope boundaries, and unavailability warnings.
    - Epistemic rules:
      * Trust `authoritative` over `superseded`, `stale_repetition`, `provisional`, `non_establishing`, or `unconfirmed_or_unavailable`.
      * Publication recency does NOT confer authority (a later page repeating a superseded draft is `stale_repetition`).
@@ -44,9 +44,9 @@ TigerGraph tool families:
      * Anonymous placeholder or reserve-slot labels are not person names.
      * Distinguish population scopes carefully (e.g., registered entry slots vs confirmed starters vs scanned badges).
 3. Hybrid Retrieval & Table Inspector:
-   - `hipporag_search`: TigerGraph HNSW vector + lexical-seeded PPR + reranking for causal/narrative questions, indirect facts, or finding `doc_id`s.
+   - `hipporag_search`: TigerGraph HNSW vector + lexical-seeded PPR + reranking for causal/narrative questions, indirect facts, or finding `doc_id`s. Non-infobox film hits auto-attach `summary.linked_film_credits`, and `source_record` hits auto-attach `summary.linked_claim_events` (pass those `event_id`s directly to `get_claim_ledger`). If `summary.low_confidence_hits` is true, avoid speculative multi-turn retries on absent entities.
    - `inspect_tables`: parse, filter, deduplicate, and aggregate document tables (`mode="overview"` first if indices are unknown; when a document places multiple rounds' tables together, opening-round tables have `rows_overlapping_earlier_tables` near 0 while later-round tables repeat earlier entries with high overlap — select only the target round's `table_indices`). Pass `contains`, `exclude_contains`, `column_filters`, `deduplicate_by`, or `numeric_column` directly on those `table_indices` and report the returned `matched_row_count` / `distinct_count` / `numeric_summary` immediately without extra table reads or manual counting (post-exclusion `matched_row_count` already excludes filtered rows).
-   - `document_passages`, `search_passages`, `passages_by_id`: read passages in source order, keyword-search, or fetch by ID.
+   - `document_passages`, `search_passages`: read passages in source order or keyword-search.
 
 Execution & Grounding Rules:
 - You may call independent tools in parallel or chain multi-hop lookups across turns.
@@ -56,6 +56,7 @@ Execution & Grounding Rules:
   * `status="answered"`: every requested part is supported by TigerGraph evidence (lists must be complete with no unverified extras).
   * `status="partial"`: a multi-part question where at least one requested part IS established, while another requested part is missing, unresolved, or unconfirmed/unavailable (even if a record explicitly states that missing part is unavailable or unconfirmed).
   * `status="not_in_corpus"`: NONE of the requested fact(s) are established in the corpus (even if a record explains why the requested fact is unavailable, unconfirmed, or anonymous — do not use `partial` merely because background context or the reason for unavailability is recorded). Set `citations=[]` when simply absent; cite a document on `not_in_corpus` only if it explicitly states the fact is unavailable, unconfirmed, or anonymous.
+  * `requested_items`: required list of each distinct fact, list, or verdict explicitly asked by the question (`kind="fact"` for a requested value/list, `kind="verdict"` for a yes/no/why conclusion, including "No"; never include unasked background context or reasons for unavailability). `status` MUST match `requested_items` (`answered` if all `established=true`, `partial` if mixed, `not_in_corpus` if all `false`).
   * `citations`: include ONLY exact `doc_id` strings returned by TigerGraph tools in this run. For comparisons, extrema, or conflicting-source questions (unless a temporal cutoff restricts visibility), cite all relevant evidence documents inspected to establish the comparison or resolution, not only a single winning or official record."""
 
 
@@ -65,6 +66,10 @@ class EvidenceLedger:
     has_evidence: bool = False
     tool_calls_executed: int = 0
     cache: dict[str, tuple[ToolResult, set[str]]] = field(default_factory=dict)
+    tools_used: set[str] = field(default_factory=set)
+    observation_texts: list[str] = field(default_factory=list)
+    has_authoritative_unavailability: bool = False
+    grounding_rejections: int = 0
 
 
 def _json_safe(value: Any) -> Any:
@@ -92,11 +97,13 @@ class ReActAgent:
         *,
         structured: StructuredTools | None = None,
         evidence: EvidenceTools | None = None,
+        catalog: CorpusCatalog | None = None,
     ) -> None:
         self.trace = trace
         self.model = model
         self.structured = structured if structured is not None else StructuredTools(conn, trace)
         self.evidence = evidence if evidence is not None else EvidenceTools(conn, trace)
+        self.system_prompt = SYSTEM_PROMPT + catalog.prompt_block() if catalog is not None else SYSTEM_PROMPT
 
     def _execute_tool_call(
         self,
@@ -127,7 +134,9 @@ class ReActAgent:
         cache_key = json.dumps({"tool": tc_name, "tg_args": _json_safe(tg_args)}, sort_keys=True, ensure_ascii=False)
         if cache_key in ledger.cache:
             cached_result, _ = ledger.cache[cache_key]
+            ledger.tools_used.add(tc_name)
             obs = format_tool_observation(tc_name, cached_result, extra_filters=extra_filters)
+            ledger.observation_texts.append(json.dumps(obs, ensure_ascii=False, separators=(",", ":")))
             obs["cached"] = True
             return obs
 
@@ -137,6 +146,7 @@ class ReActAgent:
             return {"error": "Graph call budget (ROUND2_MAX_GRAPH_CALLS) reached. Call submit_answer with collected evidence."}
 
         ledger.tool_calls_executed += 1
+        ledger.tools_used.add(tc_name)
         with self.trace.stage("select_tool", tool_name=tc_name, arguments=_logged_args(raw_args)):
             pass
 
@@ -151,7 +161,22 @@ class ReActAgent:
         ledger.seen_doc_ids.update(doc_ids)
         if result.rows or result.summary.get("vacancies") or result.summary.get("verdicts"):
             ledger.has_evidence = True
+        if tc_name == "get_claim_ledger" and any(
+            isinstance(v, dict) and v.get("state") in {"unconfirmed_or_unavailable", "no_authoritative_evidence"}
+            for v in (result.summary.get("verdicts") or ())
+        ):
+            ledger.has_authoritative_unavailability = True
         ledger.cache[cache_key] = (result, doc_ids)
+
+        coverage_extra: dict[str, Any] = {}
+        if tc_name == "get_claim_ledger" and result.summary.get("resolution_notes"):
+            coverage_extra["resolution_notes"] = list(result.summary["resolution_notes"])
+        if tc_name == "hipporag_search" and result.summary.get("bridge_entities"):
+            coverage_extra["bridge_entities"] = [
+                {k: item[k] for k in ("label", "entity_type", "score") if k in item}
+                for item in result.summary["bridge_entities"][:10]
+                if isinstance(item, dict)
+            ]
 
         with self.trace.stage(
             "inspect_coverage",
@@ -161,13 +186,17 @@ class ReActAgent:
             truncated=result.coverage.truncated,
             gaps=sorted({g.reason for g in result.coverage.gaps}),
             evidence_doc_ids=sorted(doc_ids),
+            **coverage_extra,
         ):
             pass
 
-        return format_tool_observation(tc_name, result, extra_filters=extra)
+        obs = format_tool_observation(tc_name, result, extra_filters=extra)
+        ledger.observation_texts.append(json.dumps(obs, ensure_ascii=False, separators=(",", ":")))
+        return obs
 
     def _validate_submission(
         self,
+        question: str,
         raw_args_str: str,
         ledger: EvidenceLedger,
         *,
@@ -208,6 +237,38 @@ class ReActAgent:
 
         valid_citations = sorted(c for c in set(cleaned_citations) if c in ledger.seen_doc_ids)
 
+        requested_items = payload.get("requested_items")
+        if (
+            not isinstance(requested_items, list)
+            or not requested_items
+            or any(
+                not isinstance(it, dict)
+                or not isinstance(it.get("item"), str)
+                or not it["item"].strip()
+                or it.get("kind") not in {"fact", "verdict"}
+                or type(it.get("established")) is not bool
+                or not isinstance(it.get("doc_ids"), list)
+                or any(not isinstance(d, str) for d in it["doc_ids"])
+                for it in requested_items
+            )
+        ):
+            return None, (
+                "requested_items must be a nonempty list of "
+                "{item, kind ('fact'|'verdict'), established (bool), doc_ids (list[str])} objects."
+            )
+
+        est = sum(1 for it in requested_items if it["established"])
+        derived_status = "answered" if est == len(requested_items) else ("partial" if est > 0 else "not_in_corpus")
+        if status != derived_status:
+            if not final_chance:
+                return (
+                    None,
+                    f"status='{status}' conflicts with requested_items ({est}/{len(requested_items)} established -> '{derived_status}'). "
+                    "Put ONLY items explicitly asked by the question (never unasked background context) in requested_items, "
+                    "and set status to match.",
+                )
+            status = derived_status
+
         if status in ("answered", "partial") and (not valid_citations or not ledger.has_evidence):
             if not final_chance:
                 return (
@@ -217,33 +278,47 @@ class ReActAgent:
                 )
             status = "not_in_corpus"
 
-        evidence_claims = payload.get("evidence_claims")
-        if evidence_claims is not None:
-            if not isinstance(evidence_claims, list) or any(
-                not isinstance(ec, dict)
-                or not isinstance(ec.get("fact"), str)
-                or type(ec.get("supported")) is not bool
-                or not isinstance(ec.get("doc_ids"), list)
-                for ec in evidence_claims
-            ):
-                return None, "evidence_claims must be a list of {fact, supported, doc_ids} objects."
-            if status == "answered" and any(not ec["supported"] for ec in evidence_claims) and not final_chance:
+        if status == "not_in_corpus" and not final_chance:
+            if not (bool(ledger.tools_used & {"hipporag_search", "search_passages"}) or ledger.has_authoritative_unavailability):
                 return (
                     None,
-                    "status='answered' conflicts with unsupported items in evidence_claims. "
-                    "Use status='partial' or 'not_in_corpus'.",
+                    "Cannot declare status='not_in_corpus' after only narrow structured lookups. "
+                    "Run hipporag_search or search_passages first to check the full corpus.",
                 )
 
         answer = payload.get("answer")
         if answer is None or (status == "not_in_corpus" and answer == ""):
             answer = explanation
 
+        if status in {"answered", "partial"} and not final_chance and ledger.grounding_rejections < 1:
+            bad_nums = check_numeric_grounding(answer, question, ledger.observation_texts)
+            bad_names = check_name_grounding(answer, question, ledger.observation_texts)
+            with self.trace.stage(
+                "grounding_check",
+                passed=not (bad_nums or bad_names),
+                ungrounded_numbers=bad_nums,
+                ungrounded_names=bad_names,
+            ):
+                pass
+            if bad_nums or bad_names:
+                ledger.grounding_rejections += 1
+                problems = []
+                if bad_nums:
+                    problems.append(f"ungrounded numbers {bad_nums}")
+                if bad_names:
+                    problems.append(f"ungrounded proper names {bad_names}")
+                return (
+                    None,
+                    f"Answer contains {', '.join(problems)} not found in TigerGraph tool outputs. "
+                    "Use exact values and names from the retrieved observations.",
+                )
+
         return {
             "status": status,
             "answer": answer,
             "explanation": explanation,
             "citations": valid_citations,
-            "evidence_claims": evidence_claims or [],
+            "requested_items": requested_items,
         }, None
 
     def _finalize(
@@ -255,27 +330,28 @@ class ReActAgent:
         turns: int,
     ) -> dict[str, Any]:
         status = submission["status"]
-        answer = submission["answer"]
-        explanation = submission["explanation"]
+        answer = normalize_typography(submission["answer"])
+        explanation = normalize_typography(submission["explanation"])
         citations: list[str] = submission["citations"]
-        evidence_claims: list[dict[str, Any]] = submission["evidence_claims"]
+        requested_items: list[dict[str, Any]] = submission["requested_items"]
 
         if self.trace.graph_calls == 0:
             self.evidence.verify_index()
 
         citation_set = set(citations)
         covered: set[str] = set()
-        if evidence_claims:
-            for claim in evidence_claims:
-                claim_docs = sorted({d for d in claim["doc_ids"] if isinstance(d, str) and d in citation_set})
-                covered.update(claim_docs)
+        if requested_items:
+            for item in requested_items:
+                item_docs = sorted({d for d in item["doc_ids"] if isinstance(d, str) and d in citation_set})
+                covered.update(item_docs)
                 with self.trace.stage(
                     "verified_fact",
-                    request=claim["fact"],
-                    supported=claim["supported"] and status != "not_in_corpus",
-                    complete=claim["supported"] and status == "answered",
+                    request=item["item"],
+                    kind=item["kind"],
+                    supported=item["established"] and status != "not_in_corpus",
+                    complete=item["established"] and status == "answered",
                     reason=explanation,
-                    citations=claim_docs,
+                    citations=item_docs,
                 ):
                     pass
             remaining = sorted(citation_set - covered)
@@ -316,7 +392,7 @@ class ReActAgent:
         cfg = self.model.settings
         ledger = EvidenceLedger()
         messages: list[dict[str, Any]] = [
-            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "system", "content": self.system_prompt},
             {"role": "user", "content": question},
         ]
         max_turns = cfg.max_agent_turns
@@ -394,6 +470,7 @@ class ReActAgent:
                     continue
 
                 accepted, error_msg = self._validate_submission(
+                    question,
                     last_submit.arguments_raw,
                     ledger,
                     final_chance=force_submit or turn == max_turns,
@@ -424,6 +501,7 @@ class ReActAgent:
                             break
                         last_submit = retry_submits[-1]
                         accepted, error_msg = self._validate_submission(
+                            question,
                             last_submit.arguments_raw,
                             ledger,
                             final_chance=True,

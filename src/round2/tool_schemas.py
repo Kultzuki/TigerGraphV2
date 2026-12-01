@@ -3,36 +3,44 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from collections.abc import Sequence
 from datetime import date
 from typing import Any
 
 from .answer_views import RELEASE_YEAR, comparable_money, exact_amount
 from .dataset import FILM_ROLES
-from .evidence_tools import EvidenceTools
-from .passages import MAX_CANDIDATES, VALID_DOCUMENT_KINDS
+from .evidence_tools import _QUERY_STOPWORDS, EvidenceTools
+from .passages import MAX_CANDIDATES, TERM, VALID_DOCUMENT_KINDS
 from .tool_results import ToolResult
 from .tools import COLORS, EVENT_GROUPS, EventScope, PersonSelector, StructuredTools
 from .values import normalized
 
-_SCOPE_PROPERTIES: dict[str, Any] = {
+_EDITION_BASE: dict[str, Any] = {
     "year": {"type": "integer"},
     "year_from": {"type": "integer"},
     "year_to": {"type": "integer"},
     "years": {"type": "array", "items": {"type": "integer"}},
     "season": {"type": "string", "enum": ["Summer", "Winter"]},
+}
+_EDITION_SCOPE: dict[str, Any] = {
+    **_EDITION_BASE,
     "relative_edition": {"type": "string", "enum": ["next", "previous"]},
+}
+_EVENT_FILTER_SCOPE: dict[str, Any] = {
     "sport": {"type": "string"},
     "discipline": {"type": "string"},
     "gender": {"type": "string", "enum": ["men", "women", "mixed"]},
     "event_format": {"type": "string", "enum": ["individual", "team"]},
     "event_class": {"type": "string"},
     "event_name": {"type": "string"},
+}
+_ID_SCOPE: dict[str, Any] = {
     "series_id": {"type": "string"},
     "event_id": {"type": "string"},
     "source_doc_id": {"type": "string"},
     "synthetic": {"type": "boolean"},
 }
-_SCOPE_KEYS = frozenset(_SCOPE_PROPERTIES)
+_SCOPE_KEYS = frozenset({**_EDITION_SCOPE, **_EVENT_FILTER_SCOPE, **_ID_SCOPE})
 
 
 def _tool_def(name: str, description: str, properties: dict[str, Any], required: list[str] | None = None) -> dict[str, Any]:
@@ -58,22 +66,28 @@ _VALID_DOC_KINDS = sorted(k for k in VALID_DOCUMENT_KINDS if k)
 TIGERGRAPH_TOOLS: list[dict[str, Any]] = [
     _tool_def(
         "events",
-        "List Olympic events and metadata (venue, date, winning_value, participation, claim_count).",
-        {**_SCOPE_PROPERTIES},
+        "List Olympic events and metadata.",
+        {**_EDITION_SCOPE, **_EVENT_FILTER_SCOPE, **_ID_SCOPE},
     ),
     _tool_def(
         "event_counts",
-        "Count distinct Olympic events grouped by dimension, with min/max extrema.",
+        "Count Olympic events grouped by dimension with extrema.",
         {
-            **_SCOPE_PROPERTIES,
+            **_EDITION_BASE,
+            **_EVENT_FILTER_SCOPE,
+            "synthetic": _ID_SCOPE["synthetic"],
             "by": {"type": "string", "enum": list(EVENT_GROUPS)},
         },
     ),
     _tool_def(
         "medal_results",
-        "Retrieve podium medals, recipients, NOCs, repeated gold winners, and athlete medal counts.",
+        "Retrieve podium medals, NOCs, repeated gold winners, and athlete counts.",
         {
-            **_SCOPE_PROPERTIES,
+            **_EDITION_SCOPE,
+            **_EVENT_FILTER_SCOPE,
+            "series_id": _ID_SCOPE["series_id"],
+            "event_id": _ID_SCOPE["event_id"],
+            "synthetic": _ID_SCOPE["synthetic"],
             "color": {"type": "string", "enum": [*COLORS]},
             "noc": {"type": "string", "description": "3-letter NOC post-filter."},
             "min_count": {"type": "integer", "description": "Min count for athlete_medal_counts."},
@@ -81,17 +95,22 @@ TIGERGRAPH_TOOLS: list[dict[str, Any]] = [
     ),
     _tool_def(
         "medal_counts",
-        "Count distinct medals by NOC with ties and distinct winning nations.",
+        "Count medals by NOC with ties and distinct winning nations.",
         {
-            **_SCOPE_PROPERTIES,
+            **_EDITION_BASE,
+            **_EVENT_FILTER_SCOPE,
+            "synthetic": _ID_SCOPE["synthetic"],
             "color": {"type": "string", "enum": [*COLORS]},
         },
     ),
     _tool_def(
         "series_trend",
-        "Track a named event series' participation metric across editions with extrema.",
+        "Track an event series participation metric across editions.",
         {
-            **_SCOPE_PROPERTIES,
+            **_EDITION_BASE,
+            **_EVENT_FILTER_SCOPE,
+            "series_id": _ID_SCOPE["series_id"],
+            "synthetic": _ID_SCOPE["synthetic"],
             "metric": {"type": "string", "enum": ["competitors", "nations", "teams"]},
             "unit": {"type": "string"},
         },
@@ -99,9 +118,12 @@ TIGERGRAPH_TOOLS: list[dict[str, Any]] = [
     ),
     _tool_def(
         "event_extrema",
-        "Compare events in a sport, discipline, or event_name on a participation metric.",
+        "Compare events on a participation metric.",
         {
-            **_SCOPE_PROPERTIES,
+            **_EDITION_BASE,
+            **_EVENT_FILTER_SCOPE,
+            "series_id": _ID_SCOPE["series_id"],
+            "synthetic": _ID_SCOPE["synthetic"],
             "metric": {"type": "string", "enum": ["competitors", "nations", "teams"]},
             "unit": {"type": "string"},
         },
@@ -114,12 +136,14 @@ TIGERGRAPH_TOOLS: list[dict[str, Any]] = [
             "person_name": {"type": "string"},
             "person_id": {"type": "string"},
             "color": {"type": "string", "enum": [*COLORS]},
-            **_SCOPE_PROPERTIES,
+            **_EDITION_BASE,
+            **_EVENT_FILTER_SCOPE,
+            "synthetic": _ID_SCOPE["synthetic"],
         },
     ),
     _tool_def(
         "films",
-        "Look up films by title, film_id, or credited person/role with budgets, grosses, and ratios.",
+        "Look up films, credits, budgets, grosses, and ratios.",
         {
             "title": {"type": "string"},
             "film_id": {"type": "string"},
@@ -130,7 +154,7 @@ TIGERGRAPH_TOOLS: list[dict[str, Any]] = [
     ),
     _tool_def(
         "related_films",
-        "Find films connected to an anchor film via shared credited people.",
+        "Find films connected to an anchor film via shared credits.",
         {
             "title": {"type": "string"},
             "film_id": {"type": "string"},
@@ -140,7 +164,7 @@ TIGERGRAPH_TOOLS: list[dict[str, Any]] = [
     ),
     _tool_def(
         "office_succession",
-        "Look up officeholder terms, predecessors, successors, and merged service durations.",
+        "Look up officeholder terms, predecessors, successors, and service durations.",
         {
             "holder_name": {"type": "string"},
             "holder_id": {"type": "string"},
@@ -150,7 +174,7 @@ TIGERGRAPH_TOOLS: list[dict[str, Any]] = [
     ),
     _tool_def(
         "get_claim_ledger",
-        "Retrieve and bi-temporally resolve Graphiti claims for event_ids, person_ids, or doc_ids.",
+        "Retrieve and bi-temporally resolve Graphiti claims.",
         {
             "event_ids": {"type": "array", "items": {"type": "string"}},
             "person_ids": {"type": "array", "items": {"type": "string"}},
@@ -162,16 +186,8 @@ TIGERGRAPH_TOOLS: list[dict[str, Any]] = [
         },
     ),
     _tool_def(
-        "claim_events",
-        "Find events and people linked to claims from source doc_ids.",
-        {
-            "doc_ids": {"type": "array", "items": {"type": "string"}},
-        },
-        required=["doc_ids"],
-    ),
-    _tool_def(
         "hipporag_search",
-        "Hybrid HNSW vector + lexical PPR + reranked passage search.",
+        "Hybrid HNSW vector, lexical PPR, and reranked passage search.",
         {
             "query": {"type": "string"},
             "doc_ids": {"type": "array", "items": {"type": "string"}},
@@ -223,14 +239,6 @@ TIGERGRAPH_TOOLS: list[dict[str, Any]] = [
         },
         required=["terms"],
     ),
-    _tool_def(
-        "passages_by_id",
-        "Fetch passages by ID.",
-        {
-            "passage_ids": {"type": "array", "items": {"type": "string"}},
-        },
-        required=["passage_ids"],
-    ),
 ]
 
 SUBMIT_ANSWER_TOOL: dict[str, Any] = _tool_def(
@@ -245,21 +253,23 @@ SUBMIT_ANSWER_TOOL: dict[str, Any] = _tool_def(
             "items": {"type": "string"},
             "description": "Exact supporting doc_ids from tool outputs ([] if absent).",
         },
-        "evidence_claims": {
+        "requested_items": {
             "type": "array",
+            "description": "Distinct fact/list/verdict items explicitly asked by the question (never unasked background context).",
             "items": {
                 "type": "object",
                 "properties": {
-                    "fact": {"type": "string"},
-                    "supported": {"type": "boolean"},
+                    "item": {"type": "string"},
+                    "kind": {"type": "string", "enum": ["fact", "verdict"]},
+                    "established": {"type": "boolean"},
                     "doc_ids": {"type": "array", "items": {"type": "string"}},
                 },
-                "required": ["fact", "supported", "doc_ids"],
+                "required": ["item", "kind", "established", "doc_ids"],
                 "additionalProperties": False,
             },
         },
     },
-    required=["status", "answer", "explanation", "citations"],
+    required=["status", "answer", "explanation", "citations", "requested_items"],
 )
 
 ALL_TOOLS: list[dict[str, Any]] = [*TIGERGRAPH_TOOLS, SUBMIT_ANSWER_TOOL]
@@ -430,6 +440,7 @@ def canonical_tool_call(name: str, raw_args: dict[str, Any]) -> tuple[dict[str, 
             "lex_top_k": raw_args.get("lex_top_k", 12),
             "rerank": raw_args.get("rerank", True),
         }
+        extra["query_terms"] = _extract_query_terms(query)
     elif name == "inspect_tables":
         doc_id = raw_args.get("doc_id")
         if not isinstance(doc_id, str) or not doc_id.strip():
@@ -482,6 +493,7 @@ def canonical_tool_call(name: str, raw_args: dict[str, Any]) -> tuple[dict[str, 
             "rank": raw_args.get("rank") or "bm25",
             "document_kind": raw_args.get("document_kind") or "",
         }
+        extra["query_terms"] = _extract_query_terms(terms)
     elif name == "passages_by_id":
         tg_args = {"passage_ids": _check_str_list(raw_args.get("passage_ids"), "passage_ids")}
 
@@ -542,12 +554,16 @@ def extract_doc_ids(tool_name: str, result: ToolResult) -> set[str]:
     summary = result.summary or {}
     if isinstance(summary.get("doc_id"), str) and summary["doc_id"]:
         docs.add(summary["doc_id"])
-    for key in ("vacancies", "anchor_credits", "documents", "events"):
+    for key in ("vacancies", "anchor_credits", "documents", "events", "linked_film_credits", "linked_claim_events"):
         for item in summary.get(key) or ():
             if isinstance(item, dict):
                 if isinstance(item.get("id"), str) and key == "documents":
                     docs.add(item["id"])
                 _collect_refs(item, docs)
+                for list_key in ("doc_ids", "source_doc_ids"):
+                    for sd in item.get(list_key) or ():
+                        if isinstance(sd, str) and sd:
+                            docs.add(sd)
     for verdict in summary.get("verdicts") or ():
         if isinstance(verdict, dict):
             for sd in verdict.get("supporting_doc_ids") or ():
@@ -562,6 +578,72 @@ def _row_docs(row: dict[str, Any]) -> list[str]:
     docs: set[str] = set()
     _collect_refs(row, docs)
     return sorted(docs)
+
+
+def _extract_query_terms(text: str) -> list[str]:
+    return list(dict.fromkeys(TERM.findall(text.casefold())))
+
+
+def query_excerpt(text: str, terms: Sequence[str], limit: int) -> tuple[str, bool]:
+    """Return a query-centered excerpt of at most `limit` characters (plus ellipsis markers)."""
+    limit = max(1, int(limit))
+    if len(text) <= limit:
+        return text, False
+
+    distinctive: list[str] = []
+    seen_toks: set[str] = set()
+    for raw in terms:
+        if not isinstance(raw, str):
+            continue
+        for tok in TERM.findall(raw.casefold()):
+            if len(tok) > 3 and tok not in _QUERY_STOPWORDS and tok not in seen_toks:
+                seen_toks.add(tok)
+                distinctive.append(tok)
+
+    folded = text.casefold()
+    if len(folded) != len(text):
+        folded = text.lower()
+    if len(folded) != len(text):
+        folded = text
+
+    first_hit: int | None = None
+    for tok in distinctive:
+        idx = folded.find(tok)
+        if idx != -1 and (first_hit is None or idx < first_hit):
+            first_hit = idx
+
+    if first_hit is not None:
+        start = max(0, min(first_hit - limit // 4, len(text) - limit))
+    else:
+        start = 0
+    end = min(len(text), start + limit)
+    prefix = "…" if start > 0 else ""
+    suffix = "…" if end < len(text) else ""
+    return f"{prefix}{text[start:end]}{suffix}", True
+
+
+def share_passage_budget(
+    rows: list[dict[str, Any]],
+    terms: Sequence[str],
+    *,
+    total_budget: int = 7_500,
+    min_chars: int = 350,
+) -> list[tuple[dict[str, Any], str, bool]]:
+    """Allocate a total character budget fairly across passages, passing unused short-passage budget to longer ones."""
+    if not rows:
+        return []
+    indices_by_len = sorted(range(len(rows)), key=lambda i: (len(rows[i]["text"]), i))
+    remaining = total_budget
+    remaining_count = len(rows)
+    allocated: dict[int, tuple[str, bool]] = {}
+    for idx in indices_by_len:
+        text = rows[idx]["text"]
+        share = max(min_chars, remaining // remaining_count)
+        excerpt, truncated = query_excerpt(text, terms, share)
+        allocated[idx] = (excerpt, truncated)
+        remaining = max(0, remaining - min(len(text), share))
+        remaining_count -= 1
+    return [(rows[i], allocated[i][0], allocated[i][1]) for i in range(len(rows))]
 
 
 def _clip(text: str, limit: int = 2500) -> tuple[str, bool]:
@@ -724,6 +806,17 @@ def format_tool_observation(
         }
         if repeated_gold:
             summary["repeated_gold_winners"] = repeated_gold
+            if not result.coverage.truncated:
+                summary["repeated_gold_winners_complete"] = True
+                summary["events_checked"] = result.coverage.matched
+        missing_editions = sorted(
+            int(g.item_id)
+            for g in result.coverage.gaps
+            if g.reason == "missing_edition" and str(g.item_id).isdigit()
+        )
+        if missing_editions:
+            summary["missing_editions"] = missing_editions
+            summary["missing_editions_note"] = "Requested edition(s) are not in the loaded corpus."
         vacancies = [
             {"event_id": v["event_id"], "color": v["color"], "slot": v["slot"], "doc_ids": _row_docs(v)}
             for v in result.summary.get("vacancies", ())
@@ -828,10 +921,14 @@ def format_tool_observation(
         ]
         if omitted:
             obs["omitted_middle_rows"] = omitted
+        reported_count = result.summary.get("reported", 0)
+        omitted_count = result.summary.get("omitted", 0)
         obs["summary"] = {
             "extrema": ext_out,
-            "reported": result.summary.get("reported", 0),
-            "omitted": result.summary.get("omitted", 0),
+            "reported": reported_count,
+            "omitted": omitted_count,
+            "reported_events": reported_count,
+            "unreported_infobox_events": omitted_count,
         }
 
     elif tool_name == "athlete_results":
@@ -850,12 +947,39 @@ def format_tool_observation(
             }
             for r in filtered_rows
         ]
+        raw_people = list(result.summary.get("people", ()))
+        people_summary = []
+        for p in raw_people:
+            pid = p["id"]
+            p_rows = [
+                r for r in filtered_rows
+                if any(rec.get("person_id") == pid for rec in r.get("recipients", ()))
+            ]
+            if not p_rows and len(raw_people) == 1 and all(
+                not any(rec.get("person_id") for rec in r.get("recipients", ())) for r in filtered_rows
+            ):
+                p_rows = filtered_rows
+            total_counts = {c: sum(1 for r in p_rows if r.get("color") == c) for c in COLORS}
+            individual_counts = {
+                c: sum(1 for r in p_rows if r.get("color") == c and r.get("event_format") == "individual")
+                for c in COLORS
+            }
+            team_counts = {
+                c: sum(1 for r in p_rows if r.get("color") == c and r.get("event_format") == "team")
+                for c in COLORS
+            }
+            people_summary.append({
+                "id": pid,
+                "name": p["name"],
+                "counts": total_counts,
+                "total_counts": total_counts,
+                "individual_counts": individual_counts,
+                "team_counts": team_counts,
+                "total_rows": len(p_rows),
+            })
         obs["summary"] = {
             "matched_events": result.summary.get("matched_events"),
-            "people": [
-                {"id": p["id"], "name": p["name"], "counts": p["counts"]}
-                for p in result.summary.get("people", ())
-            ],
+            "people": people_summary,
         }
 
     elif tool_name in {"films", "related_films"}:
@@ -1019,20 +1143,27 @@ def format_tool_observation(
             })
             for c in sorted_claims
         ]
+        events_out = []
+        for e in result.summary.get("events", ()):
+            rec = e["records"][0] if e.get("records") else {}
+            ev_entry: dict[str, Any] = {
+                "id": e["id"],
+                "year": e["year"],
+                "sport": e["sport"],
+                "label": rec.get("source_label", ""),
+                "doc_ids": _row_docs(e),
+            }
+            for k in ("venue", "date_raw", "competitors", "nations", "winning_value"):
+                val = rec.get(k)
+                if val not in ("", None):
+                    ev_entry[k] = val
+            events_out.append(ev_entry)
         obs["summary"] = {
+            "resolution_notes": list(result.summary.get("resolution_notes") or ()),
             "mode": result.summary.get("mode"),
             "at": result.summary.get("at"),
             "verdicts": result.summary.get("verdicts", []),
-            "events": [
-                {
-                    "id": e["id"],
-                    "year": e["year"],
-                    "sport": e["sport"],
-                    "label": e["records"][0]["source_label"],
-                    "doc_ids": _row_docs(e),
-                }
-                for e in result.summary.get("events", ())
-            ],
+            "events": events_out,
             "people": [{"id": p["id"], "name": p["name"]} for p in result.summary.get("people", ())],
             "documents": [{"id": d["id"], "title": d.get("title", ""), "kind": d.get("kind", "")} for d in result.summary.get("documents", ())],
         }
@@ -1053,13 +1184,9 @@ def format_tool_observation(
         obs["summary"] = {"people": [{"id": p["id"], "name": p["name"]} for p in result.summary.get("people", ())]}
 
     elif tool_name == "hipporag_search":
+        terms = extra.get("query_terms") or _extract_query_terms(str(result.coverage.scope.get("query") or ""))
         compact = []
-        total_chars = 0
-        for r in rows:
-            clipped, truncated = _clip(r["text"], 1100)
-            if total_chars + len(clipped) > 8_500 and compact:
-                break
-            total_chars += len(clipped)
+        for r, excerpt, truncated in share_passage_budget(rows, terms, total_budget=7_500):
             scores = {k: v for k, v in r["scores"].items() if v}
             compact.append(_compact_dict({
                 "passage_id": r["passage_id"],
@@ -1069,18 +1196,23 @@ def format_tool_observation(
                 "section": r["section"],
                 "scores": scores,
                 "retrieval_sources": r["retrieval_sources"],
-                "text": clipped,
+                "text": excerpt,
                 **({"text_truncated": True} if truncated else {}),
             }))
         obs["rows"] = compact
-        if len(rows) > len(compact):
-            obs["omitted_row_count"] = len(rows) - len(compact)
-        obs["summary"] = {
+        obs_summary: dict[str, Any] = {
             "vector_seeds": result.summary.get("vector_seeds", 0),
             "lexical_seeds": result.summary.get("lexical_seeds", 0),
             "ppr_candidates": result.summary.get("ppr_candidates", 0),
             "bridge_entities": result.summary.get("bridge_entities", ())[:10],
         }
+        if result.summary.get("linked_film_credits"):
+            obs_summary["linked_film_credits"] = result.summary["linked_film_credits"]
+        if result.summary.get("linked_claim_events"):
+            obs_summary["linked_claim_events"] = result.summary["linked_claim_events"]
+        if result.summary.get("low_confidence_hits"):
+            obs_summary["low_confidence_hits"] = True
+        obs["summary"] = obs_summary
 
     elif tool_name == "inspect_tables":
         obs["summary"] = result.summary
@@ -1145,25 +1277,19 @@ def format_tool_observation(
         obs["rows"] = passages_out
 
     elif tool_name == "search_passages":
+        terms = extra.get("query_terms") or _extract_query_terms(str(result.coverage.scope.get("terms") or ""))
         compact = []
-        total_chars = 0
-        for r in rows:
-            clipped, truncated = _clip(r["text"], 1000)
-            if total_chars + len(clipped) > 8_000 and compact:
-                break
-            total_chars += len(clipped)
+        for r, excerpt, truncated in share_passage_budget(rows, terms, total_budget=7_000):
             compact.append(_compact_dict({
                 "passage_id": r["passage_id"],
                 "doc_id": r["doc_id"],
                 "title": r["title"],
                 "document_kind": r["document_kind"],
                 "section": r["section"],
-                "text": clipped,
+                "text": excerpt,
                 **({"text_truncated": True} if truncated else {}),
             }))
         obs["rows"] = compact
-        if len(rows) > len(compact):
-            obs["omitted_row_count"] = len(rows) - len(compact)
 
     elif tool_name == "passages_by_id":
         compact = []

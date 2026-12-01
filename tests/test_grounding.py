@@ -1,0 +1,61 @@
+"""Offline unit tests for zero-token numeric/name grounding and typography normalization."""
+
+from __future__ import annotations
+
+import unittest
+
+from round2.grounding import check_name_grounding, check_numeric_grounding, normalize_typography
+
+
+class GroundingUnitTests(unittest.TestCase):
+    def test_normalize_typography_nested(self):
+        raw = {
+            "key\u20101": "Sipho Asante\u2011Mensah\u00a0won\u2009in\u202f10.02\u200b",
+            "nested": ["a\u2012b", ("c\u00a0d", 42, None)],
+        }
+        cleaned = normalize_typography(raw)
+        self.assertEqual(cleaned["key-1"], "Sipho Asante-Mensah won in 10.02")
+        self.assertEqual(cleaned["nested"], ["a-b", ("c d", 42, None)])
+
+    def test_numeric_grounding_catches_invented_and_allows_rounded_and_ordinals(self):
+        obs = [
+            '{"rows":[{"time":"9.784","ratio":14.3728,"amount_min":36000000,"published":"2028-07-24 01:30"}]}',
+        ]
+        # Invented time 9.812 and invented year 1999 are rejected
+        bad = check_numeric_grounding(
+            {"time": "9.812", "year": 1999},
+            "What time did he run in 2024?",
+            obs,
+        )
+        self.assertEqual(bad, ["1999", "9.812"])
+
+        # Rounded ratio 14.37, scaled 36 million, question year 2024, list ordinals 1..6, and 1:30 are allowed
+        ok = check_numeric_grounding(
+            {
+                "items": ["item 1", "item 2", "item 3", "item 4", "item 5", "item 6"],
+                "ratio": 14.37,
+                "budget_m": "36",
+                "year": 2024,
+                "time": "1:30",
+            },
+            "List the 6 items for 2024.",
+            obs,
+        )
+        self.assertEqual(ok, [])
+
+    def test_name_grounding_catches_invented_and_allows_corpus_and_sentence_starters(self):
+        obs = ['{"rows":[{"name":"Noah Lyles","film":"Jurassic Park","holder":"Roger B. Wilson"}]}']
+
+        bad = check_name_grounding(
+            "John Doe beat Noah Lyles according to the report.",
+            "Who won?",
+            obs,
+        )
+        self.assertEqual(bad, ["John Doe"])
+
+        ok = check_name_grounding(
+            "The Official Result: Noah Lyles won, and Roger B. Wilson visited Jurassic Park.",
+            "Did Noah Lyles win?",
+            obs,
+        )
+        self.assertEqual(ok, [])

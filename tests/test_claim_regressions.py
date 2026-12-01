@@ -3,9 +3,11 @@ import unittest
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
-from round2.claim_resolution import resolve_ledger
+from round2.claim_resolution import build_resolution_notes, resolve_ledger
+from round2.corpus import stable_id
+from round2.evidence_tools import EvidenceTools
 from round2.model import ChatTurnResult, Model, ModelSettings, ToolCall
 from round2.react_agent import ReActAgent
 from round2.tool_results import Coverage, ToolResult
@@ -121,6 +123,7 @@ class ClaimRegressions(unittest.TestCase):
                 "answer": "Reserve names are anonymous and unavailable.",
                 "explanation": "The registration record states the two reserve entries are anonymous slots.",
                 "citations": ["jury", "register"],
+                "requested_items": [{"item": "Entrants who scratched", "kind": "fact", "established": False, "doc_ids": ["register"]}],
             })),
         ])
         ans = ReActAgent(None, self.trace, model, structured=MagicMock(), evidence=evidence).answer(
@@ -163,9 +166,9 @@ class ClaimRegressions(unittest.TestCase):
                 "answer": "26 entered.",
                 "explanation": "Entry count is 26, reserve names unavailable.",
                 "citations": ["register"],
-                "evidence_claims": [
-                    {"fact": "Entry count", "supported": True, "doc_ids": ["register"]},
-                    {"fact": "Reserve names", "supported": False, "doc_ids": ["register"]},
+                "requested_items": [
+                    {"item": "Entry count", "kind": "fact", "established": True, "doc_ids": ["register"]},
+                    {"item": "Reserve names", "kind": "fact", "established": False, "doc_ids": ["register"]},
                 ],
             })),
             _turn(_tc("s2", "submit_answer", {
@@ -173,9 +176,9 @@ class ClaimRegressions(unittest.TestCase):
                 "answer": {"entry_count": 26, "reserve_names": None},
                 "explanation": "26 entered; reserve names are unavailable.",
                 "citations": ["register"],
-                "evidence_claims": [
-                    {"fact": "Entry count", "supported": True, "doc_ids": ["register"]},
-                    {"fact": "Reserve names", "supported": False, "doc_ids": ["register"]},
+                "requested_items": [
+                    {"item": "Entry count", "kind": "fact", "established": True, "doc_ids": ["register"]},
+                    {"item": "Reserve names", "kind": "fact", "established": False, "doc_ids": ["register"]},
                 ],
             })),
         ])
@@ -363,3 +366,246 @@ class ClaimRegressions(unittest.TestCase):
         self.assertEqual(c["observed_at"], "2028-07-20T09:55:00+00:00")
         self.assertEqual(c["effective_from"], "2028-07-20T10:00:00+00:00")
         self.assertEqual(c["disposition"], "unconfirmed_or_unavailable")
+
+    def test_resolution_notes_utc_equivalence_across_date_boundary(self):
+        rows = [
+            claim(
+                "sched",
+                "scheduled_start",
+                "2028-07-23 18:30 PDT",
+                source_class="official_schedule",
+                published_epoch=100,
+                published_at="2028-07-20T00:00:00+00:00",
+                quote="Match starts 2028-07-23 18:30 PDT.",
+            ),
+            claim(
+                "feed",
+                "scheduled_start",
+                "2028-07-24 01:30 UTC",
+                source_class="official_record",
+                published_epoch=110,
+                published_at="2028-07-21T00:00:00+00:00",
+                quote="International feed: 24 July 2028, 01:30 UTC.",
+            ),
+            claim(
+                "same_tz_1",
+                "other_time",
+                "2028-07-25 10:00 PDT",
+                source_class="official_schedule",
+                published_epoch=120,
+            ),
+            claim(
+                "same_tz_2",
+                "other_time",
+                "2028-07-25 10:00 PDT",
+                source_class="official_record",
+                published_epoch=130,
+            ),
+        ]
+        resolved, verdicts = resolve_ledger(rows, mode="current")
+        notes = build_resolution_notes(resolved, verdicts, mode="current")
+        utc_notes = [n for n in notes if n.startswith("Same UTC instant")]
+        self.assertEqual(len(utc_notes), 1)
+        self.assertIn("2028-07-24T01:30Z", utc_notes[0])
+        self.assertIn("feed (2028-07-24 01:30 UTC)", utc_notes[0])
+        self.assertIn("sched (2028-07-23 18:30 PDT)", utc_notes[0])
+        self.assertFalse(any("2028-07-25T17:00Z" in n for n in utc_notes))
+        self.assertFalse(any("T00:00Z" in n for n in utc_notes))
+
+        # Also verify prose English date/time extraction
+        prose_rows = [
+            claim(
+                "p_local",
+                "start",
+                "",
+                source_class="official_schedule",
+                quote="Evening match: 15 July 2028, 18:30 PDT.",
+            ),
+            claim(
+                "p_utc",
+                "start",
+                "",
+                source_class="official_record",
+                quote="Evening match: 16 July 2028, 01:30 UTC.",
+            ),
+        ]
+        p_res, p_ver = resolve_ledger(prose_rows, mode="current")
+        p_notes = build_resolution_notes(p_res, p_ver)
+        self.assertTrue(any("2028-07-16T01:30Z" in n for n in p_notes))
+
+    def test_resolution_notes_authority_supersession_and_stale_repetition(self):
+        draft = claim(
+            "draft",
+            "venue",
+            "East Hall",
+            source_class="official_draft",
+            modality="provisional",
+            published_epoch=100,
+            published_at="2028-07-01T10:00:00+00:00",
+        )
+        final = claim(
+            "decision",
+            "venue",
+            "North Field",
+            source_class="official_decision",
+            modality="certified",
+            published_epoch=200,
+            published_at="2028-07-02T12:00:00+00:00",
+            links=[{"related_id": draft["claim_id"], "doc_id": "draft", "relation": "supersedes"}],
+        )
+        late_blog = claim(
+            "blog",
+            "venue",
+            "East Hall",
+            source_class="secondary_media",
+            modality="reported",
+            published_epoch=300,
+            published_at="2028-07-05T08:00:00+00:00",
+            links=[{"related_id": draft["claim_id"], "doc_id": "draft", "relation": "repeats"}],
+        )
+        resolved, verdicts = resolve_ledger([draft, final, late_blog], mode="current")
+        notes = build_resolution_notes(resolved, verdicts)
+        self.assertTrue(
+            notes[0].startswith("Authority order: decision (official_decision, tier 5) > draft (official_draft, tier 2) > blog (secondary_media, tier 1)")
+        )
+        self.assertTrue(any(
+            n == "Supersession: decision (tier 5, published 2028-07-02T12:00:00+00:00) supersedes draft (tier 2, published 2028-07-01T10:00:00+00:00) on 'venue'."
+            for n in notes
+        ))
+        self.assertTrue(any(
+            n == "Stale repetition: blog (published 2028-07-05T08:00:00+00:00) repeats provisional/superseded data from draft (published 2028-07-01T10:00:00+00:00); publication recency does not confer authority."
+            for n in notes
+        ))
+
+    def test_resolution_notes_population_scopes_and_unavailability(self):
+        rows = [
+            claim("register", "entry_count", "42", source_class="official_record", population_scope="registered_entries"),
+            claim("jury", "participant_count", "40", source_class="official_decision", modality="certified", population_scope="actual_starters"),
+            claim("register", "reserve_names", None, source_class="official_record", modality="unavailable", population_scope="reserve_slots"),
+            claim("witness", "pause_exists", "true", source_class="informal_or_witness", modality="reported"),
+        ]
+        resolved, verdicts = resolve_ledger(rows, mode="current")
+        notes = build_resolution_notes(resolved, verdicts)
+        self.assertTrue(any(
+            "Distinct population scopes present: actual_starters, registered_entries" in n
+            for n in notes
+        ))
+        self.assertTrue(any(
+            "Unconfirmed/unavailable for 'reserve_names' (docs: [register])" in n
+            for n in notes
+        ))
+        self.assertTrue(any(
+            "Unconfirmed/unavailable for 'pause_exists' (docs: [witness])" in n
+            for n in notes
+        ))
+
+        # Non-numeric claims with distinct scopes should not trigger population scope separation
+        non_num = [
+            claim("d1", "finishing_place", "Alice", source_class="official_record", population_scope="1st_place"),
+            claim("d2", "finishing_place", "Bob", source_class="official_record", population_scope="2nd_place"),
+        ]
+        r2, v2 = resolve_ledger(non_num, mode="current")
+        n2 = build_resolution_notes(r2, v2)
+        self.assertFalse(any(n.startswith("Distinct population scopes present:") for n in n2))
+
+    def test_resolution_notes_strict_cutoff_isolation(self):
+        at = "2028-07-23T21:10:00-07:00"
+        at_epoch = int(datetime.fromisoformat(at).timestamp())
+        draft = claim(
+            "SYN-EARLY",
+            "podium",
+            "Provisional A",
+            source_class="provisional_display",
+            modality="provisional",
+            published_epoch=at_epoch - 60,
+            published_at="2028-07-23T21:09:00-07:00",
+            valid_from_epoch=at_epoch - 60,
+        )
+        jury = claim(
+            "SYN-LATE",
+            "podium",
+            "Official B",
+            source_class="official_decision",
+            modality="certified",
+            published_epoch=at_epoch + 3600,
+            published_at="2028-07-23T22:10:00-07:00",
+            valid_from_epoch=at_epoch + 3600,
+            links=[{"related_id": draft["claim_id"], "doc_id": "SYN-EARLY", "relation": "supersedes"}],
+        )
+        # known_by excludes SYN-LATE completely
+        res_known, ver_known = resolve_ledger([draft, jury], mode="known_by", at=at)
+        notes_known = build_resolution_notes(res_known, ver_known, mode="known_by", at=at)
+        joined_known = "\n".join(notes_known)
+        self.assertIn("SYN-EARLY", joined_known)
+        self.assertNotIn("SYN-LATE", joined_known)
+        self.assertNotIn("Supersession:", joined_known)
+
+        # valid_at marks SYN-LATE outside_valid_time, so it must not appear in Authority order or Supersession
+        res_valid, ver_valid = resolve_ledger([draft, jury], mode="valid_at", at=at)
+        notes_valid = build_resolution_notes(res_valid, ver_valid, mode="valid_at", at=at)
+        joined_valid = "\n".join(notes_valid)
+        self.assertIn("SYN-EARLY", joined_valid)
+        self.assertNotIn("SYN-LATE", joined_valid)
+        self.assertNotIn("Supersession:", joined_valid)
+
+    def test_get_claim_ledger_observation_surfaces_resolution_notes_and_event_records(self):
+        doc_id = "D1"
+        p_text = "Official ruling: final venue is Carson Velodrome."
+        pid = stable_id(doc_id, 0, len(p_text))
+        cid = "claim-1"
+        payload = {
+            "builds": [{"v_id": "corpus", "attributes": {"id": "corpus", "verified": True}}],
+            "passages": [{"v_id": pid, "attributes": {
+                "id": pid, "doc_id": doc_id, "start_offset": 0, "end_offset": len(p_text),
+                "section": "body", "text": p_text,
+            }}],
+            "documents": [{"v_id": doc_id, "attributes": {"id": doc_id, "title": "Ruling", "kind": "source_record"}}],
+            "events": [{"v_id": "E1", "attributes": {
+                "id": "E1", "games_id": "2028-Summer", "series_id": "S1",
+            }}],
+            "series": [{"v_id": "S1", "attributes": {
+                "id": "S1", "sport": "Cycling", "discipline": "Track", "gender": "women",
+                "event_format": "individual", "event_name": "Omnium",
+            }}],
+            "event_records": [{"v_id": "ER1", "attributes": {
+                "id": "ER1", "event_id": "E1", "doc_id": "EVDOC1",
+                "source_label": "Women's omnium", "venue": "Carson Velodrome",
+                "date_raw": "30 July 2028", "competitors": 24, "competitors_state": "reported",
+                "competitors_unit": "athlete", "competitors_secondary": -1,
+                "competitors_secondary_unit": "", "nations": 18, "nations_state": "reported",
+                "teams": None, "teams_state": "missing", "winning_value": "132 pts",
+            }}],
+            "people": [],
+            "event_links": [{"claim_id": cid, "subject_id": "E1", "doc_id": doc_id}],
+            "person_links": [],
+            "links": [],
+            "rows": [{
+                "v_id": cid,
+                "attributes": {
+                    "id": cid, "doc_id": doc_id, "passage_id": pid,
+                    "topic_key": "venue", "claim_summary": "Final venue is Carson Velodrome",
+                    "population_scope": "", "value_text": "Carson Velodrome",
+                    "entity_names_json": "[]", "source_name": "Games Operations",
+                    "source_class": "official_decision", "modality": "certified",
+                    "published_at": "2028-07-01T16:00:00+00:00", "published_epoch": 1846080000,
+                    "observed_at": "", "effective_from": "2028-07-01T16:00:00+00:00",
+                    "effective_until": "", "valid_from_epoch": 1846080000,
+                    "valid_until_epoch": -1, "start_offset": 17, "end_offset": len(p_text),
+                    "exact_quote": "final venue is Carson Velodrome.",
+                },
+            }],
+        }
+        tools = EvidenceTools(None, self.trace)
+        with patch("round2.evidence_tools.installed_result", return_value=payload):
+            res = tools.get_claim_ledger(doc_ids=[doc_id])
+        self.assertIn("resolution_notes", res.summary)
+        self.assertTrue(res.summary["resolution_notes"][0].startswith("Authority order: D1"))
+        obs = format_tool_observation("get_claim_ledger", res)
+        self.assertEqual(list(obs["summary"].keys())[0], "resolution_notes")
+        self.assertEqual(obs["summary"]["resolution_notes"], res.summary["resolution_notes"])
+        ev = obs["summary"]["events"][0]
+        self.assertEqual(ev["venue"], "Carson Velodrome")
+        self.assertEqual(ev["date_raw"], "30 July 2028")
+        self.assertEqual(ev["competitors"], 24)
+        self.assertEqual(ev["nations"], 18)
+        self.assertEqual(ev["winning_value"], "132 pts")

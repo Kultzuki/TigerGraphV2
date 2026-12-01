@@ -390,3 +390,138 @@ class Phase2ToolsAndIngestTests(unittest.TestCase):
         self.assertEqual(rows_res.summary["total_rows_in_selected_tables"], 3)
         self.assertEqual(rows_res.summary["matched_row_count"], 2)
         self.assertEqual(rows_res.summary["excluded_row_count"], 1)
+
+    def test_hipporag_auto_enrichment_budget_guard_and_low_confidence(self):
+        from round2.tool_schemas import extract_doc_ids
+
+        sha = "b" * 64
+
+        def make_env(tmp_dir: str, docs_spec: list[tuple[str, str, str, str, str]], *, max_graph_calls: int | None = None):
+            idx_path = Path(tmp_dir) / "passages.sqlite3"
+            req_log = Path(tmp_dir) / "requests.jsonl"
+            graph = Dataset()
+            rows_payload = []
+            docs_payload = []
+            for doc_id, title, kind, section, body in docs_spec:
+                pid = stable_id(doc_id, 0, len(body))
+                graph.vertex("Document", doc_id, title=title, kind=kind)
+                graph.vertex("Passage", pid, doc_id=doc_id, start_offset=0, end_offset=len(body), section=section, text=body)
+                rows_payload.append({
+                    "v_id": pid,
+                    "attributes": {
+                        "id": pid, "doc_id": doc_id, "start_offset": 0, "end_offset": len(body),
+                        "section": section, "text": body,
+                        "@ppr": 0.4, "@vec_sim": 0.7, "@seed": 0.5, "@is_lex_seed": False,
+                    },
+                })
+                docs_payload.append({"v_id": doc_id, "attributes": {"id": doc_id, "title": title, "kind": kind}})
+            build_index(idx_path, graph, sha)
+            trace = TraceRecorder("q-enrich", req_log, max_graph_calls=max_graph_calls)
+            hippo_payload = {
+                "rows": rows_payload,
+                "documents": docs_payload,
+                "bridge_entities": [],
+                "builds": [{"v_id": "corpus", "attributes": {"id": "corpus", "corpus_sha256": sha, "verified": True}}],
+                "hippo_builds": [{"v_id": "corpus", "attributes": {"id": "corpus", "corpus_sha256": sha, "verified": True}}],
+            }
+            return idx_path, req_log, trace, hippo_payload
+
+        # 1. Film (non-infobox vs infobox) + source_record 1-hop enrichment and TraceRecorder 1-to-1 logging
+        with TemporaryDirectory() as tmp:
+            specs = [
+                ("F_INFO", "Infobox Film", "film", "infobox", "director: A"),
+                ("F_PLOT1", "Plot Film 1", "film", "body", "Plot summary one."),
+                ("F_PLOT2", "Plot Film 2", "film", "body", "Plot summary two."),
+                ("SR1", "LA28 Note", "source_record", "body", "Newsletter note."),
+            ]
+            idx_path, req_log, trace, hippo_payload = make_env(tmp, specs, max_graph_calls=10)
+            fake_embedder = Mock()
+            fake_embedder.embed_queries.return_value = [[0.1] * 8]
+            fake_reranker = Mock()
+            fake_reranker.score.return_value = [0.9, 0.85, 0.8, 0.75]
+
+            def fake_query(name, params, timeout=30000):
+                if name == HIPPO_PPR_QUERY:
+                    return [hippo_payload]
+                if name == "round2_film_relationships":
+                    fid = params["film_id"]
+                    return [{
+                        "rows": [{"v_id": fid, "attributes": {"id": fid, "doc_id": fid, "name": f"Title {fid}", "release_raw": "2001"}}],
+                        "credits": [{"v_id": "c1", "attributes": {"id": "c1", "doc_id": fid, "role": "composer", "name": "A. R. Rahman", "state": "reported", "start_offset": 0}}],
+                        "people": [],
+                    }]
+                if name == "round2_claim_events":
+                    return [{
+                        "rows": [{"v_id": "EV1", "attributes": {"id": "EV1", "games_id": "2028-summer", "series_id": "s1"}}],
+                        "series": [{"v_id": "s1", "attributes": {"id": "s1", "sport": "shooting", "season": "summer"}}],
+                        "records": [{"v_id": "r1", "attributes": {"event_id": "EV1", "doc_id": "EV_DOC1", "source_label": "Women's 10m air pistol", "competitors_state": "reported", "competitors_secondary": -1, "nations_state": "missing", "teams_state": "missing"}}],
+                        "people": [{"v_id": "P1", "attributes": {"id": "P1", "name": "Jane Doe"}}],
+                        "person_links": [{"claim_id": "cl1", "subject_id": "P1"}],
+                        "event_links": [{"claim_id": "cl1", "subject_id": "EV1", "doc_id": "SR1"}],
+                    }]
+                raise AssertionError(f"Unexpected query {name}")
+
+            conn = Mock()
+            conn.runInstalledQuery.side_effect = fake_query
+            tools = EvidenceTools(conn, trace, index_path=idx_path, embedder=fake_embedder, reranker=fake_reranker)
+            res = tools.hipporag_search("plot composer newsletter", limit=4, lex_top_k=0, rerank=True)
+
+            # F_INFO skipped because section == "infobox"; F_PLOT1 and F_PLOT2 enriched
+            self.assertCountEqual([f["doc_id"] for f in res.summary["linked_film_credits"]], ["F_PLOT1", "F_PLOT2"])
+            self.assertEqual(res.summary["linked_film_credits"][0]["credits_by_role"], {"composer": ["A. R. Rahman"]})
+            self.assertEqual(res.summary["linked_claim_events"][0]["event_id"], "EV1")
+            self.assertEqual(res.summary["linked_claim_events"][0]["source_doc_ids"], ["SR1"])
+            self.assertNotIn("low_confidence_hits", res.summary)
+
+            # TraceRecorder & request log 1-to-1 compliance (1 PPR + 2 films + 1 claim_events = 4)
+            log_lines = req_log.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(trace.graph_calls, 4)
+            self.assertEqual(len(log_lines), 4)
+
+            # extract_doc_ids captures doc_ids inside linked_film_credits and linked_claim_events
+            extracted = extract_doc_ids("hipporag_search", res)
+            self.assertTrue({"F_PLOT1", "F_PLOT2", "SR1", "EV_DOC1"} <= extracted)
+
+        # 2. Budget guard: max_graph_calls=5 leaves headroom 2 after PPR (graph_calls=1 < 3) -> caps 4 films to 2
+        with TemporaryDirectory() as tmp:
+            specs = [(f"F{i}", f"Film {i}", "film", "body", f"Plot {i}") for i in range(5)]
+            idx_path, req_log, trace, hippo_payload = make_env(tmp, specs, max_graph_calls=5)
+            fake_embedder = Mock()
+            fake_embedder.embed_queries.return_value = [[0.1] * 8]
+            fake_reranker = Mock()
+            fake_reranker.score.return_value = [0.9, 0.8, 0.7, 0.6, 0.5]
+            conn = Mock()
+            conn.runInstalledQuery.side_effect = lambda name, params, timeout=30000: (
+                [hippo_payload]
+                if name == HIPPO_PPR_QUERY
+                else [{
+                    "rows": [{"v_id": params["film_id"], "attributes": {"id": params["film_id"], "doc_id": params["film_id"], "name": "X", "release_raw": "2000"}}],
+                    "credits": [], "people": [],
+                }]
+            )
+            tools = EvidenceTools(conn, trace, index_path=idx_path, embedder=fake_embedder, reranker=fake_reranker)
+            res = tools.hipporag_search("plot", limit=5, lex_top_k=0, rerank=True)
+            self.assertEqual(len(res.summary["linked_film_credits"]), 2)
+            self.assertEqual(trace.graph_calls, 3)
+
+        # 3. Budget guard skips all enrichment when graph_calls >= max_graph_calls - 2, and low_confidence_hits fires
+        with TemporaryDirectory() as tmp:
+            specs = [("F0", "Film 0", "film", "body", "Plot unrelated")]
+            idx_path, req_log, trace, hippo_payload = make_env(tmp, specs, max_graph_calls=3)
+            fake_embedder = Mock()
+            fake_embedder.embed_queries.return_value = [[0.1] * 8]
+            fake_reranker = Mock()
+            fake_reranker.score.return_value = [0.01]
+            conn = Mock()
+            conn.runInstalledQuery.return_value = [hippo_payload]
+            tools = EvidenceTools(conn, trace, index_path=idx_path, embedder=fake_embedder, reranker=fake_reranker)
+            res = tools.hipporag_search("completely absent entity", limit=1, lex_top_k=0, rerank=True)
+            self.assertEqual(trace.graph_calls, 1)
+            self.assertNotIn("linked_film_credits", res.summary)
+            self.assertTrue(res.summary.get("low_confidence_hits"))
+
+            # rerank=False must not set low_confidence_hits
+            trace2 = TraceRecorder("q-norerank", Path(tmp) / "req2.jsonl", max_graph_calls=3)
+            tools2 = EvidenceTools(conn, trace2, index_path=idx_path, embedder=fake_embedder, reranker=fake_reranker)
+            res2 = tools2.hipporag_search("completely absent entity", limit=1, lex_top_k=0, rerank=False)
+            self.assertNotIn("low_confidence_hits", res2.summary)
