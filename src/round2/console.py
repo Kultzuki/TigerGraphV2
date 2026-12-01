@@ -19,6 +19,7 @@ from requests.exceptions import RequestException
 from .config import ROOT, LocalModelSettings, Settings
 from .graph import GraphError, connect
 from .grounding import normalize_typography
+from .local_models import warmup_local_models
 from .model import AgentError, Model, ModelSettings
 from .react_agent import ReActAgent
 from .tools import CorpusCatalog, load_corpus_catalog
@@ -743,6 +744,9 @@ def serve_console(settings: Settings, *, host: str = "127.0.0.1", port: int = 87
     except Exception:
         local_cfg = None
     service = ConsoleService(settings, model_cfg, local_cfg)
+    with connect(settings) as conn:
+        service._get_catalog(conn)
+    warmup_local_models(local_cfg)
     server = make_server(service, host=host, port=port)
     actual_host, actual_port = server.server_address[:2]
     print(

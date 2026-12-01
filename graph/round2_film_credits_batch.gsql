@@ -1,0 +1,18 @@
+CREATE OR REPLACE QUERY round2_film_credits_batch(
+    SET<STRING> film_ids
+) FOR GRAPH $graphname SYNTAX v2 {
+    TYPEDEF TUPLE<STRING credit_id, STRING person_id, STRING person_name> CreditPerson;
+
+    ListAccum<CreditPerson> @@people;
+
+    films = SELECT f FROM Film:f
+        WHERE f.id IN film_ids OR f.doc_id IN film_ids
+        ORDER BY f.id;
+    credits = SELECT c FROM films:f -(FilmHasCredit>)- FilmCredit:c;
+    people = SELECT p FROM credits:c -(CreditIsPerson>)- Person:p
+        ACCUM @@people += CreditPerson(c.id, p.id, p.name);
+
+    PRINT films[films.doc_id, films.name, films.release_raw] AS rows,
+        credits[credits.doc_id, credits.role, credits.name, credits.state, credits.start_offset] AS credits,
+        @@people AS people;
+}

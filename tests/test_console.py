@@ -17,7 +17,7 @@ from unittest.mock import patch
 
 from round2 import cli
 from round2.config import LocalModelSettings, Settings
-from round2.console import ConsoleService, make_server
+from round2.console import ConsoleService, make_server, serve_console
 from round2.model import ModelSettings
 from round2.tools import CorpusCatalog
 
@@ -517,6 +517,24 @@ class ConsoleTests(unittest.TestCase):
             self.assertEqual(rc2, 0)
             parsed = json.loads(buf_json.getvalue())
             self.assertEqual(parsed["answer"], "Markus Rooth")
+
+    def test_serve_console_preloads_catalog_and_local_models(self):
+        fake_server = unittest.mock.MagicMock()
+        fake_server.server_address = ("127.0.0.1", 8710)
+        with (
+            patch("round2.console.ModelSettings.load", return_value=_fake_model_settings()),
+            patch("round2.console.LocalModelSettings.load", return_value=_fake_local_settings()),
+            patch("round2.console.connect", return_value=_FakeConn()),
+            patch("round2.console.ConsoleService._get_catalog", return_value=_fake_catalog(None)) as cat_loader,
+            patch("round2.console.warmup_local_models") as warmup_mock,
+            patch("round2.console.make_server", return_value=fake_server),
+        ):
+            rc = serve_console(_fake_settings(), host="127.0.0.1", port=8710)
+        self.assertEqual(rc, 0)
+        cat_loader.assert_called_once()
+        warmup_mock.assert_called_once()
+        fake_server.serve_forever.assert_called_once_with()
+        fake_server.server_close.assert_called_once_with()
 
 
 if __name__ == "__main__":

@@ -47,9 +47,11 @@ class AgentTests(unittest.TestCase):
         output.write_text("previous successful run\n")
         with (patch("round2.runner.ModelSettings.load", return_value=self.cfg), patch("round2.runner.connect"),
               patch("round2.runner.load_corpus_catalog", return_value=None),
+              patch("round2.runner.warmup_local_models") as warmup_mock,
               patch("round2.runner.Agent.answer", side_effect=AgentError("timeout")) as method):
             with self.assertRaises(AgentError):
                 run_questions(MagicMock(graph="unit"), source, output)
+        warmup_mock.assert_called_once_with()
         method.assert_called_once_with("Question text")
         self.assertEqual(output.read_text(), "previous successful run\n")
         manifest, = self.directory.glob("answers-run-*/run.json")

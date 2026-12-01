@@ -622,14 +622,16 @@ class StructuredTools:
         return ToolResult(rows, coverage, {"anchor_credits": anchor_credits} if related else {})
 
     def office_succession(self, *, holder: PersonSelector | None = None, office: str = "",
-                          office_id: str = "", page_size: int = DEFAULT_PAGE_SIZE) -> ToolResult:
+                          office_id: str = "", hops: int = 1, page_size: int = DEFAULT_PAGE_SIZE) -> ToolResult:
         holder_id, holder_key = holder.params() if holder else ("", "")
         office_id = clean_text(office_id, "office_id")
         office_key = normalized(clean_text(office, "office"))
+        if type(hops) is not int or not 1 <= hops <= 2:
+            raise ValueError("hops must be 1 or 2.")
         if not (holder or office_id or office_key):
             raise ValueError("Supply an officeholder or office.")
         params = {"holder_id": holder_id, "holder_key": holder_key, "office_id": office_id,
-                  "office_key": office_key}
+                  "office_key": office_key, "hops": hops}
         rows, gaps = [], []
         for payload in pages(self.conn, self.trace, OFFICES, params, page_size=page_size):
             fields = rows_by(payload["fields"], "owner_id")
@@ -639,23 +641,29 @@ class StructuredTools:
                 rows.append(row)
                 gaps.extend(missing)
         if holder and office_key and not office_id and not rows:
-            broader = self.office_succession(holder=holder, page_size=page_size)
+            broader = self.office_succession(holder=holder, hops=hops, page_size=page_size)
             def tokens(label):
                 return set(re.findall(r"\w+", normalized(label))) - {"the", "of", "for", "republic"}
             wanted = tokens(office_key)
-            matches = [r for r in broader.rows if wanted and wanted <= tokens(r["office_name"])]
-            if len({r["office_id"] for r in matches}) == 1:
-                rows = matches
+            hop1_matches = [
+                r for r in broader.rows
+                if r.get("hop", 1) == 1 and wanted and wanted <= tokens(r["office_name"])
+            ]
+            matched_office_ids = {r["office_id"] for r in hop1_matches}
+            if len(matched_office_ids) == 1:
+                rows = [r for r in broader.rows if r["office_id"] in matched_office_ids]
                 ids = {r["id"] for r in rows}
                 gaps.extend(g for g in broader.coverage.gaps if g.item_id in ids)
-        if holder and len({row["holder"]["id"] for row in rows}) > 1:
-            gaps.append(Gap(holder_id or holder_key, "holder", "ambiguous_person", row_references(rows)))
+        hop1_rows = [row for row in rows if row.get("hop", 1) == 1]
+        if holder and len({row["holder"]["id"] for row in hop1_rows}) > 1:
+            gaps.append(Gap(holder_id or holder_key, "holder", "ambiguous_person", row_references(hop1_rows)))
         coverage = Coverage(params, "office_term", len(rows), len(rows), len(rows), OFFICE_BASIS,
                             gap_order(gaps))
         return ToolResult(rows, coverage)
 
 
 def _office_term(term: dict, fields: list[dict], people: list[dict]) -> tuple[dict, list[Gap]]:
+    term.setdefault("hop", 1)
     holder = [p for p in people if p["relation"] == "holder"]
     if len(holder) != 1:
         raise GraphError(f"Office term {term['id']} must have one linked officeholder.")

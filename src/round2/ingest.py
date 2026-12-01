@@ -18,7 +18,7 @@ from .claim_build import CLAIM_LEDGER_QUERY, EVIDENCE_BUILD, build_claim_layer, 
 from .config import ROOT, LocalModelSettings, Settings
 from .corpus import Document, read_corpus
 from .dataset import CorpusModel, Dataset
-from .evidence_tools import CLAIM_EVENTS_QUERY
+from .evidence_tools import CLAIM_EVENTS_QUERY, FILM_CREDITS_BATCH_QUERY
 from .graph import GraphError, connect, ensure_graph, install_queries, installed_rows
 from .hipporag_build import (
     EMBED_CACHE_DIR,
@@ -336,7 +336,8 @@ def live_counts(conn: TigerGraphConnection, trace: TraceRecorder, schema: tuple[
 
 def install_tools(settings: Settings) -> dict:
     queries = {name: (GRAPH_DIR / f"{name}.gsql").read_text(encoding="utf-8")
-               for name in (*QUERY_NAMES, CLAIM_EVENTS_QUERY, CLAIM_LEDGER_QUERY, HIPPO_PPR_QUERY,
+               for name in (*QUERY_NAMES, CLAIM_EVENTS_QUERY, FILM_CREDITS_BATCH_QUERY,
+                            CLAIM_LEDGER_QUERY, HIPPO_PPR_QUERY,
                             "round2_catalog", "round2_document_passages", "round2_build_status",
                             "round2_undirected_relationships")}
     with connect(settings) as conn:

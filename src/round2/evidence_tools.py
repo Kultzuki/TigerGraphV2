@@ -19,11 +19,12 @@ from .passages import INDEX_PATH, MAX_CANDIDATES, PASSAGES_QUERY, TERM, VALID_DO
 from .source_records import EDGE_TO_RELATION
 from .tables import inspect_tables_from_passages
 from .tool_results import Coverage, ToolResult, vertices
-from .tools import FILMS, _event_rows
+from .tools import _event_rows
 from .trace import TraceRecorder
 from .values import normalized
 
 CLAIM_EVENTS_QUERY = "round2_claim_events"
+FILM_CREDITS_BATCH_QUERY = "round2_film_credits_batch"
 _QUERY_STOPWORDS = frozenset({
     "a", "an", "and", "are", "as", "at", "be", "been", "between", "both", "by", "did", "do",
     "does", "each", "for", "from", "had", "has", "have", "he", "her", "his", "how", "in",
@@ -474,10 +475,15 @@ class EvidenceTools:
         candidates.sort(
             key=lambda row: (-row["scores"]["rrf"], -row["scores"]["ppr"], -row["scores"]["vec_sim"], row["passage_id"])
         )
-        pool_size = min(len(candidates), max(16, limit * 2), 24)
+        pool_size = min(len(candidates), max(12, limit + 4), max(16, limit))
         pool = candidates[:pool_size]
+        should_rerank = (
+            bool(rerank)
+            and len(pool) > 1
+            and not (len(scoped_docs) == 1 and len(pool) <= limit)
+        )
 
-        if rerank and pool:
+        if should_rerank:
             reranker = self._get_reranker()
             rerank_texts = [
                 contextualized_passage_text(row["title"], row["section"], row["text"])
@@ -521,7 +527,7 @@ class EvidenceTools:
             "ppr_candidates": len(candidates),
         }
         if (
-            rerank
+            should_rerank
             and selected
             and len(lex_seed_ids) == 0
             and all(row["scores"].get("rerank", 0.0) < 0.05 for row in selected)
@@ -553,18 +559,15 @@ class EvidenceTools:
                     and isinstance(row.get("doc_id"), str)
                 )
             )[:4]
-            available = (max_calls - 2) - self.trace.graph_calls
-            if film_doc_ids:
-                film_cap = min(4, available - 1 if (src_doc_ids and available > 1) else available)
-                if film_cap > 0:
-                    doc_titles = {row["doc_id"]: row.get("title", "") for row in selected}
-                    linked_films = self._enrich_film_credits(
-                        film_doc_ids[:film_cap],
-                        doc_titles,
-                        max_calls=max_calls,
-                    )
-                    if linked_films:
-                        summary["linked_film_credits"] = linked_films
+            if film_doc_ids and self.trace.graph_calls < max_calls - 2:
+                doc_titles = {row["doc_id"]: row.get("title", "") for row in selected}
+                linked_films = self._enrich_film_credits(
+                    film_doc_ids,
+                    doc_titles,
+                    max_calls=max_calls,
+                )
+                if linked_films:
+                    summary["linked_film_credits"] = linked_films
 
             if src_doc_ids and self.trace.graph_calls < max_calls - 2:
                 ce_res = self.claim_events(src_doc_ids)
@@ -592,39 +595,42 @@ class EvidenceTools:
         *,
         max_calls: int,
     ) -> list[dict[str, Any]]:
-        """Fetch 1-hop Film credits for non-infobox film hits within the remaining graph call budget."""
+        """Fetch 1-hop Film credits for non-infobox film hits in one batched TigerGraph RPC."""
+        ordered_ids = list(dict.fromkeys(film_doc_ids))
+        if not ordered_ids or self.trace.graph_calls >= max_calls - 2:
+            return []
+
+        payload = installed_result(
+            self.conn,
+            self.trace,
+            FILM_CREDITS_BATCH_QUERY,
+            {"film_ids": ordered_ids},
+        )
+        films_by_id: dict[str, dict[str, Any]] = {}
+        for film in vertices(payload, "rows"):
+            key = film.get("doc_id") or film.get("id")
+            if isinstance(key, str) and key:
+                films_by_id[key] = film
+
+        people_by_credit = {
+            row["credit_id"]: row.get("person_name")
+            for row in (payload.get("people") or ())
+            if isinstance(row, dict) and row.get("credit_id")
+        }
+        credits_by_doc: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for credit in vertices(payload, "credits"):
+            cdoc = credit.get("doc_id")
+            if isinstance(cdoc, str) and cdoc:
+                credits_by_doc[cdoc].append(credit)
+
         enriched: list[dict[str, Any]] = []
-        for doc_id in film_doc_ids:
-            if self.trace.graph_calls >= max_calls - 2:
-                break
-            payload = installed_result(
-                self.conn,
-                self.trace,
-                FILMS,
-                {
-                    "film_id": doc_id,
-                    "film_title": "",
-                    "person_id": "",
-                    "name_key": "",
-                    "anchor_role": "",
-                    "role": "",
-                    "related": False,
-                    "page_offset": 0,
-                    "page_size": 10,
-                },
-            )
-            film_rows = vertices(payload, "rows")
-            if not film_rows:
+        for doc_id in ordered_ids:
+            film = films_by_id.get(doc_id)
+            if not film:
                 continue
-            film = film_rows[0]
-            people_by_credit = {
-                row["credit_id"]: row.get("person_name")
-                for row in (payload.get("people") or ())
-                if isinstance(row, dict) and row.get("credit_id")
-            }
             credits_by_role: dict[str, list[str]] = defaultdict(list)
             raw_credits = sorted(
-                vertices(payload, "credits"),
+                credits_by_doc.get(doc_id, ()),
                 key=lambda row: (row.get("role", ""), row.get("start_offset", 0), row.get("id", "")),
             )
             for credit in raw_credits:

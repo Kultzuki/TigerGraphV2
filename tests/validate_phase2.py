@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import statistics
 import time
 from pathlib import Path
 
@@ -15,6 +16,7 @@ from round2.dataset import CorpusModel
 from round2.evidence_tools import EvidenceTools
 from round2.graph import connect
 from round2.hipporag_build import HIPPO_BUILD, build_mention_layer
+from round2.local_models import warmup_local_models
 from round2.tables import inspect_tables_from_passages
 from round2.trace import TraceRecorder
 
@@ -154,6 +156,7 @@ def run_live() -> dict:
             f"Passage.emb needs rebuild: {vec_idx_status}"
         )
 
+        warmup_local_models()
         tools = EvidenceTools(conn, trace)
         queries = [
             (
@@ -242,6 +245,15 @@ def run_live() -> dict:
             if qvec is not None:
                 assert isinstance(qvec, dict) and "dim" in qvec and "sha256" in qvec
 
+        rerank_ms = [s["ms"] for s in trace.steps if s.get("tool") == "rerank_passages"]
+        embed_ms = [s["ms"] for s in trace.steps if s.get("tool") == "embed_query"]
+        rerank_p50_ms = round(statistics.median(rerank_ms), 1) if rerank_ms else 0.0
+        embed_max_ms = max(embed_ms) if embed_ms else 0
+        print(
+            f"[Live Timings] rerank_passages p50={rerank_p50_ms} ms (all={rerank_ms}), "
+            f"embed_query max={embed_max_ms} ms (all={embed_ms})"
+        )
+
         report = {
             "graph": settings.graph,
             "hippo_marker": hippo_markers[0]["attributes"],
@@ -251,6 +263,12 @@ def run_live() -> dict:
             "table_inspector": {
                 "Q116495941_heats_started": t_400m.summary["matched_row_count"],
                 "Q1056853_accolades": t_film.summary["matched_row_count"],
+            },
+            "timings": {
+                "rerank_passages_ms": rerank_ms,
+                "rerank_passages_p50_ms": rerank_p50_ms,
+                "embed_query_ms": embed_ms,
+                "embed_query_max_ms": embed_max_ms,
             },
             "graph_calls": trace.graph_calls,
         }

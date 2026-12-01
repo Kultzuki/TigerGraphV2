@@ -13,6 +13,7 @@ from time import perf_counter_ns
 
 from .config import ROOT
 from .graph import connect
+from .local_models import warmup_local_models
 from .model import Model, ModelSettings
 from .react_agent import ReActAgent as Agent
 from .tools import load_corpus_catalog
@@ -81,6 +82,7 @@ def run_questions(settings, questions: Path, answers: Path):
     try:
         with connect(settings) as conn, questions.open(encoding="utf-8") as stream:
             catalog = load_corpus_catalog(conn)
+            warmup_local_models()
             for line_number, line in enumerate(stream, 1):
                 trace = None
                 try:

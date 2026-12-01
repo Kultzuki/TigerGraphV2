@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import inspect
 import math
+import re
 import threading
 from collections.abc import Callable
 from typing import Any
@@ -20,6 +21,60 @@ RERANK_PREFIX = (
     "<|im_start|>user\n"
 )
 RERANK_SUFFIX = "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+_TERM_RE = re.compile(r"[a-z0-9]+")
+_RERANK_STOPWORDS = frozenset({
+    "about", "after", "all", "also", "and", "another", "any", "are", "been", "before",
+    "being", "between", "both", "could", "does", "doing", "each", "from", "have", "having",
+    "here", "hers", "herself", "himself", "into", "just", "many", "more", "most", "much",
+    "neither", "none", "only", "other", "ours", "ourselves", "over", "same", "should",
+    "some", "such", "than", "that", "their", "theirs", "them", "themselves", "then",
+    "there", "these", "they", "this", "those", "through", "under", "very", "what", "when",
+    "where", "which", "while", "whom", "whose", "will", "with", "would", "your", "yours",
+})
+
+
+def _clip_document_for_rerank(query: str, document: str, max_chars: int = 1600) -> str:
+    """Query-center-clip long passages around distinctive query terms while keeping any header line."""
+    if len(document) <= max_chars:
+        return document
+
+    header_prefix = ""
+    body = document
+    budget = max_chars
+    if "\n" in document:
+        header, rest = document.split("\n", 1)
+        if len(header) <= 200:
+            header_prefix = header + "\n"
+            body = rest
+            budget = max(128, max_chars - len(header_prefix))
+
+    if len(body) <= budget:
+        return header_prefix + body
+
+    raw_tokens = _TERM_RE.findall(query.casefold())
+    distinctive = [t for t in dict.fromkeys(raw_tokens) if len(t) > 3 and t not in _RERANK_STOPWORDS]
+    if not distinctive:
+        distinctive = [t for t in dict.fromkeys(raw_tokens) if len(t) >= 2 and t not in _RERANK_STOPWORDS]
+
+    folded_body = body.casefold()
+    if len(folded_body) != len(body):
+        folded_body = body.lower()
+    if len(folded_body) != len(body):
+        folded_body = body
+
+    first_hit: int | None = None
+    for tok in distinctive:
+        idx = folded_body.find(tok)
+        if idx != -1 and (first_hit is None or idx < first_hit):
+            first_hit = idx
+
+    start = max(0, min(first_hit - budget // 4, len(body) - budget)) if first_hit is not None else 0
+    return header_prefix + body[start : start + budget]
+
+
+def _is_oom_error(exc: RuntimeError) -> bool:
+    msg = str(exc).lower()
+    return any(tok in msg for tok in ("out of memory", "oom", "invalid buffer size", "failed to allocate"))
 
 
 def resolve_device(requested: str = "auto") -> str:
@@ -200,11 +255,13 @@ class LocalReranker:
         self,
         model_name: str = "Qwen/Qwen3-Reranker-0.6B",
         device: str = "auto",
-        max_length: int = 2048,
+        max_length: int = 640,
+        max_doc_chars: int = 1600,
     ) -> None:
         self.model_name = model_name
         self.requested_device = device
         self.max_length = max_length
+        self.max_doc_chars = max_doc_chars
         self._device: str | None = None
         self._tokenizer: Any = None
         self._model: Any = None
@@ -212,6 +269,7 @@ class LocalReranker:
         self._suffix_ids: list[int] = []
         self._yes_id: int = -1
         self._no_id: int = -1
+        self._supports_use_cache: bool = False
 
     @property
     def device(self) -> str:
@@ -251,6 +309,10 @@ class LocalReranker:
         self._suffix_ids = tokenizer.encode(RERANK_SUFFIX, add_special_tokens=False)
         self._yes_id = yes_id
         self._no_id = no_id
+        try:
+            self._supports_use_cache = "use_cache" in inspect.signature(model.forward).parameters
+        except (TypeError, ValueError):
+            self._supports_use_cache = False
         return tokenizer, model
 
     @staticmethod
@@ -277,40 +339,69 @@ class LocalReranker:
 
         tokenizer, model = self._load()
         dev = self.device
-        effective_batch_size = max(1, min(batch_size, 2) if dev == "mps" else batch_size)
+        effective_batch_size = max(1, min(batch_size, 6) if dev == "mps" else batch_size)
         body_max_len = max(64, self.max_length - len(self._prefix_ids) - len(self._suffix_ids))
-        scores: list[float] = []
 
-        for start in range(0, len(documents), effective_batch_size):
-            chunk = documents[start : start + effective_batch_size]
-            pairs = [self.format_pair(query, doc, instruction=instruction) for doc in chunk]
-            tokenized = tokenizer(
-                pairs,
-                padding=False,
-                truncation=True,
-                return_attention_mask=False,
-                max_length=body_max_len,
+        pairs = [
+            self.format_pair(
+                query,
+                _clip_document_for_rerank(query, doc, self.max_doc_chars),
+                instruction=instruction,
             )
-            tokenized["input_ids"] = [
-                self._prefix_ids + ids + self._suffix_ids for ids in tokenized["input_ids"]
-            ]
-            padded = tokenizer.pad(tokenized, padding=True, return_tensors="pt")
-            batch = {k: v.to(dev) for k, v in padded.items()}
-            with torch.inference_mode():
-                outputs = model(**batch)
-                logits = outputs.logits[:, -1, :]
-            pair_logits = torch.stack(
-                [logits[:, self._no_id], logits[:, self._yes_id]], dim=1
-            ).to(torch.float32)
-            probs = torch.nn.functional.log_softmax(pair_logits, dim=-1)[:, 1].exp().cpu().tolist()
-            del outputs, logits, pair_logits, batch, padded
+            for doc in documents
+        ]
+        order = sorted(range(len(pairs)), key=lambda i: (len(pairs[i]), i))
+        scores: list[float] = [0.0] * len(documents)
+
+        pos = 0
+        try:
+            while pos < len(order):
+                batch_indices = order[pos : pos + effective_batch_size]
+                chunk_pairs = [pairs[idx] for idx in batch_indices]
+                tokenized = tokenizer(
+                    chunk_pairs,
+                    padding=False,
+                    truncation=True,
+                    return_attention_mask=False,
+                    max_length=body_max_len,
+                )
+                tokenized["input_ids"] = [
+                    self._prefix_ids + ids + self._suffix_ids for ids in tokenized["input_ids"]
+                ]
+                padded = tokenizer.pad(tokenized, padding=True, return_tensors="pt")
+                batch = {k: v.to(dev) for k, v in padded.items()}
+                try:
+                    with torch.inference_mode():
+                        outputs = (
+                            model(**batch, use_cache=False)
+                            if self._supports_use_cache
+                            else model(**batch)
+                        )
+                        logits = outputs.logits[:, -1, :]
+                except RuntimeError as exc:
+                    del batch, padded
+                    if dev == "mps" and effective_batch_size > 2 and _is_oom_error(exc):
+                        if hasattr(torch, "mps") and hasattr(torch.mps, "empty_cache"):
+                            torch.mps.empty_cache()
+                        effective_batch_size = 2
+                        continue
+                    raise
+
+                pair_logits = torch.stack(
+                    [logits[:, self._no_id], logits[:, self._yes_id]], dim=1
+                ).to(torch.float32)
+                probs = torch.nn.functional.log_softmax(pair_logits, dim=-1)[:, 1].exp().cpu().tolist()
+                del outputs, logits, pair_logits, batch, padded
+
+                for idx, prob in zip(batch_indices, probs, strict=True):
+                    val = float(prob)
+                    if not math.isfinite(val) or not 0.0 <= val <= 1.0:
+                        raise ValueError(f"Reranker produced invalid score: {val}")
+                    scores[idx] = val
+                pos += len(batch_indices)
+        finally:
             if dev == "mps" and hasattr(torch, "mps") and hasattr(torch.mps, "empty_cache"):
                 torch.mps.empty_cache()
-            for prob in probs:
-                val = float(prob)
-                if not math.isfinite(val) or not 0.0 <= val <= 1.0:
-                    raise ValueError(f"Reranker produced invalid score: {val}")
-                scores.append(val)
         return scores
 
     def rerank(
@@ -362,6 +453,17 @@ def get_reranker(cfg: LocalModelSettings | None = None) -> LocalReranker:
             reranker = LocalReranker(settings.rerank_model, settings.device)
             _RERANKER_CACHE[key] = reranker
         return reranker
+
+
+def warmup_local_models(cfg: LocalModelSettings | None = None) -> tuple[LocalEmbedder, LocalReranker]:
+    """Preload local embedder and reranker and run 1-item warmup inference outside traces."""
+    embedder = get_embedder(cfg)
+    embedder._load()
+    embedder.embed_queries(["warmup"])
+    reranker = get_reranker(cfg)
+    reranker._load()
+    reranker.score("warmup", ["warmup"])
+    return embedder, reranker
 
 
 def clear_model_cache() -> None:

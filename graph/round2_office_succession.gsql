@@ -1,6 +1,6 @@
 CREATE OR REPLACE QUERY round2_office_succession(
     STRING holder_id, STRING holder_key, STRING office_id, STRING office_key,
-    INT page_offset, INT page_size
+    INT page_offset, INT page_size, INT hops = 1
 ) FOR GRAPH $graphname SYNTAX v2 {
     TYPEDEF TUPLE<STRING term_id, STRING id, STRING name, STRING relation> TermPerson;
     TYPEDEF TUPLE<STRING owner_id, STRING doc_id, STRING field_id, STRING field_key,
@@ -10,6 +10,9 @@ CREATE OR REPLACE QUERY round2_office_succession(
     ListAccum<FieldRef> @@fields;
     SumAccum<STRING> @office_id;
     SumAccum<STRING> @office_name;
+    OrAccum @is_hop1;
+    MaxAccum<INT> @hop = 0;
+    SetAccum<STRING> @hop1_offices;
 
     holders = SELECT p FROM Person:p
         WHERE (holder_id == "" OR p.id == holder_id) AND (holder_key == "" OR p.name_key == holder_key);
@@ -17,11 +20,28 @@ CREATE OR REPLACE QUERY round2_office_succession(
         WHERE (office_id == "" OR o.id == office_id) AND (office_key == "" OR o.name_key == office_key);
     terms_in_office = SELECT t FROM offices:o -(OfficeHasTerm>)- OfficeTerm:t
         ACCUM t.@office_selected += true, t.@office_id += o.id, t.@office_name += o.name;
-    matches = SELECT t FROM holders:p -(PersonHasTerm>)- OfficeTerm:t
-        WHERE (office_id == "" AND office_key == "") OR t.@office_selected;
+    hop1_matches = SELECT t FROM holders:p -(PersonHasTerm>)- OfficeTerm:t
+        WHERE (office_id == "" AND office_key == "") OR t.@office_selected
+        ACCUM t.@is_hop1 += true, t.@hop += 1;
+    matches = hop1_matches;
+    all_holders = holders;
+    IF hops > 1 THEN
+        hop1_pred = SELECT p FROM hop1_matches:t -(TermHasPredecessor>)- Person:p
+            WHERE t.@office_id != ""
+            ACCUM p.@hop1_offices += t.@office_id;
+        hop1_succ = SELECT p FROM hop1_matches:t -(TermHasSuccessor>)- Person:p
+            WHERE t.@office_id != ""
+            ACCUM p.@hop1_offices += t.@office_id;
+        hop1_neighbors = hop1_pred UNION hop1_succ;
+        hop2_matches = SELECT t FROM hop1_neighbors:p -(PersonHasTerm>)- OfficeTerm:t
+            WHERE t.@office_id != "" AND p.@hop1_offices.contains(t.@office_id) AND NOT t.@is_hop1
+            ACCUM t.@hop += 2;
+        matches = hop1_matches UNION hop2_matches;
+        all_holders = holders UNION hop1_neighbors;
+    END;
     page = SELECT t FROM matches:t
-        ORDER BY t.start_date DESC, t.doc_id, t.slot, t.id LIMIT page_size OFFSET page_offset;
-    page_holders = SELECT p FROM holders:p -(PersonHasTerm>)- page:t
+        ORDER BY t.@hop ASC, t.start_date DESC, t.doc_id, t.slot, t.id LIMIT page_size OFFSET page_offset;
+    page_holders = SELECT p FROM all_holders:p -(PersonHasTerm>)- page:t
         ACCUM @@people += TermPerson(t.id, p.id, p.name, "holder");
     predecessors = SELECT p FROM page:t -(TermHasPredecessor>)- Person:p
         ACCUM @@people += TermPerson(t.id, p.id, p.name, "predecessor");
@@ -33,6 +53,6 @@ CREATE OR REPLACE QUERY round2_office_succession(
     PRINT page[page.doc_id, page.slot, page.office_basis, page.start_raw, page.start_date,
         page.start_precision, page.end_raw, page.end_date, page.end_precision,
         page.predecessor_raw, page.successor_raw, page.predecessor_state, page.successor_state,
-        page.@office_id, page.@office_name] AS rows,
+        page.@office_id, page.@office_name, page.@hop] AS rows,
         matches.size() AS matched, @@people AS people, @@fields AS fields;
 }

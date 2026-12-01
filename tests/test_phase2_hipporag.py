@@ -443,11 +443,17 @@ class Phase2ToolsAndIngestTests(unittest.TestCase):
             def fake_query(name, params, timeout=30000):
                 if name == HIPPO_PPR_QUERY:
                     return [hippo_payload]
-                if name == "round2_film_relationships":
-                    fid = params["film_id"]
+                if name == "round2_film_credits_batch":
+                    fids = params["film_ids"]
                     return [{
-                        "rows": [{"v_id": fid, "attributes": {"id": fid, "doc_id": fid, "name": f"Title {fid}", "release_raw": "2001"}}],
-                        "credits": [{"v_id": "c1", "attributes": {"id": "c1", "doc_id": fid, "role": "composer", "name": "A. R. Rahman", "state": "reported", "start_offset": 0}}],
+                        "rows": [
+                            {"v_id": fid, "attributes": {"id": fid, "doc_id": fid, "name": f"Title {fid}", "release_raw": "2001"}}
+                            for fid in fids
+                        ],
+                        "credits": [
+                            {"v_id": f"c_{fid}", "attributes": {"id": f"c_{fid}", "doc_id": fid, "role": "composer", "name": "A. R. Rahman", "state": "reported", "start_offset": 0}}
+                            for fid in fids
+                        ],
                         "people": [],
                     }]
                 if name == "round2_claim_events":
@@ -466,23 +472,23 @@ class Phase2ToolsAndIngestTests(unittest.TestCase):
             tools = EvidenceTools(conn, trace, index_path=idx_path, embedder=fake_embedder, reranker=fake_reranker)
             res = tools.hipporag_search("plot composer newsletter", limit=4, lex_top_k=0, rerank=True)
 
-            # F_INFO skipped because section == "infobox"; F_PLOT1 and F_PLOT2 enriched
+            # F_INFO skipped because section == "infobox"; F_PLOT1 and F_PLOT2 enriched in 1 batched RPC
             self.assertCountEqual([f["doc_id"] for f in res.summary["linked_film_credits"]], ["F_PLOT1", "F_PLOT2"])
             self.assertEqual(res.summary["linked_film_credits"][0]["credits_by_role"], {"composer": ["A. R. Rahman"]})
             self.assertEqual(res.summary["linked_claim_events"][0]["event_id"], "EV1")
             self.assertEqual(res.summary["linked_claim_events"][0]["source_doc_ids"], ["SR1"])
             self.assertNotIn("low_confidence_hits", res.summary)
 
-            # TraceRecorder & request log 1-to-1 compliance (1 PPR + 2 films + 1 claim_events = 4)
+            # TraceRecorder & request log 1-to-1 compliance (1 PPR + 1 batched films + 1 claim_events = 3)
             log_lines = req_log.read_text(encoding="utf-8").splitlines()
-            self.assertEqual(trace.graph_calls, 4)
-            self.assertEqual(len(log_lines), 4)
+            self.assertEqual(trace.graph_calls, 3)
+            self.assertEqual(len(log_lines), 3)
 
             # extract_doc_ids captures doc_ids inside linked_film_credits and linked_claim_events
             extracted = extract_doc_ids("hipporag_search", res)
             self.assertTrue({"F_PLOT1", "F_PLOT2", "SR1", "EV_DOC1"} <= extracted)
 
-        # 2. Budget guard: max_graph_calls=5 leaves headroom 2 after PPR (graph_calls=1 < 3) -> caps 4 films to 2
+        # 2. Batched film enrichment fetches all 4 film docs in 1 RPC even with tight graph_calls budget (max_graph_calls=5)
         with TemporaryDirectory() as tmp:
             specs = [(f"F{i}", f"Film {i}", "film", "body", f"Plot {i}") for i in range(5)]
             idx_path, req_log, trace, hippo_payload = make_env(tmp, specs, max_graph_calls=5)
@@ -495,27 +501,33 @@ class Phase2ToolsAndIngestTests(unittest.TestCase):
                 [hippo_payload]
                 if name == HIPPO_PPR_QUERY
                 else [{
-                    "rows": [{"v_id": params["film_id"], "attributes": {"id": params["film_id"], "doc_id": params["film_id"], "name": "X", "release_raw": "2000"}}],
+                    "rows": [
+                        {"v_id": fid, "attributes": {"id": fid, "doc_id": fid, "name": "X", "release_raw": "2000"}}
+                        for fid in params["film_ids"]
+                    ],
                     "credits": [], "people": [],
                 }]
             )
             tools = EvidenceTools(conn, trace, index_path=idx_path, embedder=fake_embedder, reranker=fake_reranker)
             res = tools.hipporag_search("plot", limit=5, lex_top_k=0, rerank=True)
-            self.assertEqual(len(res.summary["linked_film_credits"]), 2)
-            self.assertEqual(trace.graph_calls, 3)
+            self.assertEqual(len(res.summary["linked_film_credits"]), 4)
+            self.assertEqual(trace.graph_calls, 2)
 
         # 3. Budget guard skips all enrichment when graph_calls >= max_graph_calls - 2, and low_confidence_hits fires
         with TemporaryDirectory() as tmp:
-            specs = [("F0", "Film 0", "film", "body", "Plot unrelated")]
+            specs = [
+                ("F0", "Film 0", "film", "body", "Plot unrelated one"),
+                ("F1", "Film 1", "film", "body", "Plot unrelated two"),
+            ]
             idx_path, req_log, trace, hippo_payload = make_env(tmp, specs, max_graph_calls=3)
             fake_embedder = Mock()
             fake_embedder.embed_queries.return_value = [[0.1] * 8]
             fake_reranker = Mock()
-            fake_reranker.score.return_value = [0.01]
+            fake_reranker.score.return_value = [0.01, 0.02]
             conn = Mock()
             conn.runInstalledQuery.return_value = [hippo_payload]
             tools = EvidenceTools(conn, trace, index_path=idx_path, embedder=fake_embedder, reranker=fake_reranker)
-            res = tools.hipporag_search("completely absent entity", limit=1, lex_top_k=0, rerank=True)
+            res = tools.hipporag_search("completely absent entity", limit=2, lex_top_k=0, rerank=True)
             self.assertEqual(trace.graph_calls, 1)
             self.assertNotIn("linked_film_credits", res.summary)
             self.assertTrue(res.summary.get("low_confidence_hits"))
@@ -523,5 +535,75 @@ class Phase2ToolsAndIngestTests(unittest.TestCase):
             # rerank=False must not set low_confidence_hits
             trace2 = TraceRecorder("q-norerank", Path(tmp) / "req2.jsonl", max_graph_calls=3)
             tools2 = EvidenceTools(conn, trace2, index_path=idx_path, embedder=fake_embedder, reranker=fake_reranker)
-            res2 = tools2.hipporag_search("completely absent entity", limit=1, lex_top_k=0, rerank=False)
+            res2 = tools2.hipporag_search("completely absent entity", limit=2, lex_top_k=0, rerank=False)
             self.assertNotIn("low_confidence_hits", res2.summary)
+
+    def test_hipporag_rerank_pool_tightening_and_trivial_skip(self):
+        sha = "c" * 64
+        with TemporaryDirectory() as tmp:
+            idx_path = Path(tmp) / "passages.sqlite3"
+            graph = Dataset()
+            rows_payload = []
+            docs_payload = []
+            for i in range(20):
+                doc_id = f"D{i}"
+                body = f"Passage content {i}"
+                pid = stable_id(doc_id, 0, len(body))
+                graph.vertex("Document", doc_id, title=f"Doc {i}", kind="event")
+                graph.vertex("Passage", pid, doc_id=doc_id, start_offset=0, end_offset=len(body), section="body", text=body)
+                rows_payload.append({
+                    "v_id": pid,
+                    "attributes": {
+                        "id": pid, "doc_id": doc_id, "start_offset": 0, "end_offset": len(body),
+                        "section": "body", "text": body,
+                        "@ppr": 0.5 - i * 0.01, "@vec_sim": 0.8 - i * 0.01, "@seed": 0.5, "@is_lex_seed": False,
+                    },
+                })
+                docs_payload.append({"v_id": doc_id, "attributes": {"id": doc_id, "title": f"Doc {i}", "kind": "event"}})
+            build_index(idx_path, graph, sha)
+
+            fake_embedder = Mock()
+            fake_embedder.embed_queries.return_value = [[0.1] * 8]
+            conn = Mock()
+            hippo_meta = {
+                "bridge_entities": [],
+                "builds": [{"v_id": "corpus", "attributes": {"id": "corpus", "corpus_sha256": sha, "verified": True}}],
+                "hippo_builds": [{"v_id": "corpus", "attributes": {"id": "corpus", "corpus_sha256": sha, "verified": True}}],
+            }
+
+            # 1. Pool size tightened to max(12, limit+4) capped at 16 for limit <= 16
+            conn.runInstalledQuery.return_value = [{"rows": rows_payload, "documents": docs_payload, **hippo_meta}]
+            reranker1 = Mock()
+            reranker1.score.return_value = [0.5] * 14
+            trace1 = TraceRecorder("q-pool", Path(tmp) / "req1.jsonl")
+            tools1 = EvidenceTools(conn, trace1, index_path=idx_path, embedder=fake_embedder, reranker=reranker1)
+            res1 = tools1.hipporag_search("query", limit=10, lex_top_k=0, rerank=True)
+            self.assertEqual(res1.coverage.scanned, 14)
+            self.assertEqual(len(reranker1.score.call_args.args[1]), 14)
+
+            # 2. Single candidate skips reranker and does not emit low_confidence_hits
+            conn.runInstalledQuery.return_value = [{"rows": rows_payload[:1], "documents": docs_payload[:1], **hippo_meta}]
+            reranker2 = Mock()
+            trace2 = TraceRecorder("q-one", Path(tmp) / "req2.jsonl")
+            tools2 = EvidenceTools(conn, trace2, index_path=idx_path, embedder=fake_embedder, reranker=reranker2)
+            res2 = tools2.hipporag_search("query", limit=5, lex_top_k=0, rerank=True)
+            reranker2.score.assert_not_called()
+            self.assertNotIn("low_confidence_hits", res2.summary)
+
+            # 3. Single scoped doc with len(pool) <= limit skips reranker
+            conn.runInstalledQuery.return_value = [{"rows": rows_payload[:3], "documents": docs_payload[:3], **hippo_meta}]
+            reranker3 = Mock()
+            trace3 = TraceRecorder("q-scoped-skip", Path(tmp) / "req3.jsonl")
+            tools3 = EvidenceTools(conn, trace3, index_path=idx_path, embedder=fake_embedder, reranker=reranker3)
+            res3 = tools3.hipporag_search("query", doc_ids=["D0"], limit=5, lex_top_k=0, rerank=True)
+            reranker3.score.assert_not_called()
+            self.assertNotIn("low_confidence_hits", res3.summary)
+
+            # 4. Single scoped doc with len(pool) > limit still runs reranker
+            reranker4 = Mock()
+            reranker4.score.return_value = [0.4, 0.9, 0.2]
+            trace4 = TraceRecorder("q-scoped-run", Path(tmp) / "req4.jsonl")
+            tools4 = EvidenceTools(conn, trace4, index_path=idx_path, embedder=fake_embedder, reranker=reranker4)
+            res4 = tools4.hipporag_search("query", doc_ids=["D0"], limit=2, lex_top_k=0, rerank=True)
+            reranker4.score.assert_called_once()
+            self.assertEqual(len(res4.rows), 2)

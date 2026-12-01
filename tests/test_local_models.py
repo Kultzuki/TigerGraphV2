@@ -16,7 +16,9 @@ from round2.local_models import (
     RERANK_SUFFIX,
     LocalEmbedder,
     LocalReranker,
+    clear_model_cache,
     resolve_device,
+    warmup_local_models,
 )
 
 
@@ -126,6 +128,9 @@ class LocalEmbedderTests(unittest.TestCase):
 
 
 class LocalRerankerTests(unittest.TestCase):
+    def tearDown(self):
+        clear_model_cache()
+
     def _mock_tokenizer(self):
         tok = MagicMock()
         tok.pad_token = "<pad>"
@@ -134,7 +139,16 @@ class LocalRerankerTests(unittest.TestCase):
         tok.encode.side_effect = lambda text, add_special_tokens=False: [10] if text == RERANK_PREFIX else [20]
 
         def tokenize_call(pairs, **kwargs):
-            return {"input_ids": [[100 + i] for i in range(len(pairs))]}
+            return {
+                "input_ids": [
+                    [
+                        200 + idx,
+                        1 if "one" in p else (2 if "two" in p else 0),
+                        len(p),
+                    ]
+                    for idx, p in enumerate(pairs)
+                ]
+            }
 
         tok.side_effect = tokenize_call
 
@@ -146,19 +160,25 @@ class LocalRerankerTests(unittest.TestCase):
 
     def test_score_and_rerank_probabilities(self):
         tok = self._mock_tokenizer()
-        # 3 docs: doc0 low yes, doc1 high yes, doc2 medium yes
-        logits_tensor = torch.zeros((3, 3, 5), dtype=torch.float32)
-        logits_tensor[0, -1, 0] = 2.0  # no
-        logits_tensor[0, -1, 1] = 0.0  # yes
-        logits_tensor[1, -1, 0] = 0.0  # no
-        logits_tensor[1, -1, 1] = 3.0  # yes
-        logits_tensor[2, -1, 0] = 1.0  # no
-        logits_tensor[2, -1, 1] = 1.0  # yes
+        def model_forward(**batch):
+            ids = batch["input_ids"]
+            logits = torch.zeros((ids.shape[0], 3, 5), dtype=torch.float32)
+            for row_idx in range(ids.shape[0]):
+                tag = int(ids[row_idx, 2].item())
+                if tag == 1:  # "one" -> high yes
+                    logits[row_idx, -1, 0] = 0.0
+                    logits[row_idx, -1, 1] = 3.0
+                elif tag == 2:  # "two" -> medium yes
+                    logits[row_idx, -1, 0] = 1.0
+                    logits[row_idx, -1, 1] = 1.0
+                else:  # "zero" -> low yes
+                    logits[row_idx, -1, 0] = 2.0
+                    logits[row_idx, -1, 1] = 0.0
+            return SimpleNamespace(logits=logits)
 
-        mock_model = MagicMock()
+        mock_model = MagicMock(side_effect=model_forward)
         mock_model.to.return_value = mock_model
         mock_model.eval.return_value = mock_model
-        mock_model.return_value = SimpleNamespace(logits=logits_tensor)
 
         with patch("transformers.AutoTokenizer.from_pretrained", return_value=tok), \
              patch("transformers.AutoModelForCausalLM.from_pretrained", return_value=mock_model):
@@ -224,12 +244,133 @@ class LocalRerankerTests(unittest.TestCase):
              patch("transformers.AutoModelForCausalLM.from_pretrained", return_value=mock_model), \
              patch.object(torch.mps, "empty_cache", create=True) as empty_cache:
             reranker = LocalReranker(device="mps")
-            self.assertEqual(reranker.max_length, 2048)
-            scores = reranker.score("q", ["d0", "d1", "d2", "d3", "d4"], batch_size=8)
+            self.assertEqual(reranker.max_length, 640)
+            scores = reranker.score("q", [f"d{i}" for i in range(8)], batch_size=8)
 
-        self.assertEqual(batch_sizes, [2, 2, 1])
-        self.assertEqual(seen_devices, ["mps", "mps", "mps"])
-        self.assertEqual(seen_max_lengths, [2046, 2046, 2046])
-        self.assertEqual(empty_cache.call_count, 3)
-        self.assertEqual(len(scores), 5)
+        self.assertEqual(batch_sizes, [6, 2])
+        self.assertEqual(seen_devices, ["mps", "mps"])
+        self.assertEqual(seen_max_lengths, [638, 638])
+        self.assertEqual(empty_cache.call_count, 1)
+        self.assertEqual(len(scores), 8)
         self.assertTrue(all(isinstance(s, float) and 0.0 <= s <= 1.0 for s in scores))
+
+    def test_length_sorted_batching_restores_original_order_and_clips_long_docs(self):
+        tok = self._mock_tokenizer()
+        seen_batches: list[list[str]] = []
+
+        def recording_tok(pairs, **kwargs):
+            seen_batches.append(list(pairs))
+            return {"input_ids": [[len(p)] for p in pairs]}
+
+        tok.side_effect = recording_tok
+
+        def model_forward(**batch):
+            lengths = batch["input_ids"][:, 1].to(torch.float32)
+            logits = torch.zeros((lengths.shape[0], 2, 5), dtype=torch.float32)
+            logits[:, -1, 1] = lengths / 100.0
+            return SimpleNamespace(logits=logits)
+
+        mock_model = MagicMock(side_effect=model_forward)
+        mock_model.to.return_value = mock_model
+        mock_model.eval.return_value = mock_model
+
+        long_doc = (
+            "Match Title [body]\n"
+            + ("filler " * 350)
+            + "needle_keyword_alpha appears here "
+            + ("tail " * 250)
+        )
+        original_long_doc = long_doc
+        docs = [long_doc, "short doc", "medium length document"]
+
+        with patch("transformers.AutoTokenizer.from_pretrained", return_value=tok), \
+             patch("transformers.AutoModelForCausalLM.from_pretrained", return_value=mock_model):
+            reranker = LocalReranker(device="cpu", max_doc_chars=1600)
+            scores = reranker.score("find needle_keyword_alpha", docs, batch_size=2)
+
+        # Batch 1 had the two shortest docs, batch 2 had the clipped long doc
+        self.assertEqual(len(seen_batches), 2)
+        self.assertIn("short doc", seen_batches[0][0])
+        self.assertIn("medium length document", seen_batches[0][1])
+        self.assertIn("Match Title [body]\n", seen_batches[1][0])
+        self.assertIn("needle_keyword_alpha", seen_batches[1][0])
+        self.assertLessEqual(len(seen_batches[1][0]), 1600 + 200)
+        # Caller string is untouched
+        self.assertEqual(docs[0], original_long_doc)
+        # Scores are restored to original [long, short, medium] order
+        self.assertGreater(scores[0], scores[2])
+        self.assertGreater(scores[2], scores[1])
+
+    def test_mps_oom_falls_back_to_batch_size_2(self):
+        tok = self._mock_tokenizer()
+        tok.side_effect = lambda pairs, **kwargs: {"input_ids": [[len(p)] for p in pairs]}
+
+        class _FakeTensor:
+            def __init__(self, data: torch.Tensor):
+                self._data = data
+                self.shape = data.shape
+
+            def to(self, _dev):
+                return self._data
+
+        tok.pad.side_effect = lambda encoded, **kwargs: {
+            "input_ids": _FakeTensor(torch.tensor(encoded["input_ids"], dtype=torch.long))
+        }
+
+        attempted_batch_sizes: list[int] = []
+
+        def oom_then_ok(**batch):
+            bsz = int(batch["input_ids"].shape[0])
+            attempted_batch_sizes.append(bsz)
+            if bsz > 2:
+                raise RuntimeError("MPS backend out of memory")
+            lengths = batch["input_ids"][:, 1].to(torch.float32)
+            logits = torch.zeros((bsz, 2, 5), dtype=torch.float32)
+            logits[:, -1, 1] = lengths / 100.0
+            return SimpleNamespace(logits=logits)
+
+        mock_model = MagicMock(side_effect=oom_then_ok)
+        mock_model.to.return_value = mock_model
+        mock_model.eval.return_value = mock_model
+
+        docs = ["zzzzzz", "a", "bbbb", "cc", "ddd"]
+        with patch("round2.local_models.resolve_device", return_value="mps"), \
+             patch("transformers.AutoTokenizer.from_pretrained", return_value=tok), \
+             patch("transformers.AutoModelForCausalLM.from_pretrained", return_value=mock_model), \
+             patch.object(torch.mps, "empty_cache", create=True) as empty_cache:
+            reranker = LocalReranker(device="mps")
+            scores = reranker.score("q", docs, batch_size=8)
+
+        self.assertEqual(attempted_batch_sizes, [5, 2, 2, 1])
+        self.assertEqual(empty_cache.call_count, 2)  # once on OOM, once in finally
+        # Original order preserved: "zzzzzz" (idx 0) > "bbbb" (idx 2) > "ddd" (idx 4) > "cc" (idx 3) > "a" (idx 1)
+        self.assertGreater(scores[0], scores[2])
+        self.assertGreater(scores[2], scores[4])
+        self.assertGreater(scores[4], scores[3])
+        self.assertGreater(scores[3], scores[1])
+
+        # Non-OOM RuntimeError must propagate
+        mock_model.side_effect = RuntimeError("shape mismatch")
+        with patch("round2.local_models.resolve_device", return_value="mps"), \
+             patch("transformers.AutoTokenizer.from_pretrained", return_value=tok), \
+             patch("transformers.AutoModelForCausalLM.from_pretrained", return_value=mock_model), \
+             patch.object(torch.mps, "empty_cache", create=True):
+            reranker2 = LocalReranker(device="mps")
+            with self.assertRaisesRegex(RuntimeError, "shape mismatch"):
+                reranker2.score("q", docs, batch_size=8)
+
+    def test_warmup_local_models_loads_and_warms_both(self):
+        fake_embedder = MagicMock()
+        fake_reranker = MagicMock()
+        with patch("round2.local_models.get_embedder", return_value=fake_embedder) as ge, \
+             patch("round2.local_models.get_reranker", return_value=fake_reranker) as gr:
+            cfg = LocalModelSettings(device="cpu")
+            emb, rer = warmup_local_models(cfg)
+        self.assertIs(emb, fake_embedder)
+        self.assertIs(rer, fake_reranker)
+        ge.assert_called_once_with(cfg)
+        gr.assert_called_once_with(cfg)
+        fake_embedder._load.assert_called_once_with()
+        fake_embedder.embed_queries.assert_called_once_with(["warmup"])
+        fake_reranker._load.assert_called_once_with()
+        fake_reranker.score.assert_called_once_with("warmup", ["warmup"])

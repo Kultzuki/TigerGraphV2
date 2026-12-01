@@ -861,9 +861,11 @@ class ReActAgentTests(unittest.TestCase):
         with (
             patch("round2.runner.ModelSettings.load", return_value=self.cfg),
             patch("round2.runner.connect", return_value=conn_cm),
+            patch("round2.runner.warmup_local_models") as warmup_mock,
             patch("requests.Session.post", side_effect=fake_post),
         ):
             meta = run_questions(MagicMock(graph="Round2V3"), q_file, a_file)
+        warmup_mock.assert_called_once_with()
 
         inputs, rows, failure, manifest = validate_run(Path(meta["metadata"]), corpus)
         self.assertIsNone(failure)
