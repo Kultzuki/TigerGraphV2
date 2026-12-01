@@ -33,6 +33,7 @@ class Usage:
 
     counts: tuple[int, int] | None = None
     reasoning_tokens: int | None = None
+    cache_hit_tokens: int | None = None
 
     def report(self, input_tokens: int, output_tokens: int) -> None:
         if any(type(n) is not int or n < 0 for n in (input_tokens, output_tokens)):
@@ -71,12 +72,14 @@ class TraceRecorder:
             yield
 
     def graph_call(self, query: str, params: dict, fetch: Callable[[], GraphResponse],
-                   row_count: Callable[[GraphResponse], int] = len) -> GraphResponse:
+                   row_count: Callable[[GraphResponse], int] = len,
+                   *, logged_params: dict | None = None) -> GraphResponse:
         if self.max_graph_calls is not None and self.graph_calls >= self.max_graph_calls:
             with self.stage("graph_call_limit"):
                 raise GraphCallLimit("Question reached ROUND2_MAX_GRAPH_CALLS.")
         self.graph_calls += 1
-        with self._step("run_gsql", True, query=query, params=deepcopy(params), rows=0,
+        recorded = deepcopy(params if logged_params is None else logged_params)
+        with self._step("run_gsql", True, query=query, params=recorded, rows=0,
                         invocation_id=str(uuid4()), timestamp=datetime.now(UTC).isoformat()) as step:
             response = fetch()
             step["rows"] = row_count(response)
@@ -99,6 +102,8 @@ class TraceRecorder:
                     step["input_tokens"], step["output_tokens"] = usage.counts
                     if usage.reasoning_tokens is not None:
                         step["reasoning_tokens"] = usage.reasoning_tokens
+                    if usage.cache_hit_tokens is not None:
+                        step["cache_hit_tokens"] = usage.cache_hit_tokens
 
     def answer(self, status: str, answer: object, explanation: str, citations: list[str]) -> dict:
         if status not in {"answered", "partial", "not_in_corpus"}:

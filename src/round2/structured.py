@@ -13,9 +13,18 @@ from .tool_results import ToolResult, row_references
 from .tools import EventScope, PersonSelector, StructuredTools
 from .trace import TraceRecorder, append_jsonl
 
-EVIDENCE_TOOLS = {tool.__name__: tool for tool in (EvidenceTools.search_passages, EvidenceTools.passages_by_id,
-                                                  EvidenceTools.document_passages, EvidenceTools.claim_events,
-                                                  EvidenceTools.claim_history, EvidenceTools.resolve_claim)}
+EVIDENCE_TOOLS = {
+    tool.__name__: tool
+    for tool in (
+        EvidenceTools.search_passages,
+        EvidenceTools.passages_by_id,
+        EvidenceTools.document_passages,
+        EvidenceTools.claim_events,
+        EvidenceTools.get_claim_ledger,
+        EvidenceTools.hipporag_search,
+        EvidenceTools.inspect_tables,
+    )
+}
 TOOLS = {
     tool.__name__: tool for tool in (
         StructuredTools.events, StructuredTools.event_counts, StructuredTools.medal_results,
@@ -66,11 +75,20 @@ def _answer(trace: TraceRecorder, tool: str, result: ToolResult) -> dict:
             explanation += f" The structured evidence has {len(coverage.gaps)} gaps."
             if not supported:
                 explanation += " The requested value is unresolved and needs further source evidence."
-        if tool == "resolve_claim":
-            resolution = result.summary["resolution"]
-            status = "not_in_corpus" if resolution["state"] == "unresolved" else "answered"
-            state, reason = (resolution[key].replace("_", " ") for key in ("state", "reason"))
-            explanation = f"Checked {coverage.scanned} source claims in TigerGraph. The value is {state} ({reason})."
+        if tool == "get_claim_ledger":
+            verdicts = result.summary.get("verdicts", [])
+            status = "answered" if any(v.get("value_text") is not None for v in verdicts) else "not_in_corpus"
+            explanation = f"Checked {coverage.scanned} source claims across {len(verdicts)} topic verdicts in TigerGraph."
+        elif tool == "hipporag_search":
+            explanation = (
+                f"Retrieved {coverage.returned} passages via TigerGraph HippoRAG 2 PPR "
+                f"({result.summary.get('vector_seeds', 0)} vector seeds, {result.summary.get('lexical_seeds', 0)} lexical seeds)."
+            )
+        elif tool == "inspect_tables":
+            explanation = (
+                f"Inspected {coverage.scanned} of {coverage.matched} matching {unit} records "
+                f"across {result.summary.get('total_tables', 0)} tables in TigerGraph."
+            )
         answer = result.to_answer()
     return trace.answer(status, answer, explanation, citations)
 

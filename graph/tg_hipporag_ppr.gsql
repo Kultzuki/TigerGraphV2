@@ -1,0 +1,191 @@
+CREATE OR REPLACE QUERY tg_hipporag_ppr(
+    LIST<FLOAT> query_vec,
+    SET<STRING> lexical_seed_ids,
+    SET<STRING> scope_doc_ids,
+    STRING document_kind = "",
+    INT vec_top_k = 20,
+    INT result_limit = 24,
+    INT num_iters = 4,
+    FLOAT damping = 0.85,
+    FLOAT vec_weight = 0.65,
+    FLOAT lex_weight = 0.35,
+    INT max_entity_degree = 300,
+    FLOAT min_mass = 0.0001
+) FOR GRAPH $graphname SYNTAX v3 {
+    TYPEDEF TUPLE<STRING entity_type, STRING entity_id, STRING label, FLOAT score> BridgeEntity;
+
+    MapAccum<VERTEX, FLOAT> @@vec_dist;
+    SumAccum<FLOAT> @vec_sim = 0.0;
+    OrAccum @is_lex_seed;
+    OrAccum @in_scope;
+    OrAccum @deg_done;
+    OrAccum @in_top_entities;
+    SumAccum<FLOAT> @seed = 0.0;
+    SumAccum<FLOAT> @ppr = 0.0;
+    SumAccum<FLOAT> @next_ppr = 0.0;
+    SumAccum<FLOAT> @ent_ppr = 0.0;
+    MaxAccum<FLOAT> @best_ent_ppr = 0.0;
+    SumAccum<INT> @deg = 0;
+
+    SumAccum<FLOAT> @@vec_sum = 0.0;
+    SumAccum<FLOAT> @@lex_count = 0.0;
+    ListAccum<BridgeEntity> @@bridge_entities;
+
+    BOOL has_scope = FALSE;
+    FLOAT w_vec = 0.0;
+    FLOAT w_lex = 0.0;
+    FLOAT w_total = 0.0;
+    INT iter = 0;
+
+    candidate_passages = SELECT p FROM (p:Passage) WHERE p.id == "";
+    vec_seeds = SELECT p FROM (p:Passage) WHERE p.id == "";
+    lex_seeds = SELECT p FROM (p:Passage) WHERE p.id == "";
+    all_ent = {Person.*, Film.*, Office.*, Event.*};
+
+    IF scope_doc_ids.size() > 0 OR document_kind != "" THEN
+        has_scope = TRUE;
+        scoped_docs = SELECT d FROM (d:Document)
+            WHERE (scope_doc_ids.size() == 0 OR d.id IN scope_doc_ids)
+              AND (document_kind == "" OR d.kind == document_kind);
+        candidate_passages = SELECT p FROM (d:scoped_docs) -[:DocumentHasPassage]-> (p:Passage)
+            POST-ACCUM p.@in_scope += TRUE;
+    END;
+
+    IF vec_top_k > 0 THEN
+        IF has_scope THEN
+            IF candidate_passages.size() > 0 THEN
+                vec_seeds = vectorSearch({Passage.emb}, query_vec, vec_top_k, {candidate_set: candidate_passages, ef: 64, distance_map: @@vec_dist});
+            END;
+        ELSE
+            vec_seeds = vectorSearch({Passage.emb}, query_vec, vec_top_k, {ef: 64, distance_map: @@vec_dist});
+        END;
+
+        vec_seeds = SELECT p FROM (p:vec_seeds)
+            POST-ACCUM
+                IF (1.0 - @@vec_dist.get(p)) < 0.01 THEN
+                    p.@vec_sim = 0.01
+                ELSE
+                    p.@vec_sim = 1.0 - @@vec_dist.get(p)
+                END;
+
+        vec_seeds = SELECT p FROM (p:vec_seeds)
+            POST-ACCUM @@vec_sum += p.@vec_sim;
+    END;
+
+    IF lexical_seed_ids.size() > 0 THEN
+        lex_seeds = SELECT p FROM (p:Passage)
+            WHERE p.id IN lexical_seed_ids
+              AND (NOT has_scope OR p.@in_scope)
+            POST-ACCUM
+                p.@is_lex_seed += TRUE,
+                @@lex_count += 1.0;
+    END;
+
+    IF @@vec_sum > 0.0 AND @@lex_count > 0.0 THEN
+        w_total = vec_weight + lex_weight;
+        IF w_total > 0.0 THEN
+            w_vec = vec_weight / w_total;
+            w_lex = lex_weight / w_total;
+        ELSE
+            w_vec = 0.5;
+            w_lex = 0.5;
+        END;
+    ELSE IF @@vec_sum > 0.0 THEN
+        w_vec = 1.0;
+    ELSE IF @@lex_count > 0.0 THEN
+        w_lex = 1.0;
+    END;
+
+    IF vec_seeds.size() > 0 AND lex_seeds.size() > 0 THEN
+        seeds = vec_seeds UNION lex_seeds;
+    ELSE IF vec_seeds.size() > 0 THEN
+        seeds = vec_seeds;
+    ELSE
+        seeds = lex_seeds;
+    END;
+
+    seeds = SELECT p FROM (p:seeds)
+        POST-ACCUM
+            IF @@vec_sum > 0.0 THEN
+                p.@seed += w_vec * (p.@vec_sim / @@vec_sum)
+            END,
+            IF @@lex_count > 0.0 AND p.@is_lex_seed THEN
+                p.@seed += w_lex * (1.0 / @@lex_count)
+            END;
+
+    seeds = SELECT p FROM (p:seeds)
+        POST-ACCUM p.@ppr = p.@seed;
+
+    active_passages = seeds;
+
+    WHILE iter < num_iters AND active_passages.size() > 0 DO
+        deg_p = SELECT p FROM (p:active_passages) -[:PassageMentionsPerson | PassageMentionsFilm | PassageMentionsOffice | PassageMentionsEvent]- (e:Person | Film | Office | Event)
+            WHERE NOT p.@deg_done
+            ACCUM p.@deg += 1
+            POST-ACCUM p.@deg_done += TRUE;
+
+        reached_entities = SELECT e FROM (p:active_passages) -[:PassageMentionsPerson | PassageMentionsFilm | PassageMentionsOffice | PassageMentionsEvent]- (e:Person | Film | Office | Event)
+            WHERE p.@ppr >= min_mass AND p.@deg > 0
+            ACCUM e.@ent_ppr += (p.@ppr / p.@deg);
+
+        deg_e = SELECT e FROM (e:reached_entities) -[:PassageMentionsPerson | PassageMentionsFilm | PassageMentionsOffice | PassageMentionsEvent]- (p:Passage)
+            WHERE NOT e.@deg_done
+            ACCUM e.@deg += 1
+            POST-ACCUM e.@deg_done += TRUE;
+
+        next_passages = SELECT p FROM (e:reached_entities) -[:PassageMentionsPerson | PassageMentionsFilm | PassageMentionsOffice | PassageMentionsEvent]- (p:Passage)
+            WHERE e.@ent_ppr >= min_mass AND e.@deg > 0 AND e.@deg <= max_entity_degree
+            ACCUM p.@next_ppr += damping * (e.@ent_ppr / e.@deg);
+
+        upd_ent = SELECT e FROM (e:reached_entities)
+            POST-ACCUM
+                e.@best_ent_ppr += e.@ent_ppr,
+                e.@ent_ppr = 0.0;
+
+        active_passages = active_passages UNION next_passages;
+
+        upd_pass = SELECT p FROM (p:active_passages)
+            POST-ACCUM
+                IF p.@deg == 0 THEN
+                    p.@ppr = (1.0 - damping) * p.@seed + damping * p.@ppr
+                ELSE
+                    p.@ppr = (1.0 - damping) * p.@seed + p.@next_ppr
+                END,
+                p.@next_ppr = 0.0;
+
+        iter = iter + 1;
+    END;
+
+    ranked = SELECT p FROM (p:active_passages)
+        WHERE (NOT has_scope OR p.@in_scope)
+          AND (p.@ppr > 0.0 OR p.@vec_sim > 0.0)
+        ORDER BY p.@ppr DESC, p.@vec_sim DESC
+        LIMIT result_limit;
+
+    docs = SELECT d FROM (d:Document) -[:DocumentHasPassage]-> (p:ranked);
+
+    top_entities = SELECT e FROM (e:all_ent)
+        WHERE e.@best_ent_ppr > 0.0
+        ORDER BY e.@best_ent_ppr DESC
+        LIMIT 12;
+    mark_top = SELECT e FROM (e:top_entities)
+        POST-ACCUM e.@in_top_entities += TRUE;
+
+    be_person = SELECT e FROM (e:Person) WHERE e.@in_top_entities
+        POST-ACCUM @@bridge_entities += BridgeEntity("Person", e.id, e.name, e.@best_ent_ppr);
+    be_film = SELECT e FROM (e:Film) WHERE e.@in_top_entities
+        POST-ACCUM @@bridge_entities += BridgeEntity("Film", e.id, e.name, e.@best_ent_ppr);
+    be_office = SELECT e FROM (e:Office) WHERE e.@in_top_entities
+        POST-ACCUM @@bridge_entities += BridgeEntity("Office", e.id, e.name, e.@best_ent_ppr);
+    be_event = SELECT e FROM (e:Event) WHERE e.@in_top_entities
+        POST-ACCUM @@bridge_entities += BridgeEntity("Event", e.id, e.games_id + ":" + e.series_id, e.@best_ent_ppr);
+
+    builds = SELECT b FROM (b:Round2Build) WHERE b.id == "corpus";
+    hippo_builds = SELECT b FROM (b:Round2HippoBuild) WHERE b.id == "corpus";
+
+    PRINT ranked AS rows,
+        docs AS documents,
+        @@bridge_entities AS bridge_entities,
+        builds AS builds,
+        hippo_builds AS hippo_builds;
+}

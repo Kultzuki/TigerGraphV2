@@ -4,6 +4,7 @@ import json
 import os
 from dataclasses import dataclass, field
 from time import sleep
+from typing import Any
 from urllib.parse import urlsplit
 
 import requests
@@ -48,19 +49,36 @@ class ModelSettings:
     thinking: bool = False
     passage_rank: str = "bm25"
     seed: int | None = None
+    build_model: str = ""
+    max_agent_turns: int = 7
+    temperature: float = 0.0
+    input_price_per_m: float = 1.32
+    cache_hit_price_per_m: float = 0.044
+    output_price_per_m: float = 3.96
 
     @classmethod
     def load(cls):
         env = {**dotenv_values(ROOT / ".env", interpolate=False), **os.environ}
 
-        def integer(key, default, minimum):
+        def integer(key, default, minimum, maximum=1000):
             try:
                 value = int(env.get(key) or default)
-                if not minimum <= value <= 1000:
+                if not minimum <= value <= maximum:
                     raise ValueError
                 return value
             except ValueError:
-                raise ConfigurationError(f"{key} must be an integer from {minimum} to 1000.") from None
+                raise ConfigurationError(f"{key} must be an integer from {minimum} to {maximum}.") from None
+
+        def floating(key, default, minimum, maximum):
+            raw = env.get(key)
+            text_val = default if raw is None or not str(raw).strip() else str(raw).strip()
+            try:
+                value = float(text_val)
+                if not minimum <= value <= maximum:
+                    raise ValueError
+                return value
+            except ValueError:
+                raise ConfigurationError(f"{key} must be a number from {minimum} to {maximum}.") from None
 
         def boolean(key, default):
             value = (env.get(key) or default).strip().lower()
@@ -82,11 +100,31 @@ class ModelSettings:
             raise ConfigurationError("ROUND2_PASSAGE_RANK must be bm25 or diverse.")
         seed = (integer("ROUND2_SEED", 42, 0) if parts.hostname == "api.goedelmachines.com"
                 or env.get("ROUND2_SEED") else None)
-        return cls(model, url, key, integer("ROUND2_MAX_MODEL_CALLS", 36, 1),
-                   integer("ROUND2_MAX_TOOL_CALLS", 20, 1), integer("ROUND2_MAX_GRAPH_CALLS", 80, 1),
-                   integer("ROUND2_RETRIES", 3, 0), integer("ROUND2_MODEL_TIMEOUT", 35, 1),
+        build_model = (env.get("ROUND2_BUILD_MODEL") or model).strip()
+        return cls(model, url, key, integer("ROUND2_MAX_MODEL_CALLS", 20, 1),
+                   integer("ROUND2_MAX_TOOL_CALLS", 20, 1), integer("ROUND2_MAX_GRAPH_CALLS", 40, 1),
+                   integer("ROUND2_RETRIES", 3, 0), integer("ROUND2_MODEL_TIMEOUT", 60, 1),
                    boolean("ROUND2_FOLLOWUPS", "true"), boolean("ROUND2_THINKING", "false"), rank,
-                   seed)
+                   seed, build_model, integer("ROUND2_MAX_AGENT_TURNS", 7, 1, 50),
+                   floating("ROUND2_TEMPERATURE", "0", 0.0, 2.0),
+                   floating("ROUND2_INPUT_PRICE_PER_M", "1.32", 0.0, 1000.0),
+                   floating("ROUND2_CACHE_HIT_PRICE_PER_M", "0.044", 0.0, 1000.0),
+                   floating("ROUND2_OUTPUT_PRICE_PER_M", "3.96", 0.0, 1000.0))
+
+
+@dataclass(frozen=True)
+class ToolCall:
+    id: str
+    name: str
+    arguments_raw: str
+
+
+@dataclass(frozen=True)
+class ChatTurnResult:
+    content: str
+    tool_calls: tuple[ToolCall, ...]
+    finish_reason: str
+    raw_message: dict[str, Any]
 
 
 def obj(**fields):
@@ -103,7 +141,25 @@ def array(items):
 
 def validate(schema, value):
     kind = schema["type"]
-    if kind == "object" and isinstance(value, dict) and value.keys() == schema["properties"].keys():
+    if isinstance(kind, list):
+        for option in kind:
+            try:
+                validate({**schema, "type": option}, value)
+                return
+            except InvalidDecision:
+                continue
+        raise InvalidDecision("The response did not match the requested union schema.")
+    if kind == "object" and isinstance(value, dict):
+        expected_keys = schema["properties"].keys()
+        if value.keys() != expected_keys:
+            extra = sorted(value.keys() - expected_keys)
+            missing = sorted(expected_keys - value.keys())
+            parts = []
+            if extra:
+                parts.append(f"unexpected keys {extra}")
+            if missing:
+                parts.append(f"missing keys {missing}")
+            raise InvalidDecision("Object schema mismatch: " + ", ".join(parts) + ".")
         for key, subschema in schema["properties"].items():
             validate(subschema, value[key])
     elif kind == "array" and isinstance(value, list):
@@ -111,8 +167,29 @@ def validate(schema, value):
             validate(schema["items"], item)
     elif kind == "string" and isinstance(value, str) and ("enum" not in schema or value in schema["enum"]):
         return
+    elif kind == "null" and value is None:
+        return
+    elif kind == "boolean" and type(value) is bool:
+        return
+    elif kind == "integer" and type(value) is int:
+        return
     else:
         raise InvalidDecision("The response did not match the requested schema.")
+
+
+def _record_usage(counts: dict[str, Any], usage: Any) -> None:
+    """Record prompt, completion, reasoning, and cache-hit tokens from a provider usage dict."""
+    usage.report(counts.get("prompt_tokens"), counts.get("completion_tokens"))
+    details = counts.get("completion_tokens_details")
+    reasoning = details.get("reasoning_tokens") if isinstance(details, dict) else None
+    if type(reasoning) is int and 0 <= reasoning <= counts["completion_tokens"]:
+        usage.reasoning_tokens = reasoning
+    cached = counts.get("prompt_cache_hit_tokens")
+    if type(cached) is not int:
+        prompt_details = counts.get("prompt_tokens_details")
+        cached = prompt_details.get("cached_tokens") if isinstance(prompt_details, dict) else None
+    if type(cached) is int and 0 <= cached <= counts["prompt_tokens"]:
+        usage.cache_hit_tokens = cached
 
 
 class Model:
@@ -143,11 +220,7 @@ class Model:
             body = {}
         counts = body.get("usage") if isinstance(body, dict) else None
         if isinstance(counts, dict):
-            usage.report(counts.get("prompt_tokens"), counts.get("completion_tokens"))
-            details = counts.get("completion_tokens_details")
-            reasoning = details.get("reasoning_tokens") if isinstance(details, dict) else None
-            if type(reasoning) is int and 0 <= reasoning <= counts["completion_tokens"]:
-                usage.reasoning_tokens = reasoning
+            _record_usage(counts, usage)
         if response.status_code in (408, 429) or response.status_code >= 500:
             raise RetryableProviderError(response.status_code, response.headers.get("Retry-After"))
         if response.status_code != 200:
@@ -188,4 +261,198 @@ class Model:
                 elif isinstance(exc, RetryableProviderError):
                     with self.trace.stage("model_backoff"):
                         sleep(min(60, max(exc.delay, 2 ** min(attempt, 5))))
+        raise AssertionError
+
+    def _chat_turn_request(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        tool_choice: str | dict[str, Any],
+        max_tokens: int | None,
+        usage,
+    ) -> ChatTurnResult:
+        cfg = self.settings
+        thinking = ({"thinking": {"type": "enabled" if cfg.thinking else "disabled"}}
+                    if urlsplit(cfg.url).hostname == "api.deepseek.com"
+                    else {"chat_template_kwargs": {"thinking": cfg.thinking}})
+        payload: dict[str, Any] = {
+            "model": cfg.model,
+            "temperature": cfg.temperature,
+            "max_tokens": max_tokens or (4096 if cfg.thinking else 2048),
+            **thinking,
+            "messages": messages,
+        }
+        if tools:
+            payload["tools"] = tools
+            payload["tool_choice"] = tool_choice
+        if cfg.seed is not None:
+            payload["seed"] = cfg.seed
+        response = requests.post(
+            cfg.url,
+            timeout=cfg.timeout,
+            allow_redirects=False,
+            headers={"Authorization": f"Bearer {cfg.key}"} if cfg.key else {},
+            json=payload,
+        )
+        try:
+            body = response.json()
+        except ValueError:
+            body = {}
+        counts = body.get("usage") if isinstance(body, dict) else None
+        if isinstance(counts, dict):
+            _record_usage(counts, usage)
+        if response.status_code in (408, 429) or response.status_code >= 500:
+            raise RetryableProviderError(response.status_code, response.headers.get("Retry-After"))
+        if response.status_code != 200:
+            raise AgentError(f"Model endpoint returned HTTP {response.status_code}. Check model access and schema support.")
+        if not isinstance(body, dict) or not body.get("choices"):
+            raise InvalidDecision("Model generation was refused or incomplete.")
+        choice = body["choices"][0]
+        finish_reason = choice.get("finish_reason")
+        if finish_reason not in ("stop", "tool_calls"):
+            raise InvalidDecision(f"Unexpected finish_reason: {finish_reason!r}.")
+        message = choice.get("message")
+        if not isinstance(message, dict):
+            raise InvalidDecision("Model response is missing a message object.")
+        if not cfg.thinking and (usage.reasoning_tokens or message.get("reasoning") or message.get("reasoning_content")):
+            raise AgentError("The model provider returned reasoning with ROUND2_THINKING disabled.")
+        content = message.get("content")
+        if content is None:
+            content = ""
+        elif not isinstance(content, str):
+            raise InvalidDecision("Model message content must be a string or null.")
+        raw_calls = message.get("tool_calls") or []
+        if not isinstance(raw_calls, list):
+            raise InvalidDecision("Model tool_calls must be a list.")
+        parsed_calls: list[ToolCall] = []
+        canonical_raw_calls: list[dict[str, Any]] = []
+        for idx, tc in enumerate(raw_calls):
+            if not isinstance(tc, dict) or not isinstance(tc.get("function"), dict):
+                raise InvalidDecision("Malformed tool call entry from model.")
+            fn = tc["function"]
+            fn_name = fn.get("name")
+            fn_args = fn.get("arguments")
+            if not isinstance(fn_name, str) or not fn_name.strip() or not isinstance(fn_args, str):
+                raise InvalidDecision("Tool call must provide string function name and JSON arguments.")
+            tc_id = tc.get("id")
+            if not isinstance(tc_id, str) or not tc_id.strip():
+                tc_id = f"call_{self.calls}_{idx}"
+            parsed_calls.append(ToolCall(id=tc_id, name=fn_name, arguments_raw=fn_args))
+            canonical_raw_calls.append({
+                "id": tc_id,
+                "type": "function",
+                "function": {"name": fn_name, "arguments": fn_args},
+            })
+        raw_message: dict[str, Any] = {"role": "assistant", "content": content}
+        if canonical_raw_calls:
+            raw_message["tool_calls"] = canonical_raw_calls
+        if isinstance(tool_choice, dict) and tool_choice.get("type") == "function":
+            required_name = tool_choice["function"]["name"]
+            if not parsed_calls or any(tc.name != required_name for tc in parsed_calls):
+                raise InvalidDecision(f"Call only the required function '{required_name}'.")
+        elif tool_choice == "required" and not parsed_calls:
+            raise InvalidDecision("Return at least one tool call.")
+        return ChatTurnResult(
+            content=content,
+            tool_calls=tuple(parsed_calls),
+            finish_reason=finish_reason,
+            raw_message=raw_message,
+        )
+
+    def chat_turn(
+        self,
+        step_name: str,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        *,
+        tool_choice: str | dict[str, Any] = "auto",
+        max_tokens: int | None = None,
+    ) -> ChatTurnResult:
+        """Execute one multi-turn native tool-calling model step with retries and token accounting."""
+        request_messages = list(messages)
+        for attempt in range(self.settings.retries + 1):
+            if self.calls >= self.settings.max_model_calls:
+                raise AgentError("Question reached ROUND2_MAX_MODEL_CALLS.")
+            self.calls += 1
+            try:
+                with self.trace.llm_call(step_name) as usage:
+                    return self._chat_turn_request(request_messages, tools, tool_choice, max_tokens, usage)
+            except (ValueError, KeyError, IndexError, TypeError, requests.RequestException) as exc:
+                if attempt == self.settings.retries:
+                    reason = str(exc) if isinstance(exc, (InvalidDecision, RetryableProviderError)) else type(exc).__name__
+                    error = DecisionError if isinstance(exc, InvalidDecision) else AgentError
+                    raise error(f"{step_name} failed after {attempt + 1} attempt(s): {reason}") from None
+                if isinstance(exc, InvalidDecision):
+                    request_messages = [*request_messages, {"role": "user", "content": f"Correction: {exc}"}]
+                elif isinstance(exc, RetryableProviderError):
+                    with self.trace.stage("model_backoff"):
+                        sleep(min(60, max(exc.delay, 2 ** min(attempt, 5))))
+        raise AssertionError
+
+
+class BuildModelClient:
+    """Offline build-time structured LLM client with exponential backoff and corrective retries."""
+
+    def __init__(self, settings: ModelSettings) -> None:
+        self.settings = settings
+        self.model_name = settings.build_model or settings.model
+
+    def _generate(self, name: str, instructions: str, prompt: str, schema: dict) -> dict:
+        cfg = self.settings
+        thinking = ({"thinking": {"type": "enabled" if cfg.thinking else "disabled"}}
+                    if urlsplit(cfg.url).hostname == "api.deepseek.com"
+                    else {"chat_template_kwargs": {"thinking": cfg.thinking}})
+        payload = {
+            "model": self.model_name,
+            "temperature": 0,
+            "max_tokens": 4096,
+            **thinking,
+            "messages": [{"role": "system", "content": instructions}, {"role": "user", "content": prompt}],
+            "tools": [{"type": "function", "function": {"name": name, "strict": True, "parameters": schema}}],
+            "tool_choice": {"type": "function", "function": {"name": name}},
+        }
+        if cfg.seed is not None:
+            payload["seed"] = cfg.seed
+        response = requests.post(
+            cfg.url,
+            timeout=max(60, cfg.timeout),
+            allow_redirects=False,
+            headers={"Authorization": f"Bearer {cfg.key}"} if cfg.key else {},
+            json=payload,
+        )
+        try:
+            body = response.json()
+        except ValueError:
+            body = {}
+        if response.status_code in (408, 429) or response.status_code >= 500:
+            raise RetryableProviderError(response.status_code, response.headers.get("Retry-After"))
+        if response.status_code != 200:
+            raise AgentError(f"Build model endpoint returned HTTP {response.status_code}.")
+        if not isinstance(body, dict) or not body.get("choices"):
+            raise InvalidDecision("Build model generation was refused or incomplete.")
+        choice = body["choices"][0]
+        calls = choice["message"].get("tool_calls") or []
+        if choice.get("finish_reason") not in ("stop", "tool_calls") or len(calls) != 1 or calls[0]["function"]["name"] != name:
+            raise InvalidDecision("Return exactly one call to the specified function.")
+        try:
+            return json.loads(calls[0]["function"]["arguments"])
+        except json.JSONDecodeError as exc:
+            raise InvalidDecision("Return valid JSON for the specified function.") from exc
+
+    def ask(self, name: str, instructions: str, data: dict, schema: dict, check=None):
+        prompt = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+        for attempt in range(self.settings.retries + 1):
+            try:
+                value = self._generate(name, instructions, prompt, schema)
+                validate(schema, value)
+                return check(value) if check else value
+            except (ValueError, KeyError, IndexError, TypeError, requests.RequestException) as exc:
+                if attempt == self.settings.retries:
+                    reason = str(exc) if isinstance(exc, (InvalidDecision, RetryableProviderError)) else type(exc).__name__
+                    error = DecisionError if isinstance(exc, InvalidDecision) else AgentError
+                    raise error(f"{name} failed after {attempt + 1} attempt(s): {reason}") from None
+                if isinstance(exc, InvalidDecision):
+                    prompt += "\nCorrection: " + str(exc)
+                elif isinstance(exc, RetryableProviderError):
+                    sleep(min(60, max(exc.delay, 2 ** min(attempt, 5))))
         raise AssertionError

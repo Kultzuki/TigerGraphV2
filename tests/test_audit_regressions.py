@@ -4,8 +4,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
-from round2.agent import Agent, batch_edition_facts
 from round2.answer_views import Choice, award_views, film_views, structured_choices
+from round2.claim_resolution import resolve_ledger
 from round2.corpus import Document
 from round2.dataset import Dataset, lead_participation
 from round2.evidence_tools import EvidenceTools
@@ -13,7 +13,8 @@ from round2.events import table_podium
 from round2.model import Model, ModelSettings, obj, text
 from round2.passages import build_index, search_index
 from round2.tool_results import Coverage, Gap, ToolResult
-from round2.tools import EventScope
+from round2.tool_schemas import canonical_tool_call, dispatch_tool, format_tool_observation
+from round2.tools import EventScope, StructuredTools
 from round2.trace import TraceRecorder
 from round2.values import money_value, names_in_value, normalized
 
@@ -27,8 +28,7 @@ class AuditRegressions(unittest.TestCase):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.trace = TraceRecorder("test", Path(temp.name) / "requests.jsonl")
-        cfg = ModelSettings("deepseek", "https://example.invalid", "unused", 10, 10, 10, 0, 35)
-        self.agent = Agent(None, self.trace, Model(cfg, self.trace))
+        self.cfg = ModelSettings("deepseek", "https://example.invalid", "unused", 10, 10, 10, 0, 35)
 
     def test_keys_sport_aliases_and_edition_batch(self):
         self.assertEqual(normalized("Épée Bjørndalen Łódź Đỗ Ægir Œ ß"), "epee bjorndalen lodz do aegir oe ss")
@@ -36,20 +36,9 @@ class AuditRegressions(unittest.TestCase):
         self.assertEqual((scope["sport"], scope["discipline"], scope["years"]), ("gymnastics", "artistic", [1992, 2016]))
         self.assertEqual(EventScope(sport="long-track speed skating").params()["sport"], "speed skating")
         self.assertEqual(EventScope(discipline="track cycling").params()["discipline"], "track")
-        self.agent.question = "Who won skating in 1992 and 1994?"
-        def decide(name, instructions, data, schema, check):
-            self.assertEqual(data["question"], self.agent.question)
-            return check({"parameters": [{"key": "years", "value": "1994, 1992"},
-                                         {"key": "year", "value": "1992"}], "view": "winners"})
-        with patch.object(self.agent.model, "ask", side_effect=decide):
-            args = self.agent.arguments("medal_results", "Who won skating in those years?")
-        self.assertEqual(args["scope"], {"years": [1992, 1994]})
-        facts = [{"request": f"Who won skating in {year}?", "tool": "medal_results",
-                  "mode": "current", "at": "", "claim_view": "value"} for year in (1992, 1994)]
-        batched, = batch_edition_facts(facts)
-        self.assertEqual(batched["editions"], [1992, 1994])
-        different = [facts[0], {**facts[1], "request": "Who won curling in 1994?"}]
-        self.assertEqual(batch_edition_facts(different), different)
+        tg_args, extra = canonical_tool_call("medal_results", {"years": [1994, 1992]})
+        self.assertEqual(tg_args["scope"].params()["years"], [1992, 1994])
+        self.assertEqual(extra, {})
 
     def test_money_qualifiers_and_exact_tied_ratios(self):
         note = money_value("$482.3millionThis is the cumulative gross.")
@@ -121,35 +110,21 @@ class AuditRegressions(unittest.TestCase):
         self.assertEqual(name[person.start:person.end], "John R. McKernan III")
 
     def test_athlete_format_binding_for_direct_and_redirected_careers(self):
-        for tool in ("athlete_results", "medal_results"):
-            for event_format in ("individual", ""):
-                with self.subTest(tool=tool, event_format=event_format):
-                    conn = Mock()
-                    conn.runInstalledQuery.return_value = [{
-                        "rows": [], "events": [], "series": [], "records": [], "appearances": [],
-                        "gaps": [], "candidates": [], "matched_events": 0, "matched": 0,
-                    }]
-                    settings = replace(self.agent.model.settings, followups=False)
-                    agent = Agent(conn, self.trace, Model(settings, self.trace))
-                    subject = "individual Olympic medals" if event_format else "all Olympic medals"
-                    agent.question = f"List {subject} for Dana Gray."
-                    output = {"parameters": [{"key": "name", "value": "Dana Gray"}], "view": "awards"}
-                    if event_format:
-                        output["parameters"].append({"key": "event_format", "value": event_format})
-
-                    def reply(stage, instructions, prompt, schema, usage):
-                        usage.report(2, 1)
-                        return output
-
-                    with patch.object(agent.model, "_generate", side_effect=reply) as generate:
-                        agent.structured_fact({"tool": tool, "request": agent.question})
-                    if tool == "athlete_results":
-                        self.assertIn("individual medals", generate.call_args.args[1])
-                    selected = next(s for s in reversed(self.trace.steps) if s["tool"] == "select_tool")
-                    self.assertEqual(selected["arguments"]["scope"], {"event_format": event_format} if event_format else {})
-                    call = conn.runInstalledQuery.call_args
-                    self.assertEqual(call.args, ("round2_athlete_results",))
-                    self.assertEqual(call.kwargs["params"]["event_format"], event_format)
+        for event_format in ("individual", ""):
+            with self.subTest(event_format=event_format):
+                conn = Mock()
+                conn.runInstalledQuery.return_value = [{
+                    "rows": [], "events": [], "series": [], "records": [], "appearances": [],
+                    "gaps": [], "candidates": [], "matched_events": 0, "matched": 0,
+                }]
+                structured = StructuredTools(conn, self.trace)
+                args = {"person_name": "Dana Gray"}
+                if event_format:
+                    args["event_format"] = event_format
+                dispatch_tool("athlete_results", args, structured, Mock())
+                call = conn.runInstalledQuery.call_args
+                self.assertEqual(call.args, ("round2_athlete_results",))
+                self.assertEqual(call.kwargs["params"]["event_format"], event_format)
 
     def test_medal_table_uses_summary_ahead_of_qualifying_results(self):
         body = ("Medalists\n\nResults table\n! | Gold: | ! | Silver: | ! | Bronze:\n"
@@ -171,37 +146,25 @@ class AuditRegressions(unittest.TestCase):
         self.assertIsNone(lead_participation("Up to 9 athletes from 4 NOCs could qualify."))
         self.assertIsNone(lead_participation("8 riders from 4 nations raced. 9 riders from 4 nations started."))
 
-    def test_guessed_label_does_not_discard_a_source_match_or_erase_year(self):
-        passages = result([{"doc_id": "s", "title": "Results newsletter", "document_kind": "source_record"}])
-        events = result([{"id": "e", "year": 2028, "sport": "archery", "event_name": "individual"}], people=[])
-        with patch.object(self.agent, "search", return_value=passages), patch.object(self.agent, "call", return_value=events):
-            self.assertEqual(self.agent.find_claim_events({}, {"event_name": "42 athletes", "year": 2028}).rows, events.rows)
-            self.assertIsNone(self.agent.find_claim_events({}, {"year": 2016}))
-
-    def test_surname_discovery_reads_the_event_and_person_history_together(self):
-        fact = {"tool": "person_claim", "request": "What result was certified for Denault?",
-                "mode": "current", "at": "", "claim_view": "value"}
-        event = {"id": "e", "person_ids": ["p"], "records": [{"source_label": "Final", "doc_id": "article"}]}
-        person = {"id": "p", "name": "Anne Denault"}
-        with (patch.object(self.agent, "arguments", return_value={"scope": {}, "person": {"name": "Denault"}}),
-              patch.object(self.agent, "find_claim_events", return_value=result([event], people=[person])),
-              patch.object(self.agent, "call", side_effect=[result([], people=[]), result([{"value": 1}])]) as call,
-              patch.object(self.agent, "claim_finding", return_value=None)):
-            self.agent.source_fact(fact)
-        self.assertEqual(call.call_args.args,
-                         ("claim_history", {"subject_type": "event", "subject_id": "e",
-                                            "related_subjects": [["p", "Person"]]}))
-
     def test_report_conflicts_with_authority_and_cites_its_underlying_record(self):
-        official = {"doc_id": "jury", "claim_id": "j", "value": 11, "source_name": "Jury", "effective_from": "",
-                    "disposition": "support"}
-        disputed = {"doc_id": "blog", "claim_id": "b", "value": 17, "source_type": "blog", "source_name": "Blog",
-                    "published_at": "", "links": [{"related_id": "g", "doc_id": "gate"}], "disposition": "context_only"}
-        with patch.object(self.agent, "choose", return_value=0):
-            found = self.agent.source_verdict({"request": "Does the report establish 17 starters?"},
-                                              [official, disputed], {"state": "resolved", "value": 11}, [official])
-        self.assertEqual(found.value, {"establishes_fact": False, "reported": 17, "supported": 11})
-        self.assertEqual(found.citations, ("blog", "gate", "jury"))
+        official = {
+            "claim_id": "j", "doc_id": "jury", "topic_key": "starter_count", "population_scope": "",
+            "source_class": "official_decision", "source_name": "Jury", "value_text": "11",
+            "modality": "certified", "published_epoch": 200, "valid_from_epoch": -1, "valid_until_epoch": -1,
+            "links": [],
+        }
+        disputed = {
+            "claim_id": "b", "doc_id": "blog", "topic_key": "starter_count", "population_scope": "",
+            "source_class": "secondary_media", "source_name": "Blog", "value_text": "17",
+            "modality": "reported", "published_epoch": 250, "valid_from_epoch": -1, "valid_until_epoch": -1,
+            "links": [{"related_id": "g", "doc_id": "gate", "relation": "repeats"}],
+        }
+        resolved, verdicts = resolve_ledger([official, disputed], mode="current")
+        self.assertEqual(verdicts[0]["state"], "resolved")
+        self.assertEqual(verdicts[0]["value_text"], "11")
+        self.assertEqual(verdicts[0]["supporting_doc_ids"], ["jury"])
+        by_id = {c["claim_id"]: c for c in resolved}
+        self.assertEqual(by_id["b"]["disposition"], "lower_tier")
 
     def test_empty_search_skips_network_and_checks_build_once_at_answer_boundary(self):
         conn = Mock()
@@ -226,48 +189,41 @@ class AuditRegressions(unittest.TestCase):
         self.assertEqual((matched, [c.doc_id for c in candidates]), (1, ["1"]))
 
     def test_structured_missing_editions_keep_supported_winners_partial(self):
-        awards = [{"year": 1992, "gold": "Ada Jones"}]
-        results = ToolResult([], Coverage({}, "event", 1, 1, 1, "fixture",
-                                          (Gap("1994", "year", "missing_edition"),)))
-        with (patch.object(self.agent, "arguments", return_value={"scope": {}, "_view": "winners"}),
-              patch.object(self.agent, "call", return_value=results),
-              patch("round2.agent.structured_choices", return_value=[Choice("Results", awards, ("doc",), False, "winners")]),
-              patch.object(self.agent, "search") as search):
-            finding = self.agent.structured_fact({"tool": "medal_results", "request": "Who won at both Games?"})
-        self.assertEqual(finding.value, {"found": awards, "not_in_corpus": [1994]})
-        self.assertFalse(finding.complete)
-        search.assert_not_called()
-
-    def test_scope_recovers_from_a_guessed_event_label(self):
-        events = [{"series_id": key, "event_name": key, "sport": "weightlifting", "discipline": "weightlifting",
-                   "records": [{"source_label": key}]} for key in ("73 kg", "89 kg")]
-        self.agent.question = "Who won the 89 kg weightlifting events at the stated Games?"
-        def select(name, instructions, data, schema):
-            self.assertEqual(data["question"], self.agent.question)
-            self.assertEqual(data["options"]["2"]["label"], "89 kg")
-            return {"key": "2"}
-        scope = {"sport": "weightlifting", "event_name": "weightlifting", "years": [2008, 2012]}
-        with (patch.object(self.agent, "call", return_value=result(events)),
-              patch.object(self.agent.model, "ask", side_effect=select)):
-            alias = self.agent.event_alias({"request": self.agent.question}, scope)
-        self.assertEqual(alias, {"sport": "weightlifting", "years": [2008, 2012], "series_id": "89 kg"})
+        awards = [{
+            "id": "a1", "year": 1992, "event_label": "Final", "series_id": "s1",
+            "color": "gold", "noc_code": "USA", "award_kind": "individual", "state": "reported",
+            "claims": [{"recipients": [{"person_id": "p1", "name": "Ada Jones"}]}],
+            "references": [{"doc_id": "doc"}],
+        }]
+        results = ToolResult(
+            awards,
+            Coverage({}, "event", 1, 1, 1, "fixture", (Gap("1994", "year", "missing_edition"),)),
+        )
+        obs = format_tool_observation("medal_results", results)
+        self.assertEqual(len(obs["rows"]), 1)
+        self.assertEqual(obs["coverage"]["gaps"][0]["reason"], "missing_edition")
+        self.assertEqual(obs["coverage"]["gaps"][0]["item_id"], "1994")
 
     def test_reported_history_is_partial_when_official_value_is_unknown(self):
-        recorded = {"claim_id": "official", "doc_id": "audit", "source_name": "Organizer", "source_type": "operations_audit",
-                    "claim_status": "unavailable", "predicate_key": "pause_duration_minutes", "qualifier": "",
-                    "value": None, "published_epoch": 200, "valid_from_epoch": -1, "valid_until_epoch": -1, "links": []}
-        witness = {**recorded, "claim_id": "report", "doc_id": "witness", "source_name": "Witness",
-                   "source_type": "witness", "claim_status": "estimated", "value": 12}
-        fact = {"mode": "current", "at": "", "claim_view": "history"}
-        finding = self.agent.resolved_fact(fact, [recorded, witness])
-        self.assertEqual(finding.value, {"official": None, "reports": [{"value": 12, "source": "Witness",
-                                                                       "status": "unverified"}]})
-        self.assertFalse(finding.complete)
-        self.assertIsNone(self.agent.resolved_fact({**fact, "claim_view": "value"}, [recorded, witness]).value)
+        recorded = {
+            "claim_id": "official", "doc_id": "audit", "source_name": "Organizer",
+            "source_class": "official_record", "modality": "unavailable", "topic_key": "pause_duration_minutes",
+            "population_scope": "", "value_text": "", "published_epoch": 200,
+            "valid_from_epoch": -1, "valid_until_epoch": -1, "links": [],
+        }
+        witness = {
+            **recorded, "claim_id": "report", "doc_id": "witness", "source_name": "Witness",
+            "source_class": "informal_or_witness", "modality": "estimated", "value_text": "12",
+        }
+        resolved, verdicts = resolve_ledger([recorded, witness], mode="current")
+        self.assertEqual(verdicts[0]["state"], "unconfirmed_or_unavailable")
+        self.assertIsNone(verdicts[0]["value_text"])
+        by_id = {c["claim_id"]: c for c in resolved}
+        self.assertEqual(by_id["official"]["disposition"], "unconfirmed_or_unavailable")
+        self.assertEqual(by_id["report"]["disposition"], "non_establishing")
 
     def test_deepseek_request_disables_thinking_and_records_reasoning_tokens(self):
-        model = self.agent.model
-        model.settings = replace(model.settings, seed=42)
+        model = Model(replace(self.cfg, seed=42), self.trace)
         response = Mock(status_code=200)
         response.json.return_value = {
             "choices": [{"finish_reason": "tool_calls", "message": {"tool_calls": [

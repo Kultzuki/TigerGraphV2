@@ -17,6 +17,7 @@ INDEX_VERSION = "2"
 PASSAGES_QUERY = "round2_passages_by_id"
 TERM = re.compile(r"[^\W_]+", re.UNICODE)
 MAX_CANDIDATES = 64
+VALID_DOCUMENT_KINDS = frozenset({"", "event", "film", "person", "games", "source_record", "other"})
 
 
 @dataclass(frozen=True)
@@ -64,8 +65,8 @@ def search_index(path: Path, terms: str, *, doc_ids: tuple[str, ...] = (), match
     if (not isinstance(doc_ids, (tuple, list)) or len(doc_ids) > MAX_CANDIDATES
             or any(not isinstance(id, str) or not id.strip() for id in doc_ids)):
         raise ValueError(f"Passage scope accepts at most {MAX_CANDIDATES} nonempty document IDs.")
-    if document_kind not in ("", "source_record"):
-        raise ValueError("Use source_record to restrict passage search to source records.")
+    if document_kind not in VALID_DOCUMENT_KINDS:
+        raise ValueError("Unsupported document_kind filter for passage search.")
     expression = (" AND " if match == "all" else " OR ").join(f'"{word}"' for word in words)
     scope = f"AND doc_id IN ({','.join('?' for _ in doc_ids)})" if doc_ids else ""
     if document_kind:

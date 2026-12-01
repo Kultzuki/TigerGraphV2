@@ -1,0 +1,64 @@
+CREATE OR REPLACE QUERY tg_claim_ledger(
+    SET<VERTEX> seeds,
+    STRING topic_filter = "",
+    INT known_cutoff = -1,
+    BOOL expand_cluster = TRUE
+) FOR GRAPH $graphname SYNTAX v2 {
+    TYPEDEF TUPLE<STRING claim_id, STRING relation, STRING related_id, STRING related_doc_id> ClaimLink;
+    TYPEDEF TUPLE<STRING claim_id, STRING subject_id, STRING doc_id> SubjectLink;
+    ListAccum<ClaimLink> @@links;
+    ListAccum<SubjectLink> @@event_links;
+    ListAccum<SubjectLink> @@person_links;
+    OrAccum @in_dossier;
+
+    anchors = seeds;
+    initial_claims = SELECT c FROM anchors:s -(_>)- EvidenceClaim:c;
+
+    IF expand_cluster THEN
+        seed_events = SELECT e FROM Event:e -(EventHasEvidenceClaim>)- initial_claims:c;
+        seed_people = SELECT p FROM Person:p -(PersonHasEvidenceClaim>)- initial_claims:c;
+        event_claims = SELECT c FROM seed_events:e -(EventHasEvidenceClaim>)- EvidenceClaim:c;
+        person_claims = SELECT c FROM seed_people:p -(PersonHasEvidenceClaim>)- EvidenceClaim:c;
+        cluster_claims = initial_claims UNION event_claims UNION person_claims;
+        out_linked = SELECT t FROM cluster_claims:c -(_>)- EvidenceClaim:t;
+        in_linked = SELECT s FROM EvidenceClaim:s -(_>)- cluster_claims:c;
+        dossier = cluster_claims UNION out_linked UNION in_linked;
+    ELSE
+        dossier = initial_claims;
+    END;
+
+    filtered = SELECT c FROM dossier:c
+        WHERE (known_cutoff < 0 OR c.published_epoch <= known_cutoff)
+          AND (topic_filter == "" OR c.topic_key == topic_filter)
+        POST-ACCUM c.@in_dossier += true
+        ORDER BY c.published_epoch ASC, c.id ASC;
+
+    passages = SELECT p FROM filtered:c -(EvidenceClaimInPassage>)- Passage:p;
+    docs = SELECT d FROM Document:d -(DocumentHasEvidenceClaim>)- filtered:c;
+
+    linked_claims = SELECT t FROM filtered:c -(_>:e)- EvidenceClaim:t
+        WHERE t.@in_dossier
+        ACCUM @@links += ClaimLink(c.id, e.type, t.id, t.doc_id);
+
+    linked_events = SELECT e FROM Event:e -(EventHasEvidenceClaim>)- filtered:c
+        ACCUM @@event_links += SubjectLink(c.id, e.id, c.doc_id);
+    linked_people = SELECT p FROM Person:p -(PersonHasEvidenceClaim>)- filtered:c
+        ACCUM @@person_links += SubjectLink(c.id, p.id, c.doc_id);
+    linked_series = SELECT s FROM EventSeries:s -(SeriesHasEvent>)- linked_events:e;
+    linked_records = SELECT r FROM linked_events:e -(EventHasRecord>)- EventRecord:r;
+
+    builds = SELECT b FROM Round2EvidenceBuild:b WHERE b.id == "corpus";
+
+    PRINT filtered AS rows,
+        filtered.size() AS matched,
+        passages AS passages,
+        docs AS documents,
+        @@links AS links,
+        linked_events AS events,
+        linked_series AS series,
+        linked_records AS event_records,
+        linked_people AS people,
+        @@event_links AS event_links,
+        @@person_links AS person_links,
+        builds AS builds;
+}

@@ -1,24 +1,52 @@
-"""Typed passage discovery, graph readback, and bitemporal claim tools."""
+"""Typed passage discovery, HippoRAG 2 PPR, Table Inspector, and Graphiti claim ledger tools."""
 
+import hashlib
 import json
 from collections import defaultdict
 from pathlib import Path
+from typing import Any
 
 from pyTigerGraph import TigerGraphConnection
 
-from .claim_build import CLAIM_QUERY, RELATIONS, claim_params
-from .claim_resolution import cutoff, resolve_history
+from .claim_build import CLAIM_LEDGER_QUERY, ledger_params
+from .claim_resolution import cutoff, resolve_ledger
+from .config import LocalModelSettings
 from .corpus import stable_id
 from .graph import GraphError, installed_result
-from .passages import INDEX_PATH, MAX_CANDIDATES, PASSAGES_QUERY, search_index
-from .tool_results import DEFAULT_PAGE_SIZE, Coverage, Gap, ToolResult, pages, row_references, vertices
+from .hipporag_build import HIPPO_PPR_QUERY, contextualized_passage_text
+from .local_models import get_embedder, get_reranker
+from .passages import INDEX_PATH, MAX_CANDIDATES, PASSAGES_QUERY, TERM, VALID_DOCUMENT_KINDS, search_index
+from .source_records import EDGE_TO_RELATION
+from .tables import inspect_tables_from_passages
+from .tool_results import Coverage, ToolResult, vertices
 from .tools import _event_rows
 from .trace import TraceRecorder
 from .values import normalized
 
-SUBJECTS = {"event": "Event", "person": "Person", "document": "Document"}
-LINK_NAMES = {name: relation for relation, name in RELATIONS.items()}
 CLAIM_EVENTS_QUERY = "round2_claim_events"
+_QUERY_STOPWORDS = frozenset({
+    "a", "an", "and", "are", "as", "at", "be", "been", "between", "both", "by", "did", "do",
+    "does", "each", "for", "from", "had", "has", "have", "he", "her", "his", "how", "in",
+    "into", "is", "it", "its", "many", "more", "most", "much", "no", "not", "of", "on", "or",
+    "same", "she", "that", "the", "their", "them", "then", "there", "these", "they", "this",
+    "those", "to", "was", "were", "what", "when", "where", "which", "who", "whom", "why",
+    "with", "would", "according", "corpus", "give", "list", "name",
+})
+
+
+def _hippo_build(payload: dict, expected_corpus_sha: str | None = None) -> dict:
+    markers = vertices(payload, "hippo_builds")
+    if len(markers) != 1 or markers[0]["id"] != "corpus" or markers[0].get("verified") is not True:
+        raise GraphError("No verified HippoRAG build was found on this graph. Run ./build.sh with the corpus.")
+    if expected_corpus_sha is not None and markers[0].get("corpus_sha256") != expected_corpus_sha:
+        raise GraphError("The corpus build and HippoRAG build markers on TigerGraph do not match.")
+    return markers[0]
+
+
+def _lexical_query_terms(query: str) -> str:
+    tokens = [tok for tok in TERM.findall(normalized(query)) if len(tok) >= 2 and tok not in _QUERY_STOPWORDS]
+    deduped = list(dict.fromkeys(tokens))[:24]
+    return " ".join(deduped)
 
 
 def _build(payload: dict) -> dict:
@@ -31,7 +59,7 @@ def _build(payload: dict) -> dict:
 def _passages(payload: dict, key: str) -> dict[str, dict]:
     result = {}
     for row in vertices(payload, key):
-        id, doc_id, start, end, text = (row.get(key) for key in ("id", "doc_id", "start_offset", "end_offset", "text"))
+        id, doc_id, start, end, text = (row.get(k) for k in ("id", "doc_id", "start_offset", "end_offset", "text"))
         if (id in result or not isinstance(doc_id, str) or not isinstance(text, str)
                 or type(start) is not int or type(end) is not int or not 0 <= start < end
                 or end - start != len(text) or id != stable_id(doc_id, start, end)):
@@ -40,47 +68,96 @@ def _passages(payload: dict, key: str) -> dict[str, dict]:
     return result
 
 
-def _claims(payload: dict) -> list[dict]:
+def _ledger_claims(payload: dict) -> list[dict]:
     passages = _passages(payload, "passages")
-    links = defaultdict(list)
     rows = vertices(payload, "rows")
     ids = {row["id"] for row in rows}
     if not isinstance(payload.get("links"), list):
         raise GraphError("TigerGraph returned invalid claim lineage.")
+
+    links = defaultdict(list)
     for link in payload["links"]:
         if (not isinstance(link, dict) or link.get("claim_id") not in ids
-                or link.get("relation") not in LINK_NAMES
+                or link.get("relation") not in EDGE_TO_RELATION
                 or not all(isinstance(link.get(key), str) for key in ("related_id", "related_doc_id"))):
             raise GraphError("TigerGraph returned invalid claim lineage.")
-        links[link["claim_id"]].append({"relation": LINK_NAMES[link["relation"]],
-                                        "related_id": link["related_id"], "doc_id": link["related_doc_id"]})
+        links[link["claim_id"]].append({
+            "relation": EDGE_TO_RELATION[link["relation"]],
+            "related_id": link["related_id"],
+            "doc_id": link["related_doc_id"],
+        })
+
+    events_by_claim = defaultdict(set)
+    for link in payload.get("event_links") or ():
+        if isinstance(link, dict) and link.get("claim_id") in ids and isinstance(link.get("subject_id"), str):
+            events_by_claim[link["claim_id"]].add(link["subject_id"])
+
+    people_by_claim = defaultdict(set)
+    for link in payload.get("person_links") or ():
+        if isinstance(link, dict) and link.get("claim_id") in ids and isinstance(link.get("subject_id"), str):
+            people_by_claim[link["claim_id"]].add(link["subject_id"])
+
     for row in rows:
-        id = row.pop("id")
-        quote = row.pop("evidence_text")
+        cid = row.pop("id")
+        quote = row.pop("exact_quote")
         start, end = row.pop("start_offset"), row.pop("end_offset")
         passage = passages.get(row["passage_id"])
         if (not passage or passage["doc_id"] != row["doc_id"] or type(start) is not int or type(end) is not int
                 or not passage["start_offset"] <= start < end <= passage["end_offset"]
                 or passage["text"][start - passage["start_offset"]:end - passage["start_offset"]] != quote):
-            raise GraphError(f"Claim {id} does not match its original passage.")
+            raise GraphError(f"Claim {cid} does not match its original passage.")
         try:
-            value = json.loads(row.pop("value_json"))
+            entities = json.loads(row.pop("entity_names_json", "[]"))
         except (ValueError, TypeError):
-            raise GraphError(f"Claim {id} has an invalid value encoding.") from None
-        row.update({"claim_id": id, "value": value, "source_passage": passage["text"],
-                    "source_start": passage["start_offset"],
-                    "references": [{"doc_id": row["doc_id"], "passage_id": row["passage_id"],
-                                    "start_offset": start, "end_offset": end, "text": quote}],
-                    "links": sorted(links[id], key=lambda link: (link["relation"], link["doc_id"], link["related_id"]))})
+            raise GraphError(f"Claim {cid} has invalid entity_names_json encoding.") from None
+        row.update({
+            "claim_id": cid,
+            "exact_quote": quote,
+            "entities": entities,
+            "source_passage": passage["text"],
+            "source_start": passage["start_offset"],
+            "event_ids": sorted(events_by_claim[cid]),
+            "person_ids": sorted(people_by_claim[cid]),
+            "references": [{
+                "doc_id": row["doc_id"],
+                "passage_id": row["passage_id"],
+                "start_offset": start,
+                "end_offset": end,
+                "text": quote,
+            }],
+            "links": sorted(links[cid], key=lambda item: (item["relation"], item["doc_id"], item["related_id"])),
+        })
     return rows
 
 
 class EvidenceTools:
-    def __init__(self, conn: TigerGraphConnection, trace: TraceRecorder, index_path: Path = INDEX_PATH):
+    def __init__(
+        self,
+        conn: TigerGraphConnection,
+        trace: TraceRecorder,
+        index_path: Path = INDEX_PATH,
+        *,
+        embedder: Any = None,
+        reranker: Any = None,
+        local_cfg: LocalModelSettings | None = None,
+    ):
         self.conn = conn
         self.trace = trace
         self.index_path = index_path
         self.index_checksum = None
+        self._embedder = embedder
+        self._reranker = reranker
+        self.local_cfg = local_cfg
+
+    def _get_embedder(self) -> Any:
+        if self._embedder is None:
+            self._embedder = get_embedder(self.local_cfg)
+        return self._embedder
+
+    def _get_reranker(self) -> Any:
+        if self._reranker is None:
+            self._reranker = get_reranker(self.local_cfg)
+        return self._reranker
 
     def verify_index(self) -> None:
         payload = installed_result(self.conn, self.trace, "round2_build_status", {})
@@ -176,57 +253,314 @@ class EvidenceTools:
         return ToolResult(rows, Coverage({"doc_ids": ids}, "event", len(rows), len(rows), len(rows),
                                          "Events linked in TigerGraph to claims from these sources."), {"people": people})
 
-    def claim_history(self, subject_type: str, subject_id: str, *, predicate: str = "", qualifier: str | None = None,
-                      known_by: str | None = None, page_size: int = DEFAULT_PAGE_SIZE, related_subjects: tuple = ()) -> ToolResult:
-        if (not isinstance(subject_type, str) or subject_type.casefold() not in SUBJECTS
-                or not isinstance(subject_id, str) or not subject_id.strip()):
-            raise ValueError("Supply a subject_id and a subject_type of event, person, or document.")
-        if not isinstance(predicate, str) or (qualifier is not None and not isinstance(qualifier, str)):
-            raise ValueError("Claim predicate and qualifier must be text.")
-        subject = SUBJECTS[subject_type.casefold()]
-        predicate = normalized(predicate)
-        qualifier = normalized(qualifier) if qualifier is not None else None
-        at, when = cutoff("known_by", known_by) if known_by is not None else (None, -1)
-        scope = {"subject_type": subject, "subject_id": subject_id, "predicate": predicate, "qualifier": qualifier,
-                 "known_by": at}
-        anchors = {(subject_id, subject)}
-        for id, kind in related_subjects:
-            if not isinstance(id, str) or not id or kind not in ("Event", "Person"):
-                raise ValueError("Invalid related claim subject.")
-            anchors.add((id, kind))
-        if related_subjects:
-            scope["related_subjects"] = sorted(anchors)
-        params = claim_params(sorted(anchors), predicate, qualifier, when)
-        if subject == "Event" and related_subjects:
-            params["event_context"] = subject_id
-        rows = []
-        marker = None
-        for payload in pages(self.conn, self.trace, CLAIM_QUERY, params, page_size=page_size):
-            build = _build(payload)
-            if marker is not None and marker != build:
-                raise GraphError("The evidence build changed while reading claim history.")
-            marker = build
-            rows.extend(_claims(payload))
-        return ToolResult(rows, Coverage(scope, "claim", len(rows), len(rows), len(rows),
-                                         "All matching source claims in the installed TigerGraph history query."))
+    def get_claim_ledger(
+        self,
+        *,
+        event_ids: tuple[str, ...] | list[str] = (),
+        person_ids: tuple[str, ...] | list[str] = (),
+        doc_ids: tuple[str, ...] | list[str] = (),
+        topic: str = "",
+        mode: str = "current",
+        at: str | None = None,
+        expand_cluster: bool = True,
+    ) -> ToolResult:
+        """Retrieve and bi-temporally resolve the full Graphiti claim dossier for any event, person, or document."""
+        seeds: list[tuple[str, str]] = []
+        for kind, raw_ids in (("Event", event_ids), ("Person", person_ids), ("Document", doc_ids)):
+            for sid in raw_ids or ():
+                if isinstance(sid, str) and sid.strip():
+                    seeds.append((sid.strip(), kind))
+        if not seeds:
+            raise ValueError("Supply at least one event_id, person_id, or doc_id.")
 
-    def resolve_claim(self, subject_type: str, subject_id: str, predicate: str, *, qualifier: str = "",
-                      mode: str = "current", at: str | None = None, page_size: int = DEFAULT_PAGE_SIZE, related_subjects: tuple = ()) -> ToolResult:
-        if (not isinstance(subject_type, str) or subject_type.casefold() not in {"event", "person"}
-                or not isinstance(predicate, str) or not predicate.strip() or not isinstance(qualifier, str)):
-            raise ValueError("Resolve one event or person predicate with its qualifier.")
         timestamp, when = cutoff(mode, at)
-        history = self.claim_history(subject_type, subject_id, predicate=predicate, qualifier=qualifier,
-                                     known_by=timestamp if mode == "known_by" else None, page_size=page_size,
-                                     related_subjects=related_subjects)
-        with self.trace.stage("resolve_source_authority"):
-            rows, resolution = resolve_history(history.rows, mode, when)
-            scope = {**history.coverage.scope, "mode": mode, "at": timestamp}
-            gaps = ()
-            if resolution["state"] == "unresolved":
-                limits = set(resolution["evidence_claim_ids"])
-                references = row_references(row for row in rows if not limits or row["claim_id"] in limits)
-                gaps = (Gap(subject_id, predicate, resolution["reason"], references),)
-            coverage = Coverage(scope, "claim", history.coverage.matched, len(rows), len(rows),
-                                "Source authority and applicability evaluated for the requested predicate and time.", gaps)
-        return ToolResult(rows, coverage, {"resolution": resolution})
+        topic_filter = topic.strip().lower() if isinstance(topic, str) else ""
+        params = ledger_params(
+            sorted(set(seeds)),
+            topic_filter=topic_filter,
+            known_cutoff=when if mode == "known_by" else -1,
+            expand_cluster=bool(expand_cluster),
+        )
+        payload = installed_result(self.conn, self.trace, CLAIM_LEDGER_QUERY, params)
+        _build(payload)
+        claims = _ledger_claims(payload)
+        events = sorted(_event_rows({"rows": payload.get("events", []), "series": payload.get("series", []),
+                                     "records": payload.get("event_records", [])}),
+                        key=lambda r: (r["year"], r["sport"], r["id"]))
+        people = sorted(vertices(payload, "people"), key=lambda p: (p["name"], p["id"]))
+        docs = sorted(vertices(payload, "documents"), key=lambda d: d["id"])
+
+        with self.trace.stage("resolve_claim_ledger"):
+            annotated, verdicts = resolve_ledger(claims, mode=mode, at=timestamp)
+
+        scope = {
+            "event_ids": sorted({s for s, k in seeds if k == "Event"}),
+            "person_ids": sorted({s for s, k in seeds if k == "Person"}),
+            "doc_ids": sorted({s for s, k in seeds if k == "Document"}),
+            "topic": topic_filter,
+            "mode": mode,
+            "at": timestamp,
+            "expand_cluster": bool(expand_cluster),
+        }
+        coverage = Coverage(
+            scope,
+            "claim",
+            len(annotated),
+            len(annotated),
+            len(annotated),
+            "Full bi-temporal Graphiti claim dossier resolved via universal epistemic rules.",
+        )
+        summary = {
+            "verdicts": verdicts,
+            "events": events,
+            "people": people,
+            "documents": docs,
+            "mode": mode,
+            "at": timestamp,
+        }
+        return ToolResult(annotated, coverage, summary)
+
+    def hipporag_search(
+        self,
+        query: str,
+        *,
+        doc_ids: tuple[str, ...] | list[str] = (),
+        document_kind: str = "",
+        limit: int = 10,
+        vec_top_k: int = 20,
+        lex_top_k: int = 12,
+        num_iters: int = 4,
+        damping: float = 0.85,
+        rerank: bool = True,
+    ) -> ToolResult:
+        """Hybrid TigerGraph HNSW vector + lexical-seeded PPR + cross-encoder reranking."""
+        if not isinstance(query, str) or not query.strip() or len(query) > 1024:
+            raise ValueError("HippoRAG search requires a nonempty query string of at most 1024 characters.")
+        if type(limit) is not int or not 1 <= limit <= 32:
+            raise ValueError("HippoRAG limit must be an integer between 1 and 32.")
+        if type(vec_top_k) is not int or not 1 <= vec_top_k <= 64:
+            raise ValueError("HippoRAG vec_top_k must be an integer between 1 and 64.")
+        if type(lex_top_k) is not int or not 0 <= lex_top_k <= 32:
+            raise ValueError("HippoRAG lex_top_k must be an integer between 0 and 32.")
+        if type(num_iters) is not int or not 0 <= num_iters <= 10:
+            raise ValueError("HippoRAG num_iters must be an integer between 0 and 10.")
+        if not isinstance(damping, (int, float)) or not 0.0 < float(damping) < 1.0:
+            raise ValueError("HippoRAG damping must be strictly between 0 and 1.")
+        if document_kind not in VALID_DOCUMENT_KINDS:
+            raise ValueError("Unsupported document_kind filter for HippoRAG search.")
+        scoped_docs = tuple(dict.fromkeys(d.strip() for d in doc_ids if isinstance(d, str) and d.strip()))
+        if len(scoped_docs) > MAX_CANDIDATES:
+            raise ValueError(f"HippoRAG doc_ids accepts at most {MAX_CANDIDATES} document IDs.")
+
+        lex_seed_ids: list[str] = []
+        lex_terms = _lexical_query_terms(query)
+        if lex_top_k > 0 and lex_terms and self.index_path.is_file():
+            with self.trace.stage("hipporag_lexical_seeds", terms=lex_terms):
+                checksum, cands_all, _ = search_index(
+                    self.index_path, lex_terms, doc_ids=scoped_docs, match="all",
+                    limit=lex_top_k, rank="diverse", document_kind=document_kind,
+                )
+                self.index_checksum = checksum
+                lex_seed_ids = [c.passage_id for c in cands_all]
+                if len(lex_seed_ids) < max(1, lex_top_k // 2) and " " in lex_terms:
+                    _, cands_any, _ = search_index(
+                        self.index_path, lex_terms, doc_ids=scoped_docs, match="any",
+                        limit=lex_top_k, rank="diverse", document_kind=document_kind,
+                    )
+                    for cand in cands_any:
+                        if cand.passage_id not in lex_seed_ids:
+                            lex_seed_ids.append(cand.passage_id)
+                            if len(lex_seed_ids) >= lex_top_k:
+                                break
+
+        with self.trace.stage("embed_query"):
+            query_vec = [round(float(x), 6) for x in self._get_embedder().embed_queries([query])[0]]
+
+        vec_sha = hashlib.sha256(json.dumps(query_vec).encode()).hexdigest()[:16]
+        result_limit = min(64, max(24, limit * 2))
+        tg_params = {
+            "query_vec": query_vec,
+            "lexical_seed_ids": lex_seed_ids,
+            "scope_doc_ids": list(scoped_docs),
+            "document_kind": document_kind,
+            "vec_top_k": vec_top_k,
+            "result_limit": result_limit,
+            "num_iters": num_iters,
+            "damping": float(damping),
+            "vec_weight": 0.65,
+            "lex_weight": 0.35,
+            "max_entity_degree": 300,
+            "min_mass": 0.0001,
+        }
+        logged_params = {**tg_params, "query_vec": {"dim": len(query_vec), "sha256": vec_sha}}
+        payload = installed_result(self.conn, self.trace, HIPPO_PPR_QUERY, tg_params, logged_params=logged_params)
+
+        marker = _build(payload)
+        _hippo_build(payload, marker.get("corpus_sha256"))
+        if self.index_checksum is not None and marker.get("corpus_sha256") != self.index_checksum:
+            raise GraphError("The passage index and TigerGraph were built from different corpora.")
+
+        raw_scores: dict[str, dict[str, Any]] = {}
+        for row in payload.get("rows", []):
+            attrs = row.get("attributes", {}) if isinstance(row, dict) else {}
+            vid = row.get("v_id") if isinstance(row, dict) else None
+            if isinstance(vid, str):
+                raw_scores[vid] = {
+                    "ppr": float(attrs.get("@ppr", 0.0)),
+                    "vec_sim": float(attrs.get("@vec_sim", 0.0)),
+                    "seed": float(attrs.get("@seed", 0.0)),
+                    "is_lex_seed": bool(attrs.get("@is_lex_seed", False)),
+                }
+
+        originals = _passages(payload, "rows")
+        docs = {row["id"]: row for row in vertices(payload, "documents")}
+        lex_rank_map = {pid: idx + 1 for idx, pid in enumerate(lex_seed_ids)}
+        vec_sorted = sorted(
+            (pid for pid, sc in raw_scores.items() if sc["vec_sim"] > 0.0),
+            key=lambda pid: (-raw_scores[pid]["vec_sim"], pid),
+        )
+        vec_rank_map = {pid: idx + 1 for idx, pid in enumerate(vec_sorted)}
+        ppr_sorted = sorted(
+            raw_scores,
+            key=lambda pid: (-raw_scores[pid]["ppr"], -raw_scores[pid]["vec_sim"], pid),
+        )
+        ppr_rank_map = {pid: idx + 1 for idx, pid in enumerate(ppr_sorted)}
+
+        candidates: list[dict[str, Any]] = []
+        for pid in ppr_sorted:
+            passage = originals[pid]
+            doc = docs.get(passage["doc_id"])
+            if not doc or not isinstance(doc.get("title"), str):
+                raise GraphError(f"TigerGraph did not return the source document for passage {pid}.")
+            sc = raw_scores[pid]
+            rrf = 0.0
+            sources: list[str] = []
+            if pid in ppr_rank_map:
+                rrf += 1.0 / (60 + ppr_rank_map[pid])
+            if pid in vec_rank_map:
+                rrf += 1.0 / (60 + vec_rank_map[pid])
+                sources.append("vector")
+            if pid in lex_rank_map:
+                rrf += 1.0 / (60 + lex_rank_map[pid])
+                sources.append("lexical")
+            if pid not in vec_rank_map and pid not in lex_rank_map and sc["ppr"] > 0.0:
+                sources.append("ppr_bridge")
+            elif sc["ppr"] > 0.0:
+                sources.append("ppr")
+
+            ref = {
+                "passage_id": pid,
+                "doc_id": passage["doc_id"],
+                "start_offset": passage["start_offset"],
+                "end_offset": passage["end_offset"],
+                "text": passage["text"],
+            }
+            candidates.append({
+                "title": doc["title"],
+                "document_kind": doc["kind"],
+                "section": passage["section"],
+                **ref,
+                "retrieval_sources": sources,
+                "scores": {
+                    "ppr": round(sc["ppr"], 6),
+                    "vec_sim": round(sc["vec_sim"], 6),
+                    "rrf": round(rrf, 6),
+                },
+                "references": [ref],
+            })
+
+        candidates.sort(
+            key=lambda row: (-row["scores"]["rrf"], -row["scores"]["ppr"], -row["scores"]["vec_sim"], row["passage_id"])
+        )
+        pool_size = min(len(candidates), max(16, limit * 2), 24)
+        pool = candidates[:pool_size]
+
+        if rerank and pool:
+            reranker = self._get_reranker()
+            rerank_texts = [
+                contextualized_passage_text(row["title"], row["section"], row["text"])
+                for row in pool
+            ]
+            with self.trace.stage("rerank_passages", pool_size=len(pool)):
+                rerank_scores = reranker.score(query, rerank_texts)
+            for row, r_score in zip(pool, rerank_scores, strict=True):
+                row["scores"]["rerank"] = round(float(r_score), 6)
+            pool.sort(key=lambda row: (-row["scores"]["rerank"], -row["scores"]["rrf"], row["passage_id"]))
+
+        selected = pool[:limit]
+        bridge_entities = sorted(
+            payload.get("bridge_entities", []),
+            key=lambda item: (-float(item.get("score", 0.0)), item.get("entity_type", ""), item.get("label", "")),
+        )
+        scope = {
+            "query": query,
+            "doc_ids": list(scoped_docs),
+            "document_kind": document_kind,
+            "limit": limit,
+            "vec_top_k": vec_top_k,
+            "lex_top_k": lex_top_k,
+            "num_iters": num_iters,
+            "damping": float(damping),
+            "rerank": bool(rerank),
+        }
+        coverage = Coverage(
+            scope,
+            "passage",
+            len(candidates),
+            len(pool),
+            len(selected),
+            "TigerGraph HNSW vector + lexical-seeded HippoRAG 2 PPR, fused with RRF and cross-encoder reranked.",
+            truncated=len(candidates) > len(selected),
+        )
+        summary = {
+            "bridge_entities": bridge_entities,
+            "vector_seeds": len(vec_rank_map),
+            "lexical_seeds": len(lex_seed_ids),
+            "ppr_candidates": len(candidates),
+        }
+        return ToolResult(selected, coverage, summary)
+
+    def inspect_tables(
+        self,
+        doc_id: str,
+        *,
+        table_indices: tuple[int, ...] | list[int] = (),
+        contains: str = "",
+        exclude_contains: str = "",
+        column_filters: dict[str, str] | None = None,
+        numeric_column: str = "",
+        deduplicate_by: str = "",
+        mode: str = "auto",
+        limit: int = 100,
+        offset: int = 0,
+    ) -> ToolResult:
+        """Retrieve a document's TigerGraph passages and inspect/filter/aggregate its tables."""
+        doc = self.document_passages(doc_id)
+        if not doc.rows:
+            return ToolResult(
+                [],
+                Coverage(
+                    {"doc_id": doc_id, "mode": mode},
+                    "table",
+                    0,
+                    0,
+                    0,
+                    "Document was not found or has no passages in TigerGraph.",
+                ),
+                {"doc_id": doc_id, "total_tables": 0},
+            )
+        with self.trace.stage("inspect_tables", doc_id=doc_id, mode=mode):
+            return inspect_tables_from_passages(
+                doc_id,
+                doc.rows[0]["title"],
+                doc.rows,
+                table_indices=table_indices,
+                contains=contains,
+                exclude_contains=exclude_contains,
+                column_filters=column_filters,
+                numeric_column=numeric_column,
+                deduplicate_by=deduplicate_by,
+                mode=mode,
+                limit=limit,
+                offset=offset,
+            )

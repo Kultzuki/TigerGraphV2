@@ -60,3 +60,32 @@ class Settings:
 
         return cls(host.rstrip("/"), graph, username, password, secret, token,
                    port("TG_GSQL_PORT"), port("TG_RESTPP_PORT"))
+
+
+@dataclass(frozen=True)
+class LocalModelSettings:
+    embed_provider: str = "local"
+    embed_model: str = "Qwen/Qwen3-Embedding-0.6B"
+    embed_dim: int = 512
+    rerank_model: str = "Qwen/Qwen3-Reranker-0.6B"
+    device: str = "auto"
+
+    @classmethod
+    def load(cls, env_file: Path = ROOT / ".env") -> "LocalModelSettings":
+        env = {**dotenv_values(env_file, interpolate=False), **os.environ}
+        provider = (env.get("ROUND2_EMBED_PROVIDER") or "local").strip().lower()
+        if provider not in {"local"}:
+            raise ConfigurationError("ROUND2_EMBED_PROVIDER must be 'local'.")
+        embed_model = (env.get("ROUND2_EMBED_MODEL") or "Qwen/Qwen3-Embedding-0.6B").strip()
+        if not embed_model:
+            raise ConfigurationError("ROUND2_EMBED_MODEL must not be empty.")
+        raw_dim = (env.get("ROUND2_EMBED_DIM") or "512").strip()
+        if not raw_dim.isascii() or not raw_dim.isdecimal() or not 32 <= int(raw_dim) <= 1024:
+            raise ConfigurationError("ROUND2_EMBED_DIM must be an integer between 32 and 1024.")
+        rerank_model = (env.get("ROUND2_RERANK_MODEL") or "Qwen/Qwen3-Reranker-0.6B").strip()
+        if not rerank_model:
+            raise ConfigurationError("ROUND2_RERANK_MODEL must not be empty.")
+        device = (env.get("ROUND2_DEVICE") or "auto").strip().lower()
+        if device not in {"auto", "mps", "cuda", "cpu"}:
+            raise ConfigurationError("ROUND2_DEVICE must be auto, mps, cuda, or cpu.")
+        return cls(provider, embed_model, int(raw_dim), rerank_model, device)

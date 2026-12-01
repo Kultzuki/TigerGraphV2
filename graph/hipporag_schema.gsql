@@ -1,0 +1,7 @@
+ADD VERTEX Round2HippoBuild (PRIMARY_ID id STRING, corpus_sha256 STRING, dataset_sha256 STRING,
+    embed_model STRING, embed_dim INT, verified BOOL) WITH primary_id_as_attribute="true";
+
+ADD UNDIRECTED EDGE PassageMentionsPerson (FROM Passage, TO Person);
+ADD UNDIRECTED EDGE PassageMentionsFilm (FROM Passage, TO Film);
+ADD UNDIRECTED EDGE PassageMentionsOffice (FROM Passage, TO Office);
+ADD UNDIRECTED EDGE PassageMentionsEvent (FROM Passage, TO Event);

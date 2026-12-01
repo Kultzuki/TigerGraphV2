@@ -10,9 +10,7 @@ from .config import ROOT, Settings
 from .graph import GraphError
 from .ingest import build as build_corpus, install_tools
 from .model import AgentError
-from .runner import run_questions
 from .smoke import Document, build as build_smoke
-from .structured import run_structured
 from .trace import GraphCallLimit
 
 
@@ -53,7 +51,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.questions.resolve() == args.answers.resolve() or args.answers.is_dir():
             raise ValueError("Choose an answer file distinct from the questions file.")
         settings = Settings.load()
-        run = run_structured if args.structured else run_questions
+        if args.structured:
+            from .structured import run_structured as run
+        else:
+            from .runner import run_questions as run
         result = run(settings, args.questions, args.answers)
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0

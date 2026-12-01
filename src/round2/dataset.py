@@ -9,6 +9,7 @@ from functools import lru_cache
 
 from .corpus import Coverage, Document, Field, Infobox, Passage, stable_id
 from .events import EDITION_TITLE, EVENT_TITLE, EventIdentity, event_box, event_identity, podium_slots, table_podium
+from .source_records import has_source_header
 from .values import NUMBER, ParsedNames, money_value, names_in_value, normalized, raw, summary_count, term_date
 
 PERSON_BOXES = ("person", "officeholder", "writer", "scientist")
@@ -179,7 +180,7 @@ class SourceModel:
         biography = doc.box(*PERSON_BOXES)
         edition = EDITION_TITLE.fullmatch(doc.title) if doc.box("olympic games") else None
         kind = ("event" if event else "film" if film else "person" if biography else
-                "games" if edition else "source_record" if doc.synthetic and not doc.boxes else "other")
+                "games" if edition else "source_record" if not doc.boxes and (has_source_header(doc.text) or doc.synthetic) else "other")
         self.graph.vertex("Document", doc.id, title=doc.title, url=doc.url, wikidata_qid=doc.qid,
                           wikipedia_pageid=doc.page_id, synthetic=doc.synthetic, kind=kind,
                           body_start=doc.body_start, character_count=len(doc.text),

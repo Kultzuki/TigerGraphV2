@@ -11,10 +11,10 @@ from subprocess import TimeoutExpired, run
 from tempfile import mkdtemp
 from time import perf_counter_ns
 
-from .agent import Agent
 from .config import ROOT
 from .graph import connect
 from .model import Model, ModelSettings
+from .react_agent import ReActAgent as Agent
 from .trace import TraceRecorder, append_jsonl, elapsed_ms
 
 
@@ -59,12 +59,22 @@ def run_questions(settings, questions: Path, answers: Path):
             "source_commit": source_commit(),
             "questions_file": str(questions.resolve()), "graph": settings.graph,
             "model": cfg.model, "seed": cfg.seed, "provider": "chat_completions",
+            "agent": "v3_react",
             "thinking": cfg.thinking, "followups": cfg.followups,
             "passage_rank": cfg.passage_rank,
-            "limits": {"model_calls": cfg.max_model_calls, "tool_calls": cfg.max_tool_calls,
+            "limits": {"agent_turns": cfg.max_agent_turns,
+                       "model_calls": cfg.max_model_calls, "tool_calls": cfg.max_tool_calls,
                        "graph_calls": cfg.max_graph_calls, "model_retries": cfg.retries, "timeout_s": cfg.timeout},
             "started_at": datetime.now(UTC).isoformat(), "questions": 0, "statuses": Counter(),
-            "input_tokens": 0, "output_tokens": 0, "model_calls": 0, "graph_calls": 0}
+            "input_tokens": 0, "cache_hit_tokens": 0, "cache_miss_tokens": 0,
+            "cache_hit_rate_pct": 0.0, "output_tokens": 0,
+            "pricing_usd_per_m": {
+                "input": cfg.input_price_per_m,
+                "cache_hit": cfg.cache_hit_price_per_m,
+                "output": cfg.output_price_per_m,
+            },
+            "estimated_cost_usd": 0.0,
+            "model_calls": 0, "graph_calls": 0}
     seen = set()
     try:
         with connect(settings) as conn, questions.open(encoding="utf-8") as stream:
@@ -90,6 +100,7 @@ def run_questions(settings, questions: Path, answers: Path):
                     meta["graph_calls"] += trace.graph_calls
                     for key in ("input_tokens", "output_tokens"):
                         meta[key] += answer[key]
+                    meta["cache_hit_tokens"] += sum(step.get("cache_hit_tokens", 0) for step in trace.steps)
                 except Exception as exc:
                     if trace is not None:
                         append_jsonl(directory / "failure.jsonl", {"qid": trace.qid, "error": type(exc).__name__,
@@ -107,6 +118,20 @@ def run_questions(settings, questions: Path, answers: Path):
         meta["state"] = "failed"
         raise
     finally:
+        meta["cache_miss_tokens"] = max(0, meta["input_tokens"] - meta["cache_hit_tokens"])
+        meta["cache_hit_rate_pct"] = (
+            round(100.0 * meta["cache_hit_tokens"] / meta["input_tokens"], 2)
+            if meta["input_tokens"] > 0
+            else 0.0
+        )
+        meta["estimated_cost_usd"] = round(
+            (
+                meta["cache_miss_tokens"] * cfg.input_price_per_m
+                + meta["cache_hit_tokens"] * cfg.cache_hit_price_per_m
+                + meta["output_tokens"] * cfg.output_price_per_m
+            ) / 1_000_000,
+            6,
+        )
         meta["elapsed_ms"] = elapsed_ms(start)
         manifest.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
     return meta
