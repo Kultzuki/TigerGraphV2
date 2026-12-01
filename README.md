@@ -33,7 +33,7 @@ question ──► V3 Native Tool-Calling ReActAgent (17 TigerGraph tools + subm
 
 3. **HippoRAG 2 + Native TigerGraph HNSW (`src/round2/hipporag_build.py`, `local_models.py`, `graph/hipporag_schema.gsql`, `graph/tg_hipporag_ppr.gsql`)**
    - Undirected entity-mention graph (`PassageMentionsEvent`, `PassageMentionsPerson`, `PassageMentionsFilm`, `PassageMentionsOffice`).
-   - Local Apple Silicon MPS / CPU models (`Qwen/Qwen3-Embedding-0.6B` at 512 dims and `Qwen/Qwen3-Reranker-0.6B` cross-encoder) with cache-first loading and `$0.00` embedding/reranking cost.
+   - Local Apple Silicon MPS / CPU models (`Qwen/Qwen3-Embedding-0.6B` at 512 dims and `Qwen/Qwen3-Reranker-0.6B` cross-encoder with MPS-safe batched scoring and cache cleanup) with cache-first loading and `$0.00` embedding/reranking cost.
    - Native TigerGraph 4.2.6 HNSW vector index on `Passage.emb`, combined with SQLite FTS5 lexical seeds, `tg_hipporag_ppr` Personalized PageRank, Reciprocal Rank Fusion (RRF), and cross-encoder reranking (`hipporag_search`).
 
 4. **Universal Table Inspector (`src/round2/tables.py`, `EvidenceTools.inspect_tables`)**
@@ -120,17 +120,25 @@ Each run writes:
 
 ---
 
+## Verified `Round2V3` Graph & Benchmark Summary
+
+- **TigerGraph 4.2.6 (`Round2V3`)**: `3,530` documents, `18,971` passages (512-dim HNSW `Passage.emb`), `2,749` events, `8,599` medal awards, `549` films, `240` office terms, `146` Graphiti `EvidenceClaim` vertices + 5 lineage edge types, and `298,665` verified relationships.
+- **Public 50 (`round2-submission-v3`, `deepseek-flash`)**: `92.0%` strict (`46/50`), `167/167` facts (`100%`), `4/4` abstentions, `100.0%` retrieval recall, `96.25%` citation recall, `50/50` TigerGraph-backed.
+- **Hidden 50 (`round2-submission-v3`, `deepseek-flash`)**: `50/50` completed, `50/50` TigerGraph-backed, `4` `not_in_corpus` abstentions.
+
+---
+
 ## Testing & Verification
 
 ```sh
 # Offline unit test suite (0 skipped)
-uv run python -m unittest discover -s tests
+uv run --locked --cache-dir .uv-cache python -m unittest discover -s tests
 
 # Phase 0-3 live verifications against Round2V3
-uv run python tests/probe_phase0.py
-uv run python tests/validate_phase1.py --live
-uv run python tests/validate_phase2.py --live
-uv run python tests/validate_phase3_agent.py --live
+uv run --locked --cache-dir .uv-cache python tests/probe_phase0.py
+uv run --locked --cache-dir .uv-cache python tests/validate_phase1.py --live
+uv run --locked --cache-dir .uv-cache python tests/validate_phase2.py --live
+uv run --locked --cache-dir .uv-cache python tests/validate_phase3_agent.py --live
 ```
 
 ## Public Evaluation & Matched Submission Workflow
@@ -138,11 +146,11 @@ uv run python tests/validate_phase3_agent.py --live
 ```sh
 # Public 50-question evaluation
 mkdir -p outputs/phase4-public50
-uv run python evaluation/public_eval.py prepare hackathon-resources-round2/questions_public.jsonl outputs/phase4-public50/public_questions.jsonl
+uv run --locked --cache-dir .uv-cache python evaluation/public_eval.py prepare hackathon-resources-round2/questions_public.jsonl outputs/phase4-public50/public_questions.jsonl
 ./run.sh outputs/phase4-public50/public_questions.jsonl outputs/phase4-public50/public_answers.jsonl > outputs/phase4-public50/public.run.json
-uv run python evaluation/public_eval.py validate hackathon-resources-round2/questions_public.jsonl hackathon-resources-round2/corpus.jsonl outputs/phase4-public50/public.run.json
-uv run python evaluation/public_eval.py review hackathon-resources-round2/questions_public.jsonl hackathon-resources-round2/corpus.jsonl outputs/phase4-public50/public.run.json > outputs/phase4-public50/public.review.jsonl
-uv run python evaluation/public_eval.py score hackathon-resources-round2/questions_public.jsonl hackathon-resources-round2/corpus.jsonl outputs/phase4-public50/public.run.json outputs/phase4-public50/public.adjudication.jsonl > outputs/phase4-public50/public.score.json
+uv run --locked --cache-dir .uv-cache python evaluation/public_eval.py validate hackathon-resources-round2/questions_public.jsonl hackathon-resources-round2/corpus.jsonl outputs/phase4-public50/public.run.json
+uv run --locked --cache-dir .uv-cache python evaluation/public_eval.py review hackathon-resources-round2/questions_public.jsonl hackathon-resources-round2/corpus.jsonl outputs/phase4-public50/public.run.json > outputs/phase4-public50/public.review.jsonl
+uv run --locked --cache-dir .uv-cache python evaluation/public_eval.py score hackathon-resources-round2/questions_public.jsonl hackathon-resources-round2/corpus.jsonl outputs/phase4-public50/public.run.json outputs/phase4-public50/public.adjudication.jsonl > outputs/phase4-public50/public.score.json
 ```
 
 For the final submission, commit and tag the clean V3 checkout, run both the public and hidden 50-question splits from that tagged commit with identical `TG_GRAPH=Round2V3` and model settings, and generate `metrics.json` with `evaluation/submission_metrics.py --tag <tag>`.

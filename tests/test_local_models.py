@@ -178,3 +178,58 @@ class LocalRerankerTests(unittest.TestCase):
         self.assertIn(DEFAULT_RERANK_INSTRUCTION, formatted)
         self.assertIn("<Query>: my q", formatted)
         self.assertIn("<Document>: my doc", formatted)
+
+    def test_mps_caps_batch_size_max_length_and_empties_cache(self):
+        tok = self._mock_tokenizer()
+        seen_max_lengths: list[int | None] = []
+        base_tok = tok.side_effect
+
+        def recording_tok(pairs, **kwargs):
+            seen_max_lengths.append(kwargs.get("max_length"))
+            return base_tok(pairs, **kwargs)
+
+        tok.side_effect = recording_tok
+
+        seen_devices: list[str] = []
+
+        class _FakeTensor:
+            def __init__(self, data: torch.Tensor):
+                self._data = data
+                self.shape = data.shape
+
+            def to(self, dev):
+                seen_devices.append(dev)
+                return self._data
+
+        def pad_fn(encoded, **kwargs):
+            return {"input_ids": _FakeTensor(torch.tensor(encoded["input_ids"], dtype=torch.long))}
+
+        tok.pad.side_effect = pad_fn
+
+        batch_sizes: list[int] = []
+
+        def model_forward(**batch):
+            bsz = int(batch["input_ids"].shape[0])
+            batch_sizes.append(bsz)
+            logits = torch.zeros((bsz, 3, 5), dtype=torch.float32)
+            logits[:, -1, 1] = 2.0
+            return SimpleNamespace(logits=logits)
+
+        mock_model = MagicMock(side_effect=model_forward)
+        mock_model.to.return_value = mock_model
+        mock_model.eval.return_value = mock_model
+
+        with patch("round2.local_models.resolve_device", return_value="mps"), \
+             patch("transformers.AutoTokenizer.from_pretrained", return_value=tok), \
+             patch("transformers.AutoModelForCausalLM.from_pretrained", return_value=mock_model), \
+             patch.object(torch.mps, "empty_cache", create=True) as empty_cache:
+            reranker = LocalReranker(device="mps")
+            self.assertEqual(reranker.max_length, 2048)
+            scores = reranker.score("q", ["d0", "d1", "d2", "d3", "d4"], batch_size=8)
+
+        self.assertEqual(batch_sizes, [2, 2, 1])
+        self.assertEqual(seen_devices, ["mps", "mps", "mps"])
+        self.assertEqual(seen_max_lengths, [2046, 2046, 2046])
+        self.assertEqual(empty_cache.call_count, 3)
+        self.assertEqual(len(scores), 5)
+        self.assertTrue(all(isinstance(s, float) and 0.0 <= s <= 1.0 for s in scores))

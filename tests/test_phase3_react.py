@@ -307,6 +307,24 @@ class ToolSchemasAndFormattersTests(unittest.TestCase):
         self.assertEqual(obs["returned_range"], [1, 2])
         self.assertIsNone(obs["next_offset"])
 
+    def test_compact_schemas_clean_prompt_and_gap_summarization(self):
+        from round2.react_agent import SYSTEM_PROMPT
+
+        self.assertLess(len(json.dumps(ALL_TOOLS, separators=(",", ":"))), 13500)
+        self.assertNotIn("R1, R2", SYSTEM_PROMPT)
+        self.assertNotIn("repechage", SYSTEM_PROMPT)
+
+        small_gaps = tuple(Gap(f"e{i}", "nations", "missing", [{"doc_id": f"D{i}"}]) for i in range(2))
+        small_obs = format_tool_observation("events", ToolResult([], Coverage({}, "event", 0, 0, 0, "fixture", small_gaps)))
+        self.assertEqual(len(small_obs["coverage"]["gaps"]), 2)
+        self.assertNotIn("gap_count", small_obs["coverage"])
+
+        many_gaps = tuple(Gap(f"e{i}", "nations", "missing", [{"doc_id": f"D{i}"}]) for i in range(50))
+        many_obs = format_tool_observation("events", ToolResult([], Coverage({}, "event", 0, 0, 0, "fixture", many_gaps)))
+        self.assertEqual(many_obs["coverage"]["gap_count"], 50)
+        self.assertEqual(many_obs["coverage"]["gap_counts"], {"nations:missing": 50})
+        self.assertEqual(len(many_obs["coverage"]["gaps"]), 5)
+
 
 class ReActAgentTests(unittest.TestCase):
     def setUp(self):

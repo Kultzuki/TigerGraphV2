@@ -200,7 +200,7 @@ class LocalReranker:
         self,
         model_name: str = "Qwen/Qwen3-Reranker-0.6B",
         device: str = "auto",
-        max_length: int = 8192,
+        max_length: int = 2048,
     ) -> None:
         self.model_name = model_name
         self.requested_device = device
@@ -277,11 +277,12 @@ class LocalReranker:
 
         tokenizer, model = self._load()
         dev = self.device
+        effective_batch_size = max(1, min(batch_size, 2) if dev == "mps" else batch_size)
         body_max_len = max(64, self.max_length - len(self._prefix_ids) - len(self._suffix_ids))
         scores: list[float] = []
 
-        for start in range(0, len(documents), batch_size):
-            chunk = documents[start : start + batch_size]
+        for start in range(0, len(documents), effective_batch_size):
+            chunk = documents[start : start + effective_batch_size]
             pairs = [self.format_pair(query, doc, instruction=instruction) for doc in chunk]
             tokenized = tokenizer(
                 pairs,
@@ -295,12 +296,16 @@ class LocalReranker:
             ]
             padded = tokenizer.pad(tokenized, padding=True, return_tensors="pt")
             batch = {k: v.to(dev) for k, v in padded.items()}
-            with torch.no_grad():
-                logits = model(**batch).logits[:, -1, :]
+            with torch.inference_mode():
+                outputs = model(**batch)
+                logits = outputs.logits[:, -1, :]
             pair_logits = torch.stack(
                 [logits[:, self._no_id], logits[:, self._yes_id]], dim=1
             ).to(torch.float32)
-            probs = torch.nn.functional.log_softmax(pair_logits, dim=-1)[:, 1].exp().tolist()
+            probs = torch.nn.functional.log_softmax(pair_logits, dim=-1)[:, 1].exp().cpu().tolist()
+            del outputs, logits, pair_logits, batch, padded
+            if dev == "mps" and hasattr(torch, "mps") and hasattr(torch.mps, "empty_cache"):
+                torch.mps.empty_cache()
             for prob in probs:
                 val = float(prob)
                 if not math.isfinite(val) or not 0.0 <= val <= 1.0:

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import date
 from typing import Any
 
@@ -15,22 +15,22 @@ from .tools import COLORS, EVENT_GROUPS, EventScope, PersonSelector, StructuredT
 from .values import normalized
 
 _SCOPE_PROPERTIES: dict[str, Any] = {
-    "year": {"type": "integer", "description": "Single edition year."},
-    "year_from": {"type": "integer", "description": "Inclusive start year."},
-    "year_to": {"type": "integer", "description": "Inclusive end year."},
-    "years": {"type": "array", "items": {"type": "integer"}, "description": "Explicit edition years."},
-    "season": {"type": "string", "enum": ["", "Summer", "Winter"], "description": "Olympic season."},
-    "relative_edition": {"type": "string", "enum": ["", "next", "previous"], "description": "Adjacent edition; requires year and season."},
-    "sport": {"type": "string", "description": "Canonical Olympic sport."},
-    "discipline": {"type": "string", "description": "Sport discipline."},
-    "gender": {"type": "string", "enum": ["", "men", "women", "mixed"], "description": "Event gender."},
-    "event_format": {"type": "string", "enum": ["", "individual", "team"], "description": "Individual or team format."},
-    "event_class": {"type": "string", "description": "Event class."},
-    "event_name": {"type": "string", "description": "Normalized event name (e.g. '100 metres', 'keirin')."},
-    "series_id": {"type": "string", "description": "Exact series ID."},
-    "event_id": {"type": "string", "description": "Exact event ID."},
-    "source_doc_id": {"type": "string", "description": "Source doc ID."},
-    "synthetic": {"type": "boolean", "description": "Filter synthetic (LA 2028) vs real events."},
+    "year": {"type": "integer"},
+    "year_from": {"type": "integer"},
+    "year_to": {"type": "integer"},
+    "years": {"type": "array", "items": {"type": "integer"}},
+    "season": {"type": "string", "enum": ["Summer", "Winter"]},
+    "relative_edition": {"type": "string", "enum": ["next", "previous"]},
+    "sport": {"type": "string"},
+    "discipline": {"type": "string"},
+    "gender": {"type": "string", "enum": ["men", "women", "mixed"]},
+    "event_format": {"type": "string", "enum": ["individual", "team"]},
+    "event_class": {"type": "string"},
+    "event_name": {"type": "string"},
+    "series_id": {"type": "string"},
+    "event_id": {"type": "string"},
+    "source_doc_id": {"type": "string"},
+    "synthetic": {"type": "boolean"},
 }
 _SCOPE_KEYS = frozenset(_SCOPE_PROPERTIES)
 
@@ -58,176 +58,176 @@ _VALID_DOC_KINDS = sorted(k for k in VALID_DOCUMENT_KINDS if k)
 TIGERGRAPH_TOOLS: list[dict[str, Any]] = [
     _tool_def(
         "events",
-        "Look up or enumerate distinct Olympic events and their article metadata (venue, date, winning_value, competitors, nations, teams, claim_count).",
+        "List Olympic events and metadata (venue, date, winning_value, participation, claim_count).",
         {**_SCOPE_PROPERTIES},
     ),
     _tool_def(
         "event_counts",
-        "Count distinct Olympic event articles grouped by a dimension (year, season, sport, discipline, gender, event_format, event_class, series_id), including min/max extrema.",
+        "Count distinct Olympic events grouped by dimension, with min/max extrema.",
         {
             **_SCOPE_PROPERTIES,
-            "by": {"type": "string", "enum": list(EVENT_GROUPS), "description": "Grouping dimension (default: 'year')."},
+            "by": {"type": "string", "enum": list(EVENT_GROUPS)},
         },
     ),
     _tool_def(
         "medal_results",
-        "Retrieve Olympic podium medal awards, recipients, and NOCs in an event scope. Also computes repeated gold winners and per-athlete medal counts.",
+        "Retrieve podium medals, recipients, NOCs, repeated gold winners, and athlete medal counts.",
         {
             **_SCOPE_PROPERTIES,
-            "color": {"type": "string", "enum": ["", *COLORS], "description": "Filter by medal color ('gold', 'silver', 'bronze')."},
-            "noc": {"type": "string", "description": "Optional 3-letter NOC delegation post-filter (e.g. 'JPN', 'USA', 'NED')."},
-            "min_count": {"type": "integer", "description": "Optional minimum distinct medal count threshold for athlete_medal_counts summary."},
+            "color": {"type": "string", "enum": [*COLORS]},
+            "noc": {"type": "string", "description": "3-letter NOC post-filter."},
+            "min_count": {"type": "integer", "description": "Min count for athlete_medal_counts."},
         },
     ),
     _tool_def(
         "medal_counts",
-        "Count distinct medal awards grouped by NOC delegation in an event scope, retaining all ties and distinct winning nations.",
+        "Count distinct medals by NOC with ties and distinct winning nations.",
         {
             **_SCOPE_PROPERTIES,
-            "color": {"type": "string", "enum": ["", *COLORS], "description": "Filter by medal color ('gold', 'silver', 'bronze')."},
+            "color": {"type": "string", "enum": [*COLORS]},
         },
     ),
     _tool_def(
         "series_trend",
-        "Track a named event series' participation metric ('competitors', 'nations', or 'teams') across Olympic editions with min/max extrema.",
+        "Track a named event series' participation metric across editions with extrema.",
         {
             **_SCOPE_PROPERTIES,
-            "metric": {"type": "string", "enum": ["competitors", "nations", "teams"], "description": "Participation metric to track."},
-            "unit": {"type": "string", "description": "Optional unit filter (e.g. 'competitors', 'nation', 'team')."},
+            "metric": {"type": "string", "enum": ["competitors", "nations", "teams"]},
+            "unit": {"type": "string"},
         },
         required=["metric"],
     ),
     _tool_def(
         "event_extrema",
-        "Compare different events within a sport, discipline, or event_name on a metric ('competitors', 'nations', 'teams') and find min/max extrema with ties.",
+        "Compare events in a sport, discipline, or event_name on a participation metric.",
         {
             **_SCOPE_PROPERTIES,
-            "metric": {"type": "string", "enum": ["competitors", "nations", "teams"], "description": "Metric to compare across events."},
-            "unit": {"type": "string", "description": "Optional unit filter."},
+            "metric": {"type": "string", "enum": ["competitors", "nations", "teams"]},
+            "unit": {"type": "string"},
         },
         required=["metric"],
     ),
     _tool_def(
         "athlete_results",
-        "Retrieve an athlete's Olympic medal career across events, optionally filtered by event scope or medal color.",
+        "Retrieve an athlete's Olympic medal career.",
         {
-            "person_name": {"type": "string", "description": "Athlete's full or partial name."},
-            "person_id": {"type": "string", "description": "Exact graph person ID if known."},
-            "color": {"type": "string", "enum": ["", *COLORS], "description": "Optional medal color post-filter."},
+            "person_name": {"type": "string"},
+            "person_id": {"type": "string"},
+            "color": {"type": "string", "enum": [*COLORS]},
             **_SCOPE_PROPERTIES,
         },
     ),
     _tool_def(
         "films",
-        "Look up films by title, film_id, or credited person/role. Returns runtime, release date, country, language, credits, budget/gross money, and exact gross/budget ratios.",
+        "Look up films by title, film_id, or credited person/role with budgets, grosses, and ratios.",
         {
-            "title": {"type": "string", "description": "Film title."},
-            "film_id": {"type": "string", "description": "Exact film document ID."},
-            "person_name": {"type": "string", "description": "Credited person's name."},
-            "person_id": {"type": "string", "description": "Exact graph person ID."},
-            "role": {"type": "string", "enum": ["", *sorted(FILM_ROLES)], "description": "Optional credit role filter."},
+            "title": {"type": "string"},
+            "film_id": {"type": "string"},
+            "person_name": {"type": "string"},
+            "person_id": {"type": "string"},
+            "role": {"type": "string", "enum": sorted(FILM_ROLES)},
         },
     ),
     _tool_def(
         "related_films",
         "Find films connected to an anchor film via shared credited people.",
         {
-            "title": {"type": "string", "description": "Anchor film title."},
-            "film_id": {"type": "string", "description": "Anchor film document ID."},
-            "anchor_role": {"type": "string", "enum": ["", *sorted(FILM_ROLES)], "description": "Role in the anchor film."},
-            "role": {"type": "string", "enum": ["", *sorted(FILM_ROLES)], "description": "Role in related films."},
+            "title": {"type": "string"},
+            "film_id": {"type": "string"},
+            "anchor_role": {"type": "string", "enum": sorted(FILM_ROLES)},
+            "role": {"type": "string", "enum": sorted(FILM_ROLES)},
         },
     ),
     _tool_def(
         "office_succession",
-        "Look up political/public officeholder terms, predecessors, successors, and exact merged service durations.",
+        "Look up officeholder terms, predecessors, successors, and merged service durations.",
         {
-            "holder_name": {"type": "string", "description": "Officeholder name."},
-            "holder_id": {"type": "string", "description": "Exact graph person ID."},
-            "office": {"type": "string", "description": "Office title (e.g. 'Governor of Missouri')."},
-            "office_id": {"type": "string", "description": "Exact office ID if known."},
+            "holder_name": {"type": "string"},
+            "holder_id": {"type": "string"},
+            "office": {"type": "string"},
+            "office_id": {"type": "string"},
         },
     ),
     _tool_def(
         "get_claim_ledger",
-        "Retrieve and bi-temporally resolve the Graphiti claim dossier for event_ids, person_ids, or doc_ids. Distinguishes authoritative, superseded, stale_repetition, provisional, non_establishing, and unconfirmed_or_unavailable claims.",
+        "Retrieve and bi-temporally resolve Graphiti claims for event_ids, person_ids, or doc_ids.",
         {
-            "event_ids": {"type": "array", "items": {"type": "string"}, "description": "Seed Event IDs."},
-            "person_ids": {"type": "array", "items": {"type": "string"}, "description": "Seed Person IDs."},
-            "doc_ids": {"type": "array", "items": {"type": "string"}, "description": "Seed Document IDs."},
-            "topic": {"type": "string", "description": "Optional topic_key or substring filter."},
-            "mode": {"type": "string", "enum": ["current", "known_by", "valid_at"], "description": "Bi-temporal resolution mode (default: 'current')."},
-            "at": {"type": "string", "description": "Timezone-aware ISO-8601 cutoff timestamp for 'known_by' or 'valid_at'. Omit or leave empty for 'current'."},
-            "expand_cluster": {"type": "boolean", "description": "Expand across linked cluster claims (default: true)."},
+            "event_ids": {"type": "array", "items": {"type": "string"}},
+            "person_ids": {"type": "array", "items": {"type": "string"}},
+            "doc_ids": {"type": "array", "items": {"type": "string"}},
+            "topic": {"type": "string"},
+            "mode": {"type": "string", "enum": ["current", "known_by", "valid_at"]},
+            "at": {"type": "string", "description": "ISO-8601 cutoff for known_by/valid_at."},
+            "expand_cluster": {"type": "boolean"},
         },
     ),
     _tool_def(
         "claim_events",
-        "Find Olympic events and people linked in TigerGraph to claims from specific source document IDs.",
+        "Find events and people linked to claims from source doc_ids.",
         {
-            "doc_ids": {"type": "array", "items": {"type": "string"}, "description": "1 to 64 source document IDs."},
+            "doc_ids": {"type": "array", "items": {"type": "string"}},
         },
         required=["doc_ids"],
     ),
     _tool_def(
         "hipporag_search",
-        "Hybrid TigerGraph HNSW vector + lexical-seeded HippoRAG 2 PPR + cross-encoder reranking. Best for 'why'/causal/narrative questions, indirect evidence, and discovering relevant doc_ids.",
+        "Hybrid HNSW vector + lexical PPR + reranked passage search.",
         {
-            "query": {"type": "string", "description": "Natural-language search query."},
-            "doc_ids": {"type": "array", "items": {"type": "string"}, "description": "Optional document IDs to restrict search."},
-            "document_kind": {"type": "string", "enum": ["", *_VALID_DOC_KINDS], "description": "Optional document_kind filter."},
-            "limit": {"type": "integer", "description": "Max passages to return (1..32, default: 10)."},
-            "vec_top_k": {"type": "integer", "description": "Vector seed count (1..64, default: 20)."},
-            "lex_top_k": {"type": "integer", "description": "Lexical seed count (0..32, default: 12)."},
-            "rerank": {"type": "boolean", "description": "Apply cross-encoder reranking (default: true)."},
+            "query": {"type": "string"},
+            "doc_ids": {"type": "array", "items": {"type": "string"}},
+            "document_kind": {"type": "string", "enum": _VALID_DOC_KINDS},
+            "limit": {"type": "integer", "description": "1..32 (default 10)."},
+            "vec_top_k": {"type": "integer"},
+            "lex_top_k": {"type": "integer"},
+            "rerank": {"type": "boolean"},
         },
         required=["query"],
     ),
     _tool_def(
         "inspect_tables",
-        "Parse, filter, deduplicate, and aggregate tables inside a TigerGraph document's passages. Use mode='overview' first if unsure which table_indices to inspect.",
+        "Parse, filter, deduplicate, and aggregate tables inside a document. Use mode='overview' first if table_indices are unknown; for filtering or counting, pass contains/exclude_contains/column_filters/deduplicate_by/numeric_column directly.",
         {
-            "doc_id": {"type": "string", "description": "Document ID containing tables."},
-            "mode": {"type": "string", "enum": ["auto", "overview", "rows"], "description": "Inspection mode (default: 'auto')."},
-            "table_indices": {"type": "array", "items": {"type": "integer"}, "description": "0-based table indices to inspect."},
-            "contains": {"type": "string", "description": "Keep rows containing this substring (case-insensitive)."},
-            "exclude_contains": {"type": "string", "description": "Exclude rows containing this substring (e.g. 'DNS')."},
-            "column_filters": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Map of column name to required substring."},
-            "numeric_column": {"type": "string", "description": "Column name to aggregate min/max/sum/count."},
-            "deduplicate_by": {"type": "string", "description": "Column name to count distinct values."},
-            "limit": {"type": "integer", "description": "Max rows to return (default: 100)."},
-            "offset": {"type": "integer", "description": "Row offset for pagination (default: 0)."},
+            "doc_id": {"type": "string"},
+            "mode": {"type": "string", "enum": ["auto", "overview", "rows"], "description": "Use overview first if indices unknown."},
+            "table_indices": {"type": "array", "items": {"type": "integer"}},
+            "contains": {"type": "string", "description": "Keep rows matching substring."},
+            "exclude_contains": {"type": "string", "description": "Exclude rows containing this substring (e.g. a status marker)."},
+            "column_filters": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Column-to-substring filters."},
+            "numeric_column": {"type": "string", "description": "Column for min/max/sum/count."},
+            "deduplicate_by": {"type": "string", "description": "Column to count distinct values."},
+            "limit": {"type": "integer"},
+            "offset": {"type": "integer"},
         },
         required=["doc_id"],
     ),
     _tool_def(
         "document_passages",
-        "Read the original passages of a specific document from TigerGraph in source order, with pagination.",
+        "Read a document's passages in source order.",
         {
-            "doc_id": {"type": "string", "description": "Document ID to read."},
-            "offset": {"type": "integer", "description": "0-based starting passage index (default: 0)."},
-            "limit": {"type": "integer", "description": "Max passages to return (1..40, default: 20)."},
+            "doc_id": {"type": "string"},
+            "offset": {"type": "integer"},
+            "limit": {"type": "integer", "description": "1..40 (default 20)."},
         },
         required=["doc_id"],
     ),
     _tool_def(
         "search_passages",
-        "Keyword FTS5 passage search backed by TigerGraph original passages. Useful for exact terms, names, or IDs.",
+        "Keyword FTS5 search over TigerGraph passages.",
         {
-            "terms": {"type": "string", "description": "1 to 32 search keywords."},
-            "doc_ids": {"type": "array", "items": {"type": "string"}, "description": "Optional document IDs to restrict search."},
-            "match": {"type": "string", "enum": ["all", "any"], "description": "Require all terms or any term (default: 'all')."},
-            "limit": {"type": "integer", "description": "Max passages to return (1..32, default: 10)."},
-            "rank": {"type": "string", "enum": ["bm25", "diverse"], "description": "Ranking mode (default: 'bm25')."},
-            "document_kind": {"type": "string", "enum": ["", *_VALID_DOC_KINDS], "description": "Optional document_kind filter."},
+            "terms": {"type": "string"},
+            "doc_ids": {"type": "array", "items": {"type": "string"}},
+            "match": {"type": "string", "enum": ["all", "any"]},
+            "limit": {"type": "integer", "description": "1..32 (default 10)."},
+            "rank": {"type": "string", "enum": ["bm25", "diverse"]},
+            "document_kind": {"type": "string", "enum": _VALID_DOC_KINDS},
         },
         required=["terms"],
     ),
     _tool_def(
         "passages_by_id",
-        "Fetch specific passages from TigerGraph by their stable passage IDs.",
+        "Fetch passages by ID.",
         {
-            "passage_ids": {"type": "array", "items": {"type": "string"}, "description": "1 to 64 passage IDs."},
+            "passage_ids": {"type": "array", "items": {"type": "string"}},
         },
         required=["passage_ids"],
     ),
@@ -235,24 +235,15 @@ TIGERGRAPH_TOOLS: list[dict[str, Any]] = [
 
 SUBMIT_ANSWER_TOOL: dict[str, Any] = _tool_def(
     "submit_answer",
-    "Submit the final grounded answer after verifying evidence from TigerGraph tools.",
+    "Submit the final grounded answer.",
     {
-        "status": {
-            "type": "string",
-            "enum": ["answered", "partial", "not_in_corpus"],
-            "description": "'answered' if every requested fact is established; 'partial' if some parts are established and others are missing/unconfirmed; 'not_in_corpus' if none are established.",
-        },
-        "answer": {
-            "description": "The complete, concise answer as a string, number, boolean, array, or object. For not_in_corpus, provide a brief non-null explanation string.",
-        },
-        "explanation": {
-            "type": "string",
-            "description": "Short grounded account of how TigerGraph evidence supports the answer (or why it is partial/not_in_corpus).",
-        },
+        "status": {"type": "string", "enum": ["answered", "partial", "not_in_corpus"]},
+        "answer": {"description": "Concise answer (string, number, boolean, array, or object)."},
+        "explanation": {"type": "string", "description": "Short grounded explanation."},
         "citations": {
             "type": "array",
             "items": {"type": "string"},
-            "description": "Exact doc_id strings from TigerGraph tool outputs that directly support the answer (or explicitly state a fact is unavailable/unconfirmed). Use [] when no corpus document mentions the requested fact — never cite a doc merely because you checked it and found it absent.",
+            "description": "Exact supporting doc_ids from tool outputs ([] if absent).",
         },
         "evidence_claims": {
             "type": "array",
@@ -266,7 +257,6 @@ SUBMIT_ANSWER_TOOL: dict[str, Any] = _tool_def(
                 "required": ["fact", "supported", "doc_ids"],
                 "additionalProperties": False,
             },
-            "description": "Optional per-fact grounding breakdown.",
         },
     },
     required=["status", "answer", "explanation", "citations"],
@@ -580,24 +570,36 @@ def _clip(text: str, limit: int = 2500) -> tuple[str, bool]:
     return text[:limit] + "...[truncated]", True
 
 
+def _format_gap(gap: Any) -> dict[str, Any]:
+    out: dict[str, Any] = {"item_id": gap.item_id, "field": gap.field, "reason": gap.reason}
+    docs = sorted({r["doc_id"] for r in gap.references if r.get("doc_id")})
+    if docs:
+        out["doc_ids"] = docs
+    return out
+
+
 def _format_coverage(result: ToolResult) -> dict[str, Any]:
     cov = result.coverage
-    return {
+    out: dict[str, Any] = {
         "unit": cov.unit,
         "matched": cov.matched,
         "scanned": cov.scanned,
         "returned": cov.returned,
-        "truncated": cov.truncated,
-        "gaps": [
-            {
-                "item_id": g.item_id,
-                "field": g.field,
-                "reason": g.reason,
-                "doc_ids": sorted({r["doc_id"] for r in g.references if r.get("doc_id")}),
-            }
-            for g in cov.gaps
-        ],
     }
+    if cov.truncated:
+        out["truncated"] = True
+    if cov.gaps:
+        if len(cov.gaps) > 10:
+            out["gap_count"] = len(cov.gaps)
+            out["gap_counts"] = dict(sorted(Counter(f"{g.field}:{g.reason}" for g in cov.gaps).items()))
+            out["gaps"] = [_format_gap(g) for g in cov.gaps[:5]]
+        else:
+            out["gaps"] = [_format_gap(g) for g in cov.gaps]
+    return out
+
+
+def _compact_dict(d: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in d.items() if v not in ("", None, [], {})}
 
 
 def format_tool_observation(
@@ -615,27 +617,33 @@ def format_tool_observation(
         compact = []
         for r in rows[:60]:
             rec = r["records"][0]
-            compact.append({
+            entry = {
                 "id": r["id"],
                 "series_id": r["series_id"],
                 "year": r["year"],
                 "season": r["season"],
                 "sport": r["sport"],
-                "discipline": r["discipline"],
                 "gender": r["gender"],
                 "event_format": r["event_format"],
                 "event_name": r["event_name"],
                 "label": rec["source_label"],
-                "venue": rec.get("venue", ""),
-                "date_raw": rec.get("date_raw", ""),
-                "winning_value": rec.get("winning_value", ""),
-                "competitors": rec.get("competitors"),
-                "competitors_unit": rec.get("competitors_unit", ""),
-                "nations": rec.get("nations"),
-                "teams": rec.get("teams"),
-                "claim_count": r.get("claim_count", 0),
                 "doc_ids": _row_docs(r),
-            })
+            }
+            for k, v in (
+                ("discipline", r["discipline"]),
+                ("venue", rec.get("venue", "")),
+                ("date_raw", rec.get("date_raw", "")),
+                ("winning_value", rec.get("winning_value", "")),
+                ("competitors", rec.get("competitors")),
+                ("competitors_unit", rec.get("competitors_unit", "")),
+                ("nations", rec.get("nations")),
+                ("teams", rec.get("teams")),
+            ):
+                if v not in ("", None):
+                    entry[k] = v
+            if r.get("claim_count", 0):
+                entry["claim_count"] = r["claim_count"]
+            compact.append(entry)
         obs["rows"] = compact
         if len(rows) > 60:
             obs["omitted_row_count"] = len(rows) - 60
@@ -693,11 +701,11 @@ def format_tool_observation(
         ]
         athlete_counts.sort(key=lambda item: (-item["count"], item["athlete"]))
         compact = []
-        for r in filtered_rows[:60]:
+        for r in filtered_rows[:50]:
             recipients = list(dict.fromkeys(
                 rec["name"] for c in r.get("claims", ()) for rec in c.get("recipients", ())
             ))
-            compact.append({
+            compact.append(_compact_dict({
                 "year": r["year"],
                 "event": r["event_label"],
                 "color": r["color"],
@@ -706,19 +714,22 @@ def format_tool_observation(
                 "state": r.get("state"),
                 "recipients": recipients,
                 "doc_ids": _row_docs(r),
-            })
+            }))
         obs["rows"] = compact
-        if len(filtered_rows) > 60:
-            obs["omitted_row_count"] = len(filtered_rows) - 60
-            obs["hint"] = "Use repeated_gold_winners, athlete_medal_counts, or narrower filters (year/gender/event_name/color/noc) for remaining rows."
+        if len(filtered_rows) > 50:
+            obs["omitted_row_count"] = len(filtered_rows) - 50
+            obs["hint"] = "Use repeated_gold_winners, athlete_medal_counts, or narrower filters for remaining rows."
         summary: dict[str, Any] = {
-            "repeated_gold_winners": repeated_gold,
             "athlete_medal_counts": athlete_counts[:30],
-            "vacancies": [
-                {"event_id": v["event_id"], "color": v["color"], "slot": v["slot"], "doc_ids": _row_docs(v)}
-                for v in result.summary.get("vacancies", ())
-            ],
         }
+        if repeated_gold:
+            summary["repeated_gold_winners"] = repeated_gold
+        vacancies = [
+            {"event_id": v["event_id"], "color": v["color"], "slot": v["slot"], "doc_ids": _row_docs(v)}
+            for v in result.summary.get("vacancies", ())
+        ]
+        if vacancies:
+            summary["vacancies"] = vacancies
         if noc_filter:
             summary["filtered_noc"] = noc_filter
             summary["matched_after_noc_filter"] = len(filtered_rows)
@@ -874,7 +885,7 @@ def format_tool_observation(
                 }
             else:
                 incomparable_titles.append(r["name"])
-            film_entry: dict[str, Any] = {
+            film_entry: dict[str, Any] = _compact_dict({
                 "id": r["id"],
                 "doc_id": r["doc_id"],
                 "name": r["name"],
@@ -885,19 +896,19 @@ def format_tool_observation(
                 "language": r.get("language", ""),
                 "credits_by_role": dict(sorted(credits_by_role.items())),
                 "money": [
-                    {
+                    _compact_dict({
                         "metric": m["metric"],
                         "amount_min": m.get("amount_min"),
                         "amount_max": m.get("amount_max"),
                         "currency": m.get("currency") or m.get("currency_mark") or "",
                         "qualifier": m.get("qualifier", ""),
                         "state": m.get("state", ""),
-                    }
+                    })
                     for m in r.get("money", ())
                 ],
                 "gross_to_budget_ratio": ratio_info,
                 "doc_ids": _row_docs(r),
-            }
+            })
             if tool_name == "related_films":
                 film_entry["shared_credits"] = [
                     {
@@ -910,10 +921,9 @@ def format_tool_observation(
                 ]
             compact.append(film_entry)
         obs["rows"] = compact
-        summary = {
-            "comparable_financial_films": comparable_count,
-            "incomparable_financial_films": incomparable_titles,
-        }
+        summary = {"comparable_financial_films": comparable_count}
+        if incomparable_titles:
+            summary["incomparable_financial_films"] = incomparable_titles
         if tool_name == "related_films":
             summary["anchor_credits"] = [
                 {
@@ -927,7 +937,7 @@ def format_tool_observation(
 
     elif tool_name == "office_succession":
         obs["rows"] = [
-            {
+            _compact_dict({
                 "slot": r.get("slot"),
                 "doc_id": r["doc_id"],
                 "holder": r["holder"],
@@ -941,18 +951,18 @@ def format_tool_observation(
                 "end_precision": r["end_precision"],
                 "predecessor_state": r.get("predecessor_state"),
                 "predecessors": [
-                    {"id": p["id"], "name": p["name"], "qualifier": p.get("qualifier")}
+                    _compact_dict({"id": p["id"], "name": p["name"], "qualifier": p.get("qualifier")})
                     for p in r.get("predecessors", ())
                 ],
                 "predecessor_raw": r.get("predecessor_raw", ""),
                 "successor_state": r.get("successor_state"),
                 "successors": [
-                    {"id": s["id"], "name": s["name"], "qualifier": s.get("qualifier")}
+                    _compact_dict({"id": s["id"], "name": s["name"], "qualifier": s.get("qualifier")})
                     for s in r.get("successors", ())
                 ],
                 "successor_raw": r.get("successor_raw", ""),
                 "doc_ids": _row_docs(r),
-            }
+            })
             for r in rows
         ]
         groups: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
@@ -989,7 +999,7 @@ def format_tool_observation(
     elif tool_name == "get_claim_ledger":
         sorted_claims = sorted(rows, key=lambda c: (c.get("published_epoch", 0), c.get("doc_id", ""), c.get("claim_id", "")))
         obs["rows"] = [
-            {
+            _compact_dict({
                 "claim_id": c["claim_id"],
                 "doc_id": c["doc_id"],
                 "source_name": c.get("source_name", ""),
@@ -1006,7 +1016,7 @@ def format_tool_observation(
                 "disposition": c.get("disposition", ""),
                 "exact_quote": c.get("exact_quote", ""),
                 "links": c.get("links", []),
-            }
+            })
             for c in sorted_claims
         ]
         obs["summary"] = {
@@ -1046,21 +1056,22 @@ def format_tool_observation(
         compact = []
         total_chars = 0
         for r in rows:
-            clipped, truncated = _clip(r["text"], 1200)
-            if total_chars + len(clipped) > 10_000 and compact:
+            clipped, truncated = _clip(r["text"], 1100)
+            if total_chars + len(clipped) > 8_500 and compact:
                 break
             total_chars += len(clipped)
-            compact.append({
+            scores = {k: v for k, v in r["scores"].items() if v}
+            compact.append(_compact_dict({
                 "passage_id": r["passage_id"],
                 "doc_id": r["doc_id"],
                 "title": r["title"],
                 "document_kind": r["document_kind"],
                 "section": r["section"],
-                "scores": r["scores"],
+                "scores": scores,
                 "retrieval_sources": r["retrieval_sources"],
                 "text": clipped,
                 **({"text_truncated": True} if truncated else {}),
-            })
+            }))
         obs["rows"] = compact
         if len(rows) > len(compact):
             obs["omitted_row_count"] = len(rows) - len(compact)
@@ -1090,14 +1101,13 @@ def format_tool_observation(
             ]
         else:
             obs["rows"] = [
-                {
+                _compact_dict({
                     "table_index": r["table_index"],
                     "heading": r["heading"],
                     "row_index": r["row_index"],
                     "fields": r["fields"] if r.get("fields") else r["cells"],
                     "status_markers": r["status_markers"],
-                    "doc_id": r["references"][0]["doc_id"],
-                }
+                })
                 for r in rows[:50]
             ]
             if len(rows) > 50:
@@ -1138,11 +1148,11 @@ def format_tool_observation(
         compact = []
         total_chars = 0
         for r in rows:
-            clipped, truncated = _clip(r["text"], 1200)
-            if total_chars + len(clipped) > 10_000 and compact:
+            clipped, truncated = _clip(r["text"], 1000)
+            if total_chars + len(clipped) > 8_000 and compact:
                 break
             total_chars += len(clipped)
-            compact.append({
+            compact.append(_compact_dict({
                 "passage_id": r["passage_id"],
                 "doc_id": r["doc_id"],
                 "title": r["title"],
@@ -1150,7 +1160,7 @@ def format_tool_observation(
                 "section": r["section"],
                 "text": clipped,
                 **({"text_truncated": True} if truncated else {}),
-            })
+            }))
         obs["rows"] = compact
         if len(rows) > len(compact):
             obs["omitted_row_count"] = len(rows) - len(compact)
