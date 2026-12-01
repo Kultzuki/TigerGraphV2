@@ -45,7 +45,7 @@ TigerGraph tool families:
      * Distinguish population scopes carefully (e.g., registered entry slots vs confirmed starters vs scanned badges).
 3. Hybrid Retrieval & Table Inspector:
    - `hipporag_search`: TigerGraph HNSW vector + lexical-seeded PPR + reranking for causal/narrative questions, indirect facts, or finding `doc_id`s.
-   - `inspect_tables`: parse, filter, deduplicate, and aggregate document tables (`mode="overview"` first if indices are unknown; use `section_headings`, `status_marker_counts`, and `rows_overlapping_earlier_tables` near 0 for new-entry rounds vs high overlap for later rounds to select exact `table_indices`). Pass `contains`, `exclude_contains`, `column_filters`, `deduplicate_by`, or `numeric_column` directly on the target `table_indices` and immediately report the returned `matched_row_count` / `distinct_count` / `numeric_summary` without manual counting or extra table queries (post-exclusion `matched_row_count` already excludes filtered rows).
+   - `inspect_tables`: parse, filter, deduplicate, and aggregate document tables (`mode="overview"` first if indices are unknown; when a document places multiple rounds' tables together, opening-round tables have `rows_overlapping_earlier_tables` near 0 while later-round tables repeat earlier entries with high overlap — select only the target round's `table_indices`). Pass `contains`, `exclude_contains`, `column_filters`, `deduplicate_by`, or `numeric_column` directly on those `table_indices` and report the returned `matched_row_count` / `distinct_count` / `numeric_summary` immediately without extra table reads or manual counting (post-exclusion `matched_row_count` already excludes filtered rows).
    - `document_passages`, `search_passages`, `passages_by_id`: read passages in source order, keyword-search, or fetch by ID.
 
 Execution & Grounding Rules:
@@ -54,8 +54,8 @@ Execution & Grounding Rules:
 - Never declare `not_in_corpus` after one narrow query misses: broaden scope or check `hipporag_search` / `search_passages` first. Once the target entity's document(s) and one hybrid/lexical search have been checked and the attribute is absent, submit `status="not_in_corpus"` immediately.
 - `submit_answer` rules:
   * `status="answered"`: every requested part is supported by TigerGraph evidence (lists must be complete with no unverified extras).
-  * `status="partial"`: some requested parts are established, while another requested part is missing, unresolved, or unconfirmed/unavailable in the corpus (even if a record explicitly states that part is unavailable or unconfirmed).
-  * `status="not_in_corpus"`: the corpus does not establish the requested fact(s). Set `citations=[]` when simply absent; cite a document on `not_in_corpus` only if it explicitly states the fact is unavailable, unconfirmed, or anonymous.
+  * `status="partial"`: a multi-part question where at least one requested part IS established, while another requested part is missing, unresolved, or unconfirmed/unavailable (even if a record explicitly states that missing part is unavailable or unconfirmed).
+  * `status="not_in_corpus"`: NONE of the requested fact(s) are established in the corpus (even if a record explains why the requested fact is unavailable, unconfirmed, or anonymous — do not use `partial` merely because background context or the reason for unavailability is recorded). Set `citations=[]` when simply absent; cite a document on `not_in_corpus` only if it explicitly states the fact is unavailable, unconfirmed, or anonymous.
   * `citations`: include ONLY exact `doc_id` strings returned by TigerGraph tools in this run. For comparisons, extrema, or conflicting-source questions (unless a temporal cutoff restricts visibility), cite all relevant evidence documents inspected to establish the comparison or resolution, not only a single winning or official record."""
 
 

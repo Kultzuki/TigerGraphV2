@@ -191,7 +191,7 @@ TIGERGRAPH_TOOLS: list[dict[str, Any]] = [
             "mode": {"type": "string", "enum": ["auto", "overview", "rows"], "description": "Use overview first if indices unknown."},
             "table_indices": {"type": "array", "items": {"type": "integer"}},
             "contains": {"type": "string", "description": "Keep rows matching substring."},
-            "exclude_contains": {"type": "string", "description": "Exclude rows containing this substring (e.g. a status marker)."},
+            "exclude_contains": {"type": "string", "description": "Exclude rows containing this substring (e.g. 'DNS')."},
             "column_filters": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Column-to-substring filters."},
             "numeric_column": {"type": "string", "description": "Column for min/max/sum/count."},
             "deduplicate_by": {"type": "string", "description": "Column to count distinct values."},
