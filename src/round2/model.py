@@ -2,6 +2,7 @@
 
 import json
 import os
+import threading
 from copy import deepcopy
 from dataclasses import dataclass, field
 from time import sleep
@@ -14,8 +15,8 @@ from dotenv import dotenv_values
 from .config import ROOT, ConfigurationError
 from .trace import TraceRecorder
 
-GOEDEL_MODEL_URL = "https://api.goedelmachines.com/v1/chat/completions"
-GOEDEL_MODEL = "deepseek/deepseek-v4.1-flash"
+DEEPSEEK_MODEL_URL = "https://api.deepseek.com/v1/chat/completions"
+DEEPSEEK_MODEL = "deepseek-flash"
 
 
 class AgentError(RuntimeError):
@@ -53,9 +54,10 @@ class ModelSettings:
     build_model: str = ""
     max_agent_turns: int = 7
     temperature: float = 0.0
-    input_price_per_m: float = 1.32
-    cache_hit_price_per_m: float = 0.044
-    output_price_per_m: float = 3.96
+    input_price_per_m: float = 0.30
+    cache_hit_price_per_m: float = 0.006
+    output_price_per_m: float = 1.20
+    reasoning_effort: str = ""
 
     @classmethod
     def load(cls):
@@ -87,9 +89,9 @@ class ModelSettings:
                 raise ConfigurationError(f"{key} must be true or false.")
             return value == "true"
 
-        url = (env.get("ROUND2_MODEL_URL") or GOEDEL_MODEL_URL).strip()
+        url = (env.get("ROUND2_MODEL_URL") or DEEPSEEK_MODEL_URL).strip()
         parts = urlsplit(url)
-        provider_default = GOEDEL_MODEL if parts.hostname == "api.goedelmachines.com" else ""
+        provider_default = DEEPSEEK_MODEL if parts.hostname == "api.deepseek.com" else ""
         model = (env.get("ROUND2_MODEL") or provider_default).strip()
         key = env.get("ROUND2_MODEL_API_KEY") or ""
         if (not model or not parts.hostname or parts.username or parts.password or parts.query or parts.fragment
@@ -107,15 +109,21 @@ class ModelSettings:
         else:
             seed = integer("ROUND2_SEED", 2028, 0, maximum=2_147_483_647)
         build_model = (env.get("ROUND2_BUILD_MODEL") or model).strip()
+        reasoning_effort = (env.get("ROUND2_REASONING_EFFORT") or "").strip().lower()
+        if reasoning_effort and reasoning_effort not in {"none", "minimal", "low", "medium", "high", "xhigh"}:
+            raise ConfigurationError(
+                "ROUND2_REASONING_EFFORT must be one of: none, minimal, low, medium, high, xhigh."
+            )
         return cls(model, url, key, integer("ROUND2_MAX_MODEL_CALLS", 20, 1),
                    integer("ROUND2_MAX_TOOL_CALLS", 20, 1), integer("ROUND2_MAX_GRAPH_CALLS", 40, 1),
                    integer("ROUND2_RETRIES", 3, 0), integer("ROUND2_MODEL_TIMEOUT", 60, 1),
                    boolean("ROUND2_FOLLOWUPS", "true"), boolean("ROUND2_THINKING", "false"), rank,
                    seed, build_model, integer("ROUND2_MAX_AGENT_TURNS", 7, 1, 50),
                    floating("ROUND2_TEMPERATURE", "0", 0.0, 2.0),
-                   floating("ROUND2_INPUT_PRICE_PER_M", "1.32", 0.0, 1000.0),
-                   floating("ROUND2_CACHE_HIT_PRICE_PER_M", "0.044", 0.0, 1000.0),
-                   floating("ROUND2_OUTPUT_PRICE_PER_M", "3.96", 0.0, 1000.0))
+                   floating("ROUND2_INPUT_PRICE_PER_M", "0.30", 0.0, 1000.0),
+                   floating("ROUND2_CACHE_HIT_PRICE_PER_M", "0.006", 0.0, 1000.0),
+                   floating("ROUND2_OUTPUT_PRICE_PER_M", "1.20", 0.0, 1000.0),
+                   reasoning_effort)
 
 
 @dataclass(frozen=True)
@@ -183,17 +191,45 @@ def validate(schema, value):
         raise InvalidDecision("The response did not match the requested schema.")
 
 
+_HTTP_LOCAL = threading.local()
+
+
+def _http_session() -> requests.Session:
+    session = getattr(_HTTP_LOCAL, "session", None)
+    if session is None:
+        session = requests.Session()
+        _HTTP_LOCAL.session = session
+    return session
+
+
 def _is_gemini_host(url: str) -> bool:
     return (urlsplit(url).hostname or "") == "generativelanguage.googleapis.com"
 
 
-def _provider_extra_params(cfg: ModelSettings) -> dict[str, Any]:
+def _gemini_reasoning_effort(cfg: ModelSettings, model_name: str) -> str | None:
+    if cfg.reasoning_effort:
+        return cfg.reasoning_effort
+    if cfg.thinking:
+        return None
+    m = model_name.strip().lower().removeprefix("models/")
+    if m.startswith("gemini-2.5-") or m == "gemini-2.5":
+        return "none"
+    if m.startswith("gemini-3-") or m.startswith("gemini-3."):
+        return "minimal"
+    if m.startswith("gemini-4-") or m.startswith("gemini-4."):
+        return "low"
+    return "low"
+
+
+def _provider_extra_params(cfg: ModelSettings, model_name: str | None = None) -> dict[str, Any]:
     host = urlsplit(cfg.url).hostname or ""
+    model = (model_name or cfg.model).strip()
     if host == "api.deepseek.com":
         return {"thinking": {"type": "enabled" if cfg.thinking else "disabled"}}
     if host == "generativelanguage.googleapis.com":
-        return {"reasoning_effort": "low"} if not cfg.thinking else {}
-    if host == "api.goedelmachines.com" or "deepseek" in cfg.model.lower():
+        effort = _gemini_reasoning_effort(cfg, model)
+        return {"reasoning_effort": effort} if effort else {}
+    if "deepseek" in model.lower():
         return {"chat_template_kwargs": {"thinking": cfg.thinking}}
     return {}
 
@@ -248,10 +284,11 @@ def _record_usage(counts: dict[str, Any], usage: Any) -> None:
 
 
 class Model:
-    def __init__(self, settings: ModelSettings, trace: TraceRecorder):
+    def __init__(self, settings: ModelSettings, trace: TraceRecorder, session: requests.Session | None = None):
         self.settings = settings
         self.trace = trace
         self.calls = 0
+        self._session = session or _http_session()
 
     def _generate(self, name, instructions, prompt, schema, usage):
         cfg = self.settings
@@ -268,9 +305,9 @@ class Model:
         }
         if cfg.seed is not None and _provider_supports_seed(cfg.url):
             payload["seed"] = cfg.seed
-        response = requests.post(cfg.url, timeout=cfg.timeout, allow_redirects=False,
-                                 headers={"Authorization": f"Bearer {cfg.key}"} if cfg.key else {},
-                                 json=payload)
+        response = self._session.post(cfg.url, timeout=cfg.timeout, allow_redirects=False,
+                                      headers={"Authorization": f"Bearer {cfg.key}"} if cfg.key else {},
+                                      json=payload)
         try:
             body = response.json()
         except ValueError:
@@ -341,7 +378,7 @@ class Model:
             payload["tool_choice"] = tool_choice
         if cfg.seed is not None and _provider_supports_seed(cfg.url):
             payload["seed"] = cfg.seed
-        response = requests.post(
+        response = self._session.post(
             cfg.url,
             timeout=cfg.timeout,
             allow_redirects=False,
@@ -452,9 +489,10 @@ class Model:
 class BuildModelClient:
     """Offline build-time structured LLM client with exponential backoff and corrective retries."""
 
-    def __init__(self, settings: ModelSettings) -> None:
+    def __init__(self, settings: ModelSettings, session: requests.Session | None = None) -> None:
         self.settings = settings
         self.model_name = settings.build_model or settings.model
+        self._session = session or _http_session()
 
     def _generate(self, name: str, instructions: str, prompt: str, schema: dict) -> dict:
         cfg = self.settings
@@ -466,14 +504,14 @@ class BuildModelClient:
             "model": self.model_name,
             "temperature": 0,
             "max_tokens": 4096,
-            **_provider_extra_params(cfg),
+            **_provider_extra_params(cfg, self.model_name),
             "messages": [{"role": "system", "content": instructions}, {"role": "user", "content": prompt}],
             "tools": tools,
             "tool_choice": {"type": "function", "function": {"name": name}},
         }
         if cfg.seed is not None and _provider_supports_seed(cfg.url):
             payload["seed"] = cfg.seed
-        response = requests.post(
+        response = self._session.post(
             cfg.url,
             timeout=max(60, cfg.timeout),
             allow_redirects=False,

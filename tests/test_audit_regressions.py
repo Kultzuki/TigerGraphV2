@@ -231,7 +231,7 @@ class AuditRegressions(unittest.TestCase):
             "usage": {"prompt_tokens": 2, "completion_tokens": 1,
                       "completion_tokens_details": {"reasoning_tokens": 0}},
         }
-        with patch("round2.model.requests.post", return_value=response) as post:
+        with patch("requests.Session.post", return_value=response) as post:
             self.assertEqual(model.ask("probe", "Choose", {}, obj(key=text("ok"))), {"key": "ok"})
         payload = post.call_args.kwargs["json"]
         self.assertEqual((payload["chat_template_kwargs"], payload["seed"]), ({"thinking": False}, 42))

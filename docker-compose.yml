@@ -1,0 +1,17 @@
+services:
+  tigergraph:
+    image: tigergraph/community:4.2.6@sha256:3375ecca0e1688f00af14e786ae4361add217a3cb35d5b99e8413e0827789e37
+    platform: linux/amd64
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:14240:14240"
+    ulimits:
+      nofile:
+        soft: 1000000
+        hard: 1000000
+    volumes:
+      - tigergraph_data:/home/tigergraph/tigergraph/data
+
+volumes:
+  tigergraph_data:

@@ -27,7 +27,7 @@ class AgentTests(unittest.TestCase):
                 "choices": [{"finish_reason": "tool_calls", "message": {"tool_calls": [{"function": {
                     "name": "check", "arguments": json.dumps({"key": value})}}]}}]}
             return response
-        with patch("round2.model.requests.post", side_effect=[reply("invented"), reply("yes")]):
+        with patch("requests.Session.post", side_effect=[reply("invented"), reply("yes")]):
             model = Model(self.cfg, self.trace)
             self.assertEqual(model.ask("check", "choose", {}, obj(key=text("yes"))), {"key": "yes"})
         self.assertEqual(sum(s["output_tokens"] for s in self.trace.steps), 6)
@@ -92,7 +92,7 @@ class AgentTests(unittest.TestCase):
         success.json.return_value = {"usage": {"prompt_tokens": 6, "completion_tokens": 2},
             "choices": [{"finish_reason": "tool_calls", "message": {"tool_calls": [{"function": {
                 "name": "check", "arguments": '{"key":"yes"}'}}]}}]}
-        with (patch("round2.model.requests.post", side_effect=[response, success]),
+        with (patch("requests.Session.post", side_effect=[response, success]),
               patch("round2.model.sleep") as backoff):
             self.assertEqual(Model(self.cfg, self.trace).ask("check", "choose", {}, obj(key=text("yes"))),
                              {"key": "yes"})

@@ -126,7 +126,7 @@ class ModelSettingsAndChatTurnTests(unittest.TestCase):
             "choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": "ok"}}],
         }
         model = Model(cfg, self.trace)
-        with patch("round2.model.requests.post", side_effect=[ds_resp, oai_resp]):
+        with patch("requests.Session.post", side_effect=[ds_resp, oai_resp]):
             model.chat_turn("t1", [{"role": "user", "content": "q"}], ALL_TOOLS)
             model.chat_turn("t2", [{"role": "user", "content": "q"}], ALL_TOOLS)
         self.assertEqual(self.trace.steps[0]["cache_hit_tokens"], 800)
@@ -177,7 +177,7 @@ class ModelSettingsAndChatTurnTests(unittest.TestCase):
             }],
         }
         model = Model(self.cfg, self.trace)
-        with patch("round2.model.requests.post", return_value=resp) as post:
+        with patch("requests.Session.post", return_value=resp) as post:
             res = model.chat_turn("agent_turn_1", [{"role": "user", "content": "hi"}], ALL_TOOLS, tool_choice="required")
         self.assertEqual(len(res.tool_calls), 2)
         self.assertEqual(res.tool_calls[0].name, "events")
@@ -202,7 +202,7 @@ class ModelSettingsAndChatTurnTests(unittest.TestCase):
             }],
         }
         model = Model(self.cfg, self.trace)
-        with patch("round2.model.requests.post", side_effect=[rate, ok]), patch("round2.model.sleep") as slp:
+        with patch("requests.Session.post", side_effect=[rate, ok]), patch("round2.model.sleep") as slp:
             model.chat_turn("agent_turn_1", [{"role": "user", "content": "q"}], ALL_TOOLS)
         slp.assert_called_once_with(3)
         self.assertEqual([s["tool"] for s in self.trace.steps], ["agent_turn_1", "model_backoff", "agent_turn_1"])
@@ -215,7 +215,7 @@ class ModelSettingsAndChatTurnTests(unittest.TestCase):
                 "message": {"role": "assistant", "content": "hi", "reasoning_content": "secret"},
             }],
         }
-        with patch("round2.model.requests.post", return_value=bad_think):
+        with patch("requests.Session.post", return_value=bad_think):
             with self.assertRaises(AgentError):
                 Model(self.cfg, self.trace).chat_turn("agent_turn_2", [{"role": "user", "content": "q"}], ALL_TOOLS)
 
@@ -227,7 +227,7 @@ class ModelSettingsAndChatTurnTests(unittest.TestCase):
             "choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": "ok"}}],
         }
         model = Model(tiny, self.trace)
-        with patch("round2.model.requests.post", return_value=ok):
+        with patch("requests.Session.post", return_value=ok):
             model.chat_turn("t1", [{"role": "user", "content": "q"}], ALL_TOOLS)
             with self.assertRaises(AgentError):
                 model.chat_turn("t2", [{"role": "user", "content": "q"}], ALL_TOOLS)
@@ -259,7 +259,7 @@ class ModelSettingsAndChatTurnTests(unittest.TestCase):
             }],
         }
         model = Model(self.cfg, self.trace)
-        with patch("round2.model.requests.post", side_effect=[wrong, right]):
+        with patch("requests.Session.post", side_effect=[wrong, right]):
             res = model.chat_turn(
                 "agent_turn_final",
                 [{"role": "user", "content": "q"}],
@@ -302,7 +302,7 @@ class ModelSettingsAndChatTurnTests(unittest.TestCase):
             }],
         }
         model = Model(gemini_cfg, self.trace)
-        with patch("round2.model.requests.post", return_value=ok) as post:
+        with patch("requests.Session.post", return_value=ok) as post:
             res = model.chat_turn("agent_turn_1", [{"role": "user", "content": "q"}], ALL_TOOLS, tool_choice="required")
         payload = post.call_args.kwargs["json"]
         self.assertNotIn("chat_template_kwargs", payload)
@@ -344,7 +344,7 @@ class ModelSettingsAndChatTurnTests(unittest.TestCase):
                 "message": {"tool_calls": [{"function": {"name": "probe", "arguments": '{"k":"v"}'}}]},
             }],
         }
-        with patch("round2.model.requests.post", return_value=gen_ok) as post_gen:
+        with patch("requests.Session.post", return_value=gen_ok) as post_gen:
             Model(gemini_think_cfg, self.trace).ask("probe", "inst", {"a": 1}, obj(k=text("v")))
             BuildModelClient(gemini_think_cfg).ask("probe", "inst", {"a": 1}, obj(k=text("v")))
         for call in post_gen.call_args_list:
@@ -354,6 +354,53 @@ class ModelSettingsAndChatTurnTests(unittest.TestCase):
             self.assertNotIn("reasoning_effort", p)
             self.assertNotIn("strict", p["tools"][0]["function"])
             self.assertNotIn("additionalProperties", p["tools"][0]["function"]["parameters"])
+
+    def test_persistent_session_reuse_deepseek_params_and_reasoning_effort(self):
+        from dataclasses import replace
+        from round2.model import _provider_extra_params
+
+        ds_cfg = replace(self.cfg, seed=2028)
+        m1 = Model(ds_cfg, self.trace)
+        m2 = Model(ds_cfg, self.trace)
+        b1 = BuildModelClient(ds_cfg)
+        self.assertIs(m1._session, m2._session)
+        self.assertIs(m1._session, b1._session)
+
+        ok = MagicMock(status_code=200)
+        ok.json.return_value = {
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+            "choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": "ok"}}],
+        }
+        with patch("requests.Session.post", return_value=ok) as post:
+            m1.chat_turn("t1", [{"role": "user", "content": "q1"}], ALL_TOOLS)
+            m2.chat_turn("t2", [{"role": "user", "content": "q2"}], ALL_TOOLS)
+        self.assertEqual(post.call_count, 2)
+        for call in post.call_args_list:
+            payload = call.kwargs["json"]
+            self.assertEqual(payload["thinking"], {"type": "disabled"})
+            self.assertEqual(payload["seed"], 2028)
+            self.assertNotIn("reasoning_effort", payload)
+
+        # ROUND2_REASONING_EFFORT validation and provider_extra_params behavior
+        base_env = {
+            "ROUND2_MODEL_URL": "https://api.deepseek.com/v1/chat/completions",
+            "ROUND2_MODEL": "deepseek-flash",
+            "ROUND2_MODEL_API_KEY": "k",
+        }
+        with patch.dict(os.environ, {**base_env, "ROUND2_REASONING_EFFORT": "minimal"}, clear=True), patch("round2.model.dotenv_values", return_value={}):
+            loaded = ModelSettings.load()
+            self.assertEqual(loaded.reasoning_effort, "minimal")
+            self.assertEqual(_provider_extra_params(loaded), {"thinking": {"type": "disabled"}})
+
+        with patch.dict(os.environ, {**base_env, "ROUND2_REASONING_EFFORT": "bogus"}, clear=True), patch("round2.model.dotenv_values", return_value={}):
+            with self.assertRaises(ConfigurationError):
+                ModelSettings.load()
+
+        gem_url = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+        self.assertEqual(_provider_extra_params(ModelSettings("gemini-2.5-flash", gem_url, "k", 5, 5, 5, 0, 10)), {"reasoning_effort": "none"})
+        self.assertEqual(_provider_extra_params(ModelSettings("gemini-3-flash", gem_url, "k", 5, 5, 5, 0, 10)), {"reasoning_effort": "minimal"})
+        self.assertEqual(_provider_extra_params(ModelSettings("gemini-4-hydrogen", gem_url, "k", 5, 5, 5, 0, 10)), {"reasoning_effort": "low"})
+        self.assertEqual(_provider_extra_params(ModelSettings("gemini-4-hydrogen", gem_url, "k", 5, 5, 5, 0, 10, reasoning_effort="medium")), {"reasoning_effort": "medium"})
 
 
 class ToolSchemasAndFormattersTests(unittest.TestCase):
@@ -814,7 +861,7 @@ class ReActAgentTests(unittest.TestCase):
         with (
             patch("round2.runner.ModelSettings.load", return_value=self.cfg),
             patch("round2.runner.connect", return_value=conn_cm),
-            patch("round2.model.requests.post", side_effect=fake_post),
+            patch("requests.Session.post", side_effect=fake_post),
         ):
             meta = run_questions(MagicMock(graph="Round2V3"), q_file, a_file)
 

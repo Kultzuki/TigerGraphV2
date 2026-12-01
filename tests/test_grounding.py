@@ -43,6 +43,21 @@ class GroundingUnitTests(unittest.TestCase):
         )
         self.assertEqual(ok, [])
 
+    def test_numeric_grounding_allows_non_year_integer_rounding_and_rejects_years(self):
+        obs = ['{"rows":[{"years_approx":11.9975,"year_float":1998.8}]}']
+        self.assertEqual(
+            check_numeric_grounding({"years": "12", "years_int": 12}, "How many years?", obs),
+            [],
+        )
+        self.assertEqual(
+            check_numeric_grounding({"too_high": "13", "too_low": "10"}, "How many years?", obs),
+            ["10", "13"],
+        )
+        self.assertEqual(
+            check_numeric_grounding({"year_str": "1999", "year_int": 1999}, "What year?", obs),
+            ["1999"],
+        )
+
     def test_name_grounding_catches_invented_and_allows_corpus_and_sentence_starters(self):
         obs = ['{"rows":[{"name":"Noah Lyles","film":"Jurassic Park","holder":"Roger B. Wilson"}]}']
 

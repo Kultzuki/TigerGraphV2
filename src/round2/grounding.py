@@ -188,6 +188,15 @@ def check_numeric_grounding(answer: Any, question: str, observations: Sequence[s
                     if cand_dec >= 1 and gf_dec >= cand_dec and (abs(cand - gf) <= 0.015 or round(gf, cand_dec) == cand):
                         matched = True
                         break
+                    if (
+                        cand_dec == 0
+                        and gf_dec >= 1
+                        and not (1896 <= int(cand) <= 2035)
+                        and round(gf) == cand
+                        and abs(cand - gf) <= 0.5
+                    ):
+                        matched = True
+                        break
         if not matched:
             ungrounded.add(tok)
 
