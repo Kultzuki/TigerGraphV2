@@ -828,8 +828,8 @@ kbd {
   position: absolute;
   top: 76px;
   left: 20px;
-  width: 410px;
-  max-height: calc(100vh - 200px);
+  bottom: 96px;
+  width: 420px;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -842,8 +842,8 @@ kbd {
   padding: 16px;
   display: flex;
   flex-direction: column;
+  flex: 1 1 auto;
   min-height: 0;
-  max-height: 100%;
 }
 .ask-form textarea {
   width: 100%;
@@ -906,18 +906,21 @@ kbd {
 }
 .examples {
   margin-top: 14px;
+  flex: 1 1 auto;
   min-height: 0;
   display: flex;
   flex-direction: column;
 }
-.tabs-scroll {
+.tab-wrap {
   display: flex;
+  flex-wrap: wrap;
   gap: 4px;
-  overflow-x: auto;
-  padding-bottom: 8px;
-  border-bottom: 1px solid var(--hair);
+  flex: none;
 }
 .tab-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--muted);
@@ -925,52 +928,88 @@ kbd {
   border-radius: 999px;
   font-size: 12.5px;
   white-space: nowrap;
+  transition: background 0.15s, color 0.15s;
+}
+.tab-chip:hover {
+  color: var(--text);
+  background: var(--raise);
 }
 .tab-chip.is-on {
   color: var(--text);
   background: var(--raise-2);
   border-color: var(--hair-2);
 }
+.tab-count {
+  font-size: 10.5px;
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+.tab-chip.is-on .tab-count {
+  color: var(--accent);
+}
+.examples-caption {
+  flex: none;
+  margin: 10px 2px 6px;
+  padding-top: 10px;
+  border-top: 1px solid var(--hair);
+  font-size: 11px;
+  color: var(--dim);
+}
 .example-list {
+  flex: 1 1 auto;
+  min-height: 120px;
   overflow-y: auto;
-  margin-top: 6px;
-  display: grid;
-  gap: 1px;
-  max-height: 34vh;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
   padding-right: 4px;
+  margin-right: -4px;
 }
 .example {
+  flex: none;
+  width: 100%;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
   text-align: left;
   border: 0;
   background: transparent;
   color: var(--soft);
-  padding: 7px 9px;
-  border-radius: 9px;
+  padding: 8px 10px;
+  border-radius: 10px;
   font-size: 13px;
-  line-height: 1.35;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
+  line-height: 1.4;
+  transition: background 0.15s, color 0.15s;
 }
 .example:hover {
   background: var(--raise);
   color: var(--text);
 }
+.example-text {
+  min-width: 0;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
 .example-split {
-  display: inline-block;
-  margin-right: 7px;
-  font-size: 9.5px;
+  flex: none;
+  margin-top: 2px;
+  font-size: 9px;
+  line-height: 1.5;
   text-transform: uppercase;
   letter-spacing: 0.1em;
   color: var(--dim);
   border: 1px solid var(--hair);
   border-radius: 5px;
   padding: 0 4px;
-  transform: translateY(-1px);
 }
 .node-card {
   position: relative;
+  flex: none;
+  max-height: 42%;
+  overflow-y: auto;
   padding: 16px 18px;
   display: grid;
   gap: 6px;
@@ -1030,7 +1069,7 @@ kbd {
   position: absolute;
   left: 20px;
   bottom: 18px;
-  max-width: 410px;
+  max-width: 420px;
   display: flex;
   flex-wrap: wrap;
   gap: 4px 12px;
@@ -2522,6 +2561,15 @@ kbd {
     flex-wrap: wrap;
   }
   .ask-right .answer-card {
+    max-height: none;
+  }
+  .ask-left {
+    bottom: auto;
+  }
+  .example-list {
+    max-height: 50vh;
+  }
+  .node-card {
     max-height: none;
   }
   .hero-copy {

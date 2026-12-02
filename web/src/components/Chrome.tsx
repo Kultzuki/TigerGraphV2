@@ -156,7 +156,7 @@ export function NodeCard({ graph, index, answersFor, onOpen, onClose }: NodeCard
           {answersFor.slice(0, 5).map((a) => (
             <button key={`${a.split}:${a.qid}`} type="button" className="example" onClick={() => onOpen(a.qid, a.split)}>
               <span className="example-split">{a.split}</span>
-              {a.question}
+              <span className="example-text">{a.question}</span>
             </button>
           ))}
         </div>

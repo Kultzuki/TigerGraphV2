@@ -94,18 +94,23 @@ export function AskPanel({ groups, live, source, onSource, busy, elapsed, error,
           <div className="dim">Closest recorded questions</div>
           {suggestions.map((s) => (
             <button key={`${s.split}:${s.qid}`} type="button" className="example" onClick={() => onAsk(s.question)}>
-              {s.question}
+              <span className="example-split">{s.split}</span>
+              <span className="example-text">{s.question}</span>
             </button>
           ))}
         </div>
       )}
       <div className="examples">
-        <div className="tabs-scroll" role="tablist">
+        <div className="tab-wrap" role="tablist">
           {groups.map((g, i) => (
             <button key={g.label} type="button" role="tab" aria-selected={i === group} className={`tab-chip${i === group ? " is-on" : ""}`} onClick={() => setGroup(i)}>
               {g.label}
+              <span className="tab-count">{g.items.length}</span>
             </button>
           ))}
+        </div>
+        <div className="examples-caption">
+          {current.length} recorded question{current.length === 1 ? "" : "s"} · {current[0]?.split === "public" ? "public set" : "dev set, written from the corpus"}
         </div>
         <div className="example-list">
           {current.map((ex) => (
@@ -119,8 +124,7 @@ export function AskPanel({ groups, live, source, onSource, busy, elapsed, error,
               }}
               title={ex.question}
             >
-              <span className="example-split">{ex.split}</span>
-              {ex.question}
+              <span className="example-text">{ex.question}</span>
             </button>
           ))}
         </div>
