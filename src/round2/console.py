@@ -11,17 +11,20 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import mkdtemp
 from typing import Any, Callable
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from pyTigerGraph.common.exception import TigerGraphException
 from requests.exceptions import RequestException
 
+from .claim_resolution import build_resolution_notes, cutoff, resolve_ledger
 from .config import ROOT, LocalModelSettings, Settings
+from .evidence_tools import EvidenceTools
 from .graph import GraphError, connect
 from .grounding import normalize_typography
 from .local_models import warmup_local_models
 from .model import AgentError, Model, ModelSettings
 from .react_agent import ReActAgent
+from .source_records import EDGE_TO_RELATION
 from .tools import CorpusCatalog, load_corpus_catalog
 from .trace import GraphCallLimit, TraceRecorder
 
@@ -80,6 +83,74 @@ def compute_answer_metrics(record: dict[str, Any], cfg: ModelSettings) -> dict[s
     }
 
 
+def build_proof_audit(record: dict[str, Any]) -> dict[str, Any]:
+    """Summarize proof, grounding, direct-projection, table, and timing telemetry from a trace."""
+    trace = [s for s in (record.get("trace") or ()) if isinstance(s, dict)]
+    req_log = [e for e in (record.get("request_log_entries") or ()) if isinstance(e, dict)]
+
+    direct_projections = [
+        {"step": s.get("step"), "tool_name": s.get("tool_name"), "view": s.get("view"), "passed": bool(s.get("passed"))}
+        for s in trace
+        if s.get("tool") == "direct_projection"
+    ]
+    table_inspections = [
+        {"step": s.get("step"), "doc_id": s.get("doc_id"), "mode": s.get("mode"), "ms": int(s.get("ms") or 0)}
+        for s in trace
+        if s.get("tool") == "inspect_tables"
+    ]
+    grounding_checks = [
+        {
+            "step": s.get("step"),
+            "passed": bool(s.get("passed")),
+            "ungrounded_numbers": list(s.get("ungrounded_numbers") or ()),
+            "ungrounded_names": list(s.get("ungrounded_names") or ()),
+        }
+        for s in trace
+        if s.get("tool") == "grounding_check"
+    ]
+    event_series_calls = [
+        {"step": s.get("step"), "rows": int(s.get("rows") or 0), "ms": int(s.get("ms") or 0)}
+        for s in trace
+        if s.get("tigergraph") and s.get("query") == "tg_event_series_search"
+    ]
+    rerank_steps = [s for s in trace if s.get("tool") == "rerank_passages"]
+    verified_facts = [s for s in trace if s.get("tool") == "verified_fact"]
+    fact_cits = {d for f in verified_facts for d in (f.get("citations") or ()) if isinstance(d, str)}
+    ans_cits = {d for d in (record.get("citations") or ()) if isinstance(d, str)}
+
+    tg_steps = [s for s in trace if s.get("tigergraph")]
+    tg_ms = sum(int(s.get("ms") or 0) for s in tg_steps)
+    llm_ms = sum(int(s.get("ms") or 0) for s in trace if "input_tokens" in s)
+    local_ms = sum(
+        int(s.get("ms") or 0)
+        for s in trace
+        if s.get("tool") in {"embed_query", "rerank_passages", "hipporag_lexical_seeds"}
+    )
+    tg_inv_ids = [s.get("invocation_id") for s in tg_steps if s.get("invocation_id")]
+    log_inv_ids = [e.get("invocation_id") for e in req_log if e.get("invocation_id")]
+
+    return {
+        "direct_projection_hit": any(dp["passed"] for dp in direct_projections),
+        "direct_projections": direct_projections,
+        "table_inspections": table_inspections,
+        "grounding_checks": grounding_checks,
+        "grounding_all_passed": all(g["passed"] for g in grounding_checks) if grounding_checks else True,
+        "event_series_calls": event_series_calls,
+        "rerank_calls": len(rerank_steps),
+        "verified_fact_count": len(verified_facts),
+        "citation_union_match": ans_cits == fact_cits if verified_facts else False,
+        "request_log_1to1_match": (tg_inv_ids == log_inv_ids) if req_log else None,
+        "tg_query_count": len(tg_steps),
+        "llm_call_count": sum(1 for s in trace if "input_tokens" in s),
+        "latency_breakdown_ms": {
+            "tigergraph": tg_ms,
+            "llm": llm_ms,
+            "local_models": local_ms,
+            "total": int(record.get("latency_ms") or 0),
+        },
+    }
+
+
 def run_live_ask(
     settings: Settings,
     question: str,
@@ -121,7 +192,7 @@ def run_live_ask(
     )
     metrics = compute_answer_metrics(record, model_cfg)
     request_log_entries = _read_jsonl(request_log)
-    return {
+    payload = {
         **record,
         **metrics,
         "request_log": str(request_log),
@@ -129,6 +200,8 @@ def run_live_ask(
         "model": model_cfg.model,
         "graph": settings.graph,
     }
+    payload["proof_audit"] = build_proof_audit(payload)
+    return payload
 
 
 def _format_answer_value(answer: Any) -> str:
@@ -397,7 +470,7 @@ def _load_split_request_logs(sub_dir: Path, split: str, run_meta: dict[str, Any]
 
 
 def discover_submissions(outputs_dir: Path) -> list[dict[str, Any]]:
-    """Discover recorded submission directories under outputs/submission-round2-*."""
+    """Discover recorded submission directories (and dev runs) under outputs/."""
     if not outputs_dir.is_dir():
         return []
     sub_dirs = sorted(
@@ -405,18 +478,30 @@ def discover_submissions(outputs_dir: Path) -> list[dict[str, Any]]:
         key=_submission_sort_key,
         reverse=True,
     )
+    dev_dirs = sorted(
+        (
+            p for p in outputs_dir.iterdir()
+            if p.is_dir()
+            and not p.name.startswith("submission-round2-")
+            and (p / "answers_dev.jsonl").is_file()
+        ),
+        key=_submission_sort_key,
+        reverse=True,
+    )
     submissions: list[dict[str, Any]] = []
-    for sub_dir in sub_dirs:
+    for sub_dir in (*sub_dirs, *dev_dirs):
         metrics = None
-        metrics_path = sub_dir / "metrics.json"
-        if metrics_path.is_file():
-            try:
-                metrics = json.loads(metrics_path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                metrics = None
+        for mname in ("metrics.json", "summary.json"):
+            metrics_path = sub_dir / mname
+            if metrics_path.is_file():
+                try:
+                    metrics = json.loads(metrics_path.read_text(encoding="utf-8"))
+                    break
+                except (OSError, json.JSONDecodeError):
+                    metrics = None
 
         splits: dict[str, Any] = {}
-        for split in ("public", "hidden"):
+        for split in ("public", "hidden", "dev"):
             answers_path = sub_dir / f"answers_{split}.jsonl"
             if not answers_path.is_file():
                 continue
@@ -433,7 +518,7 @@ def discover_submissions(outputs_dir: Path) -> list[dict[str, Any]]:
                     for step in trace
                     if isinstance(step, dict)
                 )
-                rows.append({
+                enriched = {
                     **row,
                     "question": questions_by_qid.get(qid, ""),
                     "request_log_entries": req_logs_by_qid.get(qid, []),
@@ -443,7 +528,9 @@ def discover_submissions(outputs_dir: Path) -> list[dict[str, Any]]:
                     "llm_call_count": sum(
                         1 for step in trace if isinstance(step, dict) and "input_tokens" in step
                     ),
-                })
+                }
+                enriched["proof_audit"] = build_proof_audit(enriched)
+                rows.append(enriched)
             splits[split] = {
                 "meta": _sanitized_run_meta(raw_meta),
                 "rows": rows,
@@ -473,6 +560,7 @@ class ConsoleService:
         catalog_loader: Callable[[Any], CorpusCatalog] = load_corpus_catalog,
         model_cls: type[Model] = Model,
         agent_cls: type[ReActAgent] = ReActAgent,
+        evidence_cls: type[EvidenceTools] = EvidenceTools,
     ) -> None:
         self.settings = settings
         self.model_settings = model_settings
@@ -483,6 +571,7 @@ class ConsoleService:
         self.catalog_loader = catalog_loader
         self.model_cls = model_cls
         self.agent_cls = agent_cls
+        self.evidence_cls = evidence_cls
         self._catalog_lock = threading.Lock()
         self._catalog_cache: CorpusCatalog | None = None
 
@@ -532,11 +621,13 @@ class ConsoleService:
             "total_edges": sum(edges.values()),
             "documents": vertices.get("Document", 0),
             "passages": vertices.get("Passage", 0),
+            "event_series": vertices.get("EventSeries", 0),
             "evidence_claims": vertices.get("EvidenceClaim", 0),
             "claim_lineage_edges": sum(edges.get(name, 0) for name in CLAIM_LINEAGE_EDGE_TYPES),
             "hipporag_mention_edges": sum(
                 count for name, count in edges.items() if name.startswith("PassageMentions")
             ),
+            "vector_indexes": ["Passage.emb", "EventSeries.emb"],
         }
         return {
             "graph": {
@@ -576,6 +667,293 @@ class ConsoleService:
 
     def get_runs(self) -> dict[str, Any]:
         return {"submissions": discover_submissions(self.outputs_dir)}
+
+    def get_claims(
+        self,
+        *,
+        doc_id: str = "",
+        topic: str = "",
+        mode: str = "current",
+        at: str | None = None,
+    ) -> dict[str, Any]:
+        """Fetch live EvidenceClaim vertices, 5 lineage edge types, and bi-temporal resolution from TigerGraph."""
+        resolved_mode = (mode or "current").strip()
+        resolved_at = at.strip() if isinstance(at, str) and at.strip() else None
+        cutoff_iso, cutoff_epoch = cutoff(resolved_mode, resolved_at)
+
+        with self.connect_fn(self.settings) as conn:
+            raw_claims = conn.getVertices("EvidenceClaim", limit=500) or []
+            all_docs: list[str] = []
+            topics_by_doc: dict[str, set[str]] = {}
+            dates_by_topic: dict[str, list[str]] = {}
+            docs_by_topic: dict[str, set[str]] = {}
+            count_by_topic: dict[str, int] = {}
+
+            for item in raw_claims:
+                attrs = item.get("attributes") if isinstance(item, dict) else None
+                if not isinstance(attrs, dict):
+                    continue
+                d_id = str(attrs.get("doc_id") or "")
+                t_key = str(attrs.get("topic_key") or "general")
+                pub = str(attrs.get("published_at") or "")
+                if d_id:
+                    all_docs.append(d_id)
+                    topics_by_doc.setdefault(d_id, set()).add(t_key)
+                    docs_by_topic.setdefault(t_key, set()).add(d_id)
+                count_by_topic[t_key] = count_by_topic.get(t_key, 0) + 1
+                if pub:
+                    dates_by_topic.setdefault(t_key, []).append(pub)
+
+            clusters = [
+                {
+                    "id": t_key,
+                    "label": t_key.replace("_", " ").replace("-", " ").title(),
+                    "doc_ids": sorted(docs_by_topic.get(t_key, ())),
+                    "claim_count": count_by_topic.get(t_key, 0),
+                    "min_published_at": min(dates_by_topic.get(t_key, ("",))),
+                    "max_published_at": max(dates_by_topic.get(t_key, ("",))),
+                }
+                for t_key in sorted(count_by_topic)
+            ]
+
+            seed_docs = [doc_id.strip()] if doc_id.strip() else (
+                sorted(docs_by_topic.get(topic.strip(), ())) if topic.strip() else sorted(set(all_docs))
+            )
+            seeds = [[d, "Document"] for d in seed_docs]
+            payload: dict[str, Any] = {}
+            if seeds:
+                res = conn.runInstalledQuery(
+                    "tg_claim_ledger",
+                    {
+                        "seeds": seeds,
+                        "topic_filter": topic.strip() if topic.strip() else "",
+                        "known_cutoff": -1,
+                        "expand_cluster": True,
+                    },
+                    timeout=30_000,
+                )
+                if isinstance(res, list) and res and isinstance(res[0], dict):
+                    payload = res[0]
+
+        raw_rows = payload.get("rows") or []
+        raw_links = payload.get("links") or []
+        links_by_claim: dict[str, list[dict[str, Any]]] = {}
+        edges_out: list[dict[str, Any]] = []
+        for link in raw_links:
+            if not isinstance(link, dict):
+                continue
+            src = str(link.get("claim_id") or "")
+            tgt = str(link.get("related_id") or "")
+            edge_type = str(link.get("relation") or "")
+            rel = EDGE_TO_RELATION.get(edge_type, edge_type.lower())
+            tgt_doc = str(link.get("related_doc_id") or "")
+            if src and tgt:
+                links_by_claim.setdefault(src, []).append({
+                    "relation": rel,
+                    "related_id": tgt,
+                    "doc_id": tgt_doc,
+                })
+                edges_out.append({
+                    "source": src,
+                    "target": tgt,
+                    "relation": rel,
+                    "edge_type": edge_type,
+                    "target_doc_id": tgt_doc,
+                })
+
+        all_claims: list[dict[str, Any]] = []
+        timeline_set: set[str] = set()
+        for v in raw_rows:
+            if not isinstance(v, dict):
+                continue
+            cid = str(v.get("v_id") or "")
+            attrs = v.get("attributes") if isinstance(v.get("attributes"), dict) else {}
+            pub_at = str(attrs.get("published_at") or "")
+            eff_from = str(attrs.get("effective_from") or "")
+            if pub_at:
+                timeline_set.add(pub_at)
+            if eff_from and "T" in eff_from:
+                timeline_set.add(eff_from)
+            all_claims.append({
+                "claim_id": cid,
+                "doc_id": str(attrs.get("doc_id") or ""),
+                "passage_id": str(attrs.get("passage_id") or ""),
+                "topic_key": str(attrs.get("topic_key") or ""),
+                "claim_summary": str(attrs.get("claim_summary") or ""),
+                "population_scope": str(attrs.get("population_scope") or ""),
+                "value_text": str(attrs.get("value_text") or ""),
+                "source_name": str(attrs.get("source_name") or ""),
+                "source_class": str(attrs.get("source_class") or ""),
+                "modality": str(attrs.get("modality") or ""),
+                "published_at": pub_at,
+                "published_epoch": int(attrs.get("published_epoch") or 0),
+                "observed_at": str(attrs.get("observed_at") or ""),
+                "effective_from": eff_from,
+                "effective_until": str(attrs.get("effective_until") or ""),
+                "valid_from_epoch": int(attrs.get("valid_from_epoch") if attrs.get("valid_from_epoch") is not None else -1),
+                "valid_until_epoch": int(attrs.get("valid_until_epoch") if attrs.get("valid_until_epoch") is not None else -1),
+                "exact_quote": str(attrs.get("exact_quote") or ""),
+                "links": links_by_claim.get(cid, []),
+            })
+
+        excluded_docs: set[str] = set()
+        if resolved_mode in {"known_by", "valid_at"} and cutoff_epoch >= 0:
+            active_claims = []
+            for c in all_claims:
+                if c["published_epoch"] <= cutoff_epoch:
+                    active_claims.append(c)
+                else:
+                    if c["doc_id"]:
+                        excluded_docs.add(c["doc_id"])
+        else:
+            active_claims = list(all_claims)
+
+        resolved_rows, verdicts = resolve_ledger(
+            [dict(c) for c in active_claims],
+            mode=resolved_mode,
+            at=resolved_at,
+        )
+        notes = build_resolution_notes(resolved_rows, verdicts, mode=resolved_mode, at=resolved_at)
+        resolved_by_id = {r["claim_id"]: r for r in resolved_rows}
+
+        nodes_out: list[dict[str, Any]] = []
+        for c in all_claims:
+            res_c = resolved_by_id.get(c["claim_id"])
+            nodes_out.append({
+                "claim_id": c["claim_id"],
+                "doc_id": c["doc_id"],
+                "topic_key": c["topic_key"],
+                "claim_summary": c["claim_summary"],
+                "population_scope": c["population_scope"],
+                "value_text": c["value_text"],
+                "source_name": c["source_name"],
+                "source_class": c["source_class"],
+                "modality": c["modality"],
+                "published_at": c["published_at"],
+                "published_epoch": c["published_epoch"],
+                "effective_from": c["effective_from"],
+                "effective_until": c["effective_until"],
+                "exact_quote": c["exact_quote"],
+                "tier": int(res_c.get("tier", 0)) if res_c else 0,
+                "disposition": str(res_c.get("disposition", "excluded_by_cutoff")) if res_c else "excluded_by_cutoff",
+                "visible_at_cutoff": res_c is not None,
+            })
+
+        return {
+            "mode": resolved_mode,
+            "at": resolved_at,
+            "cutoff_iso": cutoff_iso,
+            "clusters": clusters,
+            "nodes": nodes_out,
+            "edges": edges_out,
+            "verdicts": verdicts,
+            "resolution_notes": notes,
+            "excluded_by_cutoff_doc_ids": sorted(excluded_docs),
+            "timeline_points": sorted(timeline_set),
+        }
+
+    def explore_hipporag(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Run live HippoRAG 2 PPR + optional EventSeries.emb search against TigerGraph."""
+        if not isinstance(body, dict):
+            raise ValueError("Request body must be a JSON object.")
+        query = body.get("query")
+        if not isinstance(query, str) or not query.strip():
+            raise ValueError("Request body must include a nonempty 'query' string.")
+        limit = max(1, min(int(body.get("limit") or 8), 16))
+        document_kind = str(body.get("document_kind") or "").strip()
+        lexical_only = bool(body.get("lexical_only", False))
+        include_series = bool(body.get("include_series", True))
+
+        out_root = self.outputs_dir / "live-ask" / "explore"
+        out_root.mkdir(parents=True, exist_ok=True)
+        run_dir = Path(mkdtemp(prefix="hippo-", dir=out_root)).resolve()
+        request_log = run_dir / "tigergraph.requests.jsonl"
+        request_log.touch()
+
+        with self.connect_fn(self.settings) as conn:
+            trace = TraceRecorder("explore-hipporag", request_log, max_graph_calls=12)
+            ev = self.evidence_cls(conn, trace, local_cfg=self.local_model_settings)
+            result = ev.hipporag_search(
+                query.strip(),
+                document_kind=document_kind,
+                limit=limit,
+                lexical_only=lexical_only,
+            )
+            series_hits: list[dict[str, Any]] = []
+            if include_series:
+                try:
+                    series_hits = ev.search_event_series(
+                        query.strip(),
+                        sport=str(body.get("sport") or ""),
+                        season=str(body.get("season") or ""),
+                        gender=str(body.get("gender") or ""),
+                        top_k=5,
+                    )
+                except (GraphError, ValueError, RuntimeError):
+                    series_hits = []
+
+        summary = result.summary or {}
+        tg_steps = _read_jsonl(request_log)
+        passages = [
+            {
+                "passage_id": r.get("passage_id"),
+                "doc_id": r.get("doc_id"),
+                "title": r.get("title"),
+                "section": r.get("section"),
+                "document_kind": r.get("document_kind"),
+                "scores": r.get("scores") or {},
+                "text": str(r.get("text") or "")[:450],
+            }
+            for r in result.rows
+        ]
+        return {
+            "query": query.strip(),
+            "passages": passages,
+            "bridge_entities": list(summary.get("bridge_entities") or ()),
+            "rerank_status": {
+                "reranked": bool(summary.get("reranked", False)),
+                "rerank_skipped_confident": bool(summary.get("rerank_skipped_confident", False)),
+                "low_confidence_hits": bool(summary.get("low_confidence_hits", False)),
+                "ppr_candidates": int(summary.get("ppr_candidates") or 0),
+                "vector_seeds": int(summary.get("vector_seeds") or 0),
+                "lexical_seeds": int(summary.get("lexical_seeds") or 0),
+            },
+            "linked_claim_events": list(summary.get("linked_claim_events") or ()),
+            "linked_film_credits": list(summary.get("linked_film_credits") or ()),
+            "event_series_suggestions": series_hits,
+            "tg_steps": tg_steps,
+        }
+
+    def explore_event_series(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Run live EventSeries.emb HNSW semantic search against TigerGraph."""
+        if not isinstance(body, dict):
+            raise ValueError("Request body must be a JSON object.")
+        query = body.get("query")
+        if not isinstance(query, str) or not query.strip():
+            raise ValueError("Request body must include a nonempty 'query' string.")
+        top_k = max(1, min(int(body.get("top_k") or 6), 10))
+
+        out_root = self.outputs_dir / "live-ask" / "explore"
+        out_root.mkdir(parents=True, exist_ok=True)
+        run_dir = Path(mkdtemp(prefix="series-", dir=out_root)).resolve()
+        request_log = run_dir / "tigergraph.requests.jsonl"
+        request_log.touch()
+
+        with self.connect_fn(self.settings) as conn:
+            trace = TraceRecorder("explore-series", request_log, max_graph_calls=6)
+            ev = self.evidence_cls(conn, trace, local_cfg=self.local_model_settings)
+            suggestions = ev.search_event_series(
+                query.strip(),
+                sport=str(body.get("sport") or ""),
+                season=str(body.get("season") or ""),
+                gender=str(body.get("gender") or ""),
+                top_k=top_k,
+            )
+        return {
+            "query": query.strip(),
+            "suggestions": suggestions,
+            "tg_steps": _read_jsonl(request_log),
+        }
 
     def handle_ask(self, body: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(body, dict):
@@ -714,6 +1092,18 @@ def make_server(
                 if parsed.path == "/api/runs":
                     self._send_json(200, service.get_runs())
                     return
+                if parsed.path == "/api/claims":
+                    qs = parse_qs(parsed.query)
+                    self._send_json(
+                        200,
+                        service.get_claims(
+                            doc_id=(qs.get("doc_id") or [""])[0],
+                            topic=(qs.get("topic") or [""])[0],
+                            mode=(qs.get("mode") or ["current"])[0],
+                            at=(qs.get("at") or [None])[0],
+                        ),
+                    )
+                    return
                 self._send_json(404, {"error": "Not found"})
             except Exception as exc:
                 self._handle_error(exc)
@@ -728,6 +1118,14 @@ def make_server(
                 if parsed.path == "/api/reproduce":
                     body = self._read_json_body()
                     self._send_json(200, service.handle_reproduce(body))
+                    return
+                if parsed.path == "/api/explore/hipporag":
+                    body = self._read_json_body()
+                    self._send_json(200, service.explore_hipporag(body))
+                    return
+                if parsed.path == "/api/explore/event_series":
+                    body = self._read_json_body()
+                    self._send_json(200, service.explore_event_series(body))
                     return
                 self._send_json(404, {"error": "Not found"})
             except Exception as exc:

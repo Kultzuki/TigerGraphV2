@@ -268,6 +268,9 @@ class ConsoleTests(unittest.TestCase):
         self.assertIn("/api/runs", html)
         self.assertIn("/api/ask", html)
         self.assertIn("/api/reproduce", html)
+        self.assertIn("/api/claims", html)
+        self.assertIn("/api/explore/hipporag", html)
+        self.assertIn("/api/explore/event_series", html)
         self.assertNotRegex(html, re.compile(r"<(?:script|link)\b[^>]*(?:src|href)=[\"']https?://", re.I))
 
     def test_stats_returns_graph_catalog_metrics_and_zero_secrets(self):
@@ -535,6 +538,144 @@ class ConsoleTests(unittest.TestCase):
         warmup_mock.assert_called_once()
         fake_server.serve_forever.assert_called_once_with()
         fake_server.server_close.assert_called_once_with()
+
+    def test_claims_and_explorer_endpoints_and_proof_audit(self):
+        from round2.tool_results import Coverage, ToolResult
+
+        class _FakeClaimConn(_FakeConn):
+            def getVertices(self, vtype: str, limit: int = 500):
+                return [{
+                    "v_id": "c1",
+                    "attributes": {"doc_id": "SYN-LA28-S029", "topic_key": "triathlon_schedule", "published_at": "2028-07-26T17:00:00+00:00"},
+                }]
+
+            def runInstalledQuery(self, query: str, params: dict | None = None, timeout: int = 30_000):
+                if query == "tg_claim_ledger":
+                    return [{
+                        "rows": [
+                            {
+                                "v_id": "c1",
+                                "attributes": {
+                                    "doc_id": "SYN-LA28-S029",
+                                    "passage_id": "p1",
+                                    "topic_key": "triathlon_schedule",
+                                    "claim_summary": "Scheduled 29 July 19:00 PDT",
+                                    "population_scope": "men_triathlon",
+                                    "value_text": "29 July 2028 19:00 PDT",
+                                    "source_name": "LA28 ops",
+                                    "source_class": "official_schedule",
+                                    "modality": "reported",
+                                    "published_at": "2028-07-26T17:00:00+00:00",
+                                    "published_epoch": 1848243600,
+                                    "observed_at": "",
+                                    "effective_from": "",
+                                    "effective_until": "",
+                                    "valid_from_epoch": -1,
+                                    "valid_until_epoch": -1,
+                                    "exact_quote": "29 July 2028, 19:00 PDT",
+                                },
+                            },
+                            {
+                                "v_id": "c2",
+                                "attributes": {
+                                    "doc_id": "SYN-LA28-S034",
+                                    "passage_id": "p2",
+                                    "topic_key": "triathlon_schedule",
+                                    "claim_summary": "Moved to 30 July 09:00 PDT",
+                                    "population_scope": "men_triathlon",
+                                    "value_text": "30 July 2028 09:00 PDT",
+                                    "source_name": "LA28 director",
+                                    "source_class": "official_decision",
+                                    "modality": "binding",
+                                    "published_at": "2028-07-28T23:00:00+00:00",
+                                    "published_epoch": 1848438000,
+                                    "observed_at": "",
+                                    "effective_from": "",
+                                    "effective_until": "",
+                                    "valid_from_epoch": -1,
+                                    "valid_until_epoch": -1,
+                                    "exact_quote": "Moved to 30 July 09:00 PDT",
+                                },
+                            },
+                        ],
+                        "links": [
+                            {"claim_id": "c2", "relation": "ClaimSupersedes", "related_id": "c1", "related_doc_id": "SYN-LA28-S029"}
+                        ],
+                    }]
+                return super().runInstalledQuery(query, params, timeout)
+
+        class _FakeEvidence:
+            def __init__(self, conn, trace, local_cfg=None):
+                self.conn = conn
+                self.trace = trace
+
+            def hipporag_search(self, query: str, **kwargs):
+                return ToolResult(
+                    [{"passage_id": "p1", "doc_id": "Q1", "title": "Doc 1", "section": "body", "document_kind": "event", "scores": {"rrf": 0.03}, "text": "hello"}],
+                    Coverage({}, "passage", 1, 1, 0, ""),
+                    {
+                        "bridge_entities": [{"entity_id": "e1", "entity_type": "Event", "label": "Sprint", "score": 0.9}],
+                        "reranked": False,
+                        "rerank_skipped_confident": True,
+                        "ppr_candidates": 10,
+                        "vector_seeds": 5,
+                        "lexical_seeds": 5,
+                    },
+                )
+
+            def search_event_series(self, query: str, **kwargs):
+                return [{"series_id": "s1", "sport": "canoeing", "gender": "men", "event_name": "k-1 1000 m", "season": "Summer", "sim": 0.91}]
+
+        svc = ConsoleService(
+            _fake_settings(),
+            _fake_model_settings(),
+            _fake_local_settings(),
+            outputs_dir=self.outputs_dir,
+            connect_fn=lambda _s: _FakeClaimConn(),
+            catalog_loader=_fake_catalog,
+            model_cls=_FakeModel,
+            agent_cls=_FakeAgent,
+            evidence_cls=_FakeEvidence,
+        )
+        srv = make_server(svc, host="127.0.0.1", port=0, quiet=True)
+        try:
+            # 1. GET /api/claims (current)
+            code, data = _http_json(srv, "/api/claims?mode=current")
+            self.assertEqual(code, 200)
+            self.assertEqual(len(data["nodes"]), 2)
+            self.assertEqual(len(data["edges"]), 1)
+            self.assertEqual(data["edges"][0]["relation"], "supersedes")
+            self.assertEqual(len(data["timeline_points"]), 2)
+
+            # 2. GET /api/claims (known_by before S034)
+            code2, data2 = _http_json(srv, "/api/claims?mode=known_by&at=2028-07-27T12:00:00-07:00")
+            self.assertEqual(code2, 200)
+            self.assertEqual(data2["excluded_by_cutoff_doc_ids"], ["SYN-LA28-S034"])
+
+            # 3. GET /api/claims invalid timestamp -> 400
+            bad_code, _ = _http_json(srv, "/api/claims?mode=known_by&at=not-a-timestamp")
+            self.assertEqual(bad_code, 400)
+
+            # 4. POST /api/explore/hipporag
+            hcode, hdata = _http_json(srv, "/api/explore/hipporag", method="POST", body={"query": "sprint kayak"})
+            self.assertEqual(hcode, 200)
+            self.assertTrue(hdata["rerank_status"]["rerank_skipped_confident"])
+            self.assertEqual(len(hdata["bridge_entities"]), 1)
+            self.assertEqual(len(hdata["event_series_suggestions"]), 1)
+
+            # 5. POST /api/explore/event_series
+            scode, sdata = _http_json(srv, "/api/explore/event_series", method="POST", body={"query": "single-seat kayak"})
+            self.assertEqual(scode, 200)
+            self.assertEqual(sdata["suggestions"][0]["event_name"], "k-1 1000 m")
+
+            # 6. proof_audit attached to /api/ask
+            acode, adata = _http_json(srv, "/api/ask", method="POST", body={"question": "Who won decathlon?"})
+            self.assertEqual(acode, 200)
+            self.assertIn("proof_audit", adata)
+            self.assertTrue(adata["proof_audit"]["grounding_all_passed"])
+            self.assertTrue(adata["proof_audit"]["citation_union_match"])
+        finally:
+            srv.server_close()
 
 
 if __name__ == "__main__":

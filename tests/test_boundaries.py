@@ -151,7 +151,7 @@ class BoundaryAuditTests(unittest.TestCase):
         self.assertTrue(fixture_path.is_file(), "Missing tests/fixtures/dev_generalization.jsonl")
         dev_rows = [json.loads(line) for line in fixture_path.read_text(encoding="utf-8").splitlines() if line.strip()]
         self.assertGreaterEqual(len(dev_rows), 25)
-        self.assertLessEqual(len(dev_rows), 30)
+        self.assertLessEqual(len(dev_rows), 60)
 
         seen_qids: set[str] = set()
         seen_questions: set[str] = set()

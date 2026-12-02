@@ -458,7 +458,9 @@
 
   <nav class="tabs" role="tablist">
     <button class="tab-btn active" data-tab="live-ask">Live Ask</button>
-    <button class="tab-btn" data-tab="replay">Submission Replay &amp; Live Reproduce</button>
+    <button class="tab-btn" data-tab="replay">Submission Replay &amp; Reproduce</button>
+    <button class="tab-btn" data-tab="claim-dag">Bi-Temporal Claim DAG</button>
+    <button class="tab-btn" data-tab="hipporag-explorer">HippoRAG 2 &amp; EventSeries.emb</button>
     <button class="tab-btn" data-tab="graph-metrics">Live Graph &amp; Metrics</button>
   </nav>
 
@@ -496,6 +498,7 @@
           <select id="replay-split-select">
             <option value="public">public</option>
             <option value="hidden">hidden</option>
+            <option value="dev">dev</option>
           </select>
           <label class="muted">Status:</label>
           <select id="replay-status-filter">
@@ -516,7 +519,110 @@
       </div>
     </section>
 
-    <!-- TAB 3: LIVE GRAPH & METRICS -->
+    <!-- TAB 3: BI-TEMPORAL CLAIM LINEAGE DAG -->
+    <section id="tab-claim-dag" class="tab-panel">
+      <div class="card">
+        <div class="card-title">
+          <span>Graphiti Bi-Temporal Claim Lineage DAG &amp; As-Of Timestamp Scrubber</span>
+          <span class="muted mono" id="claims-cutoff-readout">mode=current</span>
+        </div>
+        <div class="ask-row" style="margin-top:0;">
+          <label class="muted">Cluster:</label>
+          <select id="claims-topic-select" style="min-width:220px;"><option value="">All Clusters</option></select>
+          <label class="muted">Mode:</label>
+          <select id="claims-mode-select">
+            <option value="current">current</option>
+            <option value="known_by">known_by</option>
+            <option value="valid_at">valid_at</option>
+          </select>
+          <input type="text" id="claims-at-input" placeholder="ISO-8601 cutoff (e.g. 2028-07-28T18:00:00-07:00)" style="flex:1;min-width:260px;">
+          <button class="btn btn-primary" id="claims-load-btn">Resolve Live</button>
+        </div>
+        <div class="ask-row" id="claims-scrubber-row" style="margin-top:12px;">
+          <label class="muted" style="font-size:12px;">As-Of Scrubber:</label>
+          <input type="range" id="claims-scrubber" min="0" max="0" value="0" style="flex:1;">
+          <span class="mono muted" id="claims-scrubber-label" style="font-size:12px;">Latest (current)</span>
+        </div>
+      </div>
+      <div id="claims-error"></div>
+      <div class="card">
+        <div class="card-title">
+          <span>Live EvidenceClaim DAG (X = Published Time · Y = Authority Tier 0–5)</span>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <span class="badge badge-answered">authoritative</span>
+            <span class="badge badge-not_in_corpus">superseded</span>
+            <span class="badge badge-partial">stale_repetition</span>
+            <span class="badge badge-violet">provisional</span>
+            <span class="badge badge-info">excluded_by_cutoff</span>
+          </div>
+        </div>
+        <div id="claims-dag-svg" style="overflow-x:auto;min-height:280px;background:var(--bg-input);border:1px solid var(--border);border-radius:8px;padding:10px;">
+          <span class="muted">Select a cluster or click Resolve Live to render the claim lineage DAG from TigerGraph.</span>
+        </div>
+      </div>
+      <div class="side-by-side">
+        <div class="card">
+          <div class="card-title"><span>Live Resolution Verdicts &amp; Notes</span></div>
+          <div id="claims-verdicts"><span class="muted">No claims loaded yet.</span></div>
+        </div>
+        <div class="card">
+          <div class="card-title"><span>Selected Claim Provenance &amp; Verbatim Quote</span></div>
+          <div id="claims-node-detail"><span class="muted">Click any node in the DAG above to inspect its verbatim quote, source class, modality, and timestamps.</span></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: HIPPORAG 2 & EVENTSERIES.EMB EXPLORER -->
+    <section id="tab-hipporag-explorer" class="tab-panel">
+      <div class="side-by-side">
+        <div class="card">
+          <div class="card-title"><span>HippoRAG 2 PPR Bridge &amp; Hybrid Search</span></div>
+          <textarea id="hippo-query-input" placeholder="Search passages via TigerGraph Passage.emb HNSW + FTS5 + tg_hipporag_ppr + Qwen3-Reranker..."></textarea>
+          <div class="ask-row">
+            <select id="hippo-kind-select">
+              <option value="">All document kinds</option>
+              <option value="source_record">source_record</option>
+              <option value="event">event</option>
+              <option value="film">film</option>
+              <option value="person">person</option>
+            </select>
+            <label class="muted" style="font-size:12px;"><input type="checkbox" id="hippo-lexical-only"> lexical_only</label>
+            <button class="btn btn-primary" id="hippo-run-btn">Run HippoRAG 2</button>
+          </div>
+          <div id="hippo-error" style="margin-top:8px;"></div>
+          <div id="hippo-results" style="margin-top:12px;"><span class="muted">Enter a query to inspect PPR entity bridge hops, adaptive rerank status, and ranked passages.</span></div>
+        </div>
+
+        <div class="card">
+          <div class="card-title"><span>EventSeries.emb HNSW Semantic Explorer</span></div>
+          <input type="text" id="series-query-input" placeholder="Paraphrased Olympic event (e.g. single-seat 1000m flatwater kayak)" style="width:100%;">
+          <div class="ask-row">
+            <input type="text" id="series-sport-input" placeholder="sport (optional)" style="width:120px;">
+            <select id="series-season-select">
+              <option value="">Any season</option>
+              <option value="Summer">Summer</option>
+              <option value="Winter">Winter</option>
+            </select>
+            <select id="series-gender-select">
+              <option value="">Any gender</option>
+              <option value="men">men</option>
+              <option value="women">women</option>
+              <option value="mixed">mixed</option>
+            </select>
+            <button class="btn btn-primary" id="series-run-btn">Search EventSeries.emb</button>
+          </div>
+          <div class="examples">
+            <button type="button" class="example-pill series-preset" data-q="men single-seat 1000m flatwater kayak">Flatwater Kayak 1000m</button>
+            <button type="button" class="example-pill series-preset" data-q="women three-position 50m small-bore rifle">3-Position 50m Rifle</button>
+            <button type="button" class="example-pill series-preset" data-q="men individual solo scull boat race">Solo Scull Rowing</button>
+          </div>
+          <div id="series-error" style="margin-top:8px;"></div>
+          <div id="series-results" style="margin-top:12px;"><span class="muted">Run a paraphrased event query to test 512-dim EventSeries.emb cosine HNSW search live.</span></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 5: LIVE GRAPH & METRICS -->
     <section id="tab-graph-metrics" class="tab-panel">
       <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
         <span class="muted">Live schema counts from TigerGraph &amp; recorded submission metrics</span>
@@ -705,6 +811,53 @@
       return `<div class="timeline">${htmlSteps || '<span class="muted">No trace steps recorded.</span>'}</div>`;
     }
 
+    function renderProofAuditDrawer(rec) {
+      const a = rec.proof_audit || {};
+      const lat = a.latency_breakdown_ms || {};
+      const dpBadge = a.direct_projection_hit
+        ? `<span class="badge badge-answered">1-TURN DIRECT VIEW (${escapeHtml((a.direct_projections || []).filter(x => x.passed).map(x => x.view).join(", "))})</span>`
+        : `<span class="badge badge-info">MULTI-TURN REACT</span>`;
+      const gcBadge = (a.grounding_checks || []).length
+        ? (a.grounding_all_passed
+            ? `<span class="badge badge-answered">GROUNDING PASSED</span>`
+            : `<span class="badge badge-partial">GROUNDING RETRIED</span>`)
+        : `<span class="badge badge-teal">DIRECT / NO-RETRY</span>`;
+      const citBadge = a.citation_union_match
+        ? `<span class="badge badge-answered">CITATION UNION 100%</span>`
+        : `<span class="badge badge-partial">CITATION CHECK</span>`;
+      const logBadge = a.request_log_1to1_match === true
+        ? `<span class="badge badge-answered">1-TO-1 LOG MATCH</span>`
+        : (a.request_log_1to1_match === false ? `<span class="badge badge-not_in_corpus">LOG MISMATCH</span>` : "");
+      const tblBadge = (a.table_inspections || []).length
+        ? `<span class="badge badge-violet">INSPECT_TABLES (${a.table_inspections.length})</span>`
+        : "";
+      const esBadge = (a.event_series_calls || []).length
+        ? `<span class="badge badge-teal">EVENTSERIES.EMB (${a.event_series_calls.length})</span>`
+        : "";
+
+      return `
+        <details class="card" style="padding:12px 16px;" open>
+          <summary style="font-weight:700;color:var(--text);display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
+            <span>Proof &amp; Grounding Audit Drawer</span>
+            <span style="display:flex;flex-wrap:wrap;gap:6px;">${dpBadge}${gcBadge}${citBadge}${logBadge}${tblBadge}${esBadge}</span>
+          </summary>
+          <div class="metrics-strip" style="margin-top:10px;">
+            <div class="metric-box"><div class="label">TG Queries / ms</div><div class="val">${escapeHtml(a.tg_query_count ?? 0)} / ${escapeHtml(lat.tigergraph ?? 0)} ms</div></div>
+            <div class="metric-box"><div class="label">LLM Calls / ms</div><div class="val">${escapeHtml(a.llm_call_count ?? 0)} / ${escapeHtml(lat.llm ?? 0)} ms</div></div>
+            <div class="metric-box"><div class="label">Local Models ms</div><div class="val">${escapeHtml(lat.local_models ?? 0)} ms</div></div>
+            <div class="metric-box"><div class="label">Verified Facts</div><div class="val">${escapeHtml(a.verified_fact_count ?? 0)}</div></div>
+            <div class="metric-box"><div class="label">Rerank Calls</div><div class="val">${escapeHtml(a.rerank_calls ?? 0)}</div></div>
+          </div>
+          ${(a.grounding_checks || []).length ? `<pre>${escapeHtml(JSON.stringify({
+            direct_projections: a.direct_projections,
+            table_inspections: a.table_inspections,
+            grounding_checks: a.grounding_checks,
+            event_series_calls: a.event_series_calls
+          }, null, 2))}</pre>` : ""}
+        </details>
+      `;
+    }
+
     function renderRecordPanel(rec, title = "Answer") {
       const citations = (rec.citations || []).map((c) => `<span class="cit-pill">${escapeHtml(c)}</span>`).join("") || '<span class="muted">(none)</span>';
       const reqLog = Array.isArray(rec.request_log_entries) ? rec.request_log_entries : [];
@@ -735,6 +888,7 @@
           </div>
           ${rec.request_log ? `<div class="muted mono" style="margin-top:10px;font-size:11px;">Log: ${escapeHtml(rec.request_log)}</div>` : ""}
         </div>
+        ${renderProofAuditDrawer(rec)}
         <div class="card">
           <div class="card-title"><span>Trace Timeline (${(rec.trace || []).length} steps)</span></div>
           ${renderTraceTimeline(rec.trace, reqLog)}
@@ -1080,6 +1234,226 @@
     }
 
     document.getElementById("stats-refresh-btn").addEventListener("click", () => loadStats(true));
+
+    // Bi-Temporal Claim Lineage DAG + As-Of Scrubber
+    const claimState = { data: null, timeline: [] };
+    const DISP_COLORS = {
+      authoritative: "#22c55e",
+      superseded: "#ef4444",
+      stale_repetition: "#f59e0b",
+      provisional: "#a855f7",
+      non_establishing: "#64748b",
+      outside_valid_time: "#475569",
+      excluded_by_cutoff: "#334155",
+      unconfirmed_or_unavailable: "#f97316",
+      lower_tier: "#3b82f6"
+    };
+
+    function renderClaimDag(data) {
+      claimState.data = data;
+      const nodes = data.nodes || [];
+      const edges = data.edges || [];
+      const svgEl = document.getElementById("claims-dag-svg");
+      document.getElementById("claims-cutoff-readout").textContent =
+        `mode=${data.mode}${data.cutoff_iso ? " · cutoff=" + data.cutoff_iso : ""} · ${nodes.length} claims · ${edges.length} edges`;
+
+      const topicSel = document.getElementById("claims-topic-select");
+      if (topicSel.options.length <= 1 && (data.clusters || []).length) {
+        topicSel.innerHTML = `<option value="">All Clusters (${data.clusters.length})</option>` +
+          data.clusters.map(c => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.label)} (${c.claim_count})</option>`).join("");
+      }
+
+      if ((data.timeline_points || []).length) {
+        claimState.timeline = data.timeline_points;
+        const scrubber = document.getElementById("claims-scrubber");
+        scrubber.max = String(claimState.timeline.length);
+        if (data.mode === "current") {
+          scrubber.value = String(claimState.timeline.length);
+          document.getElementById("claims-scrubber-label").textContent = "Latest (current)";
+        }
+      }
+
+      if (!nodes.length) {
+        svgEl.innerHTML = `<span class="muted">No EvidenceClaim vertices matched this filter.</span>`;
+      } else {
+        const sorted = [...nodes].sort((a, b) => (a.published_epoch - b.published_epoch) || a.claim_id.localeCompare(b.claim_id));
+        const colW = 190, rowH = 58, padX = 20, padY = 26;
+        const width = Math.max(760, sorted.length * colW + padX * 2);
+        const height = 6 * rowH + padY * 2;
+        const pos = new Map();
+        sorted.forEach((n, idx) => {
+          const x = padX + idx * colW;
+          const tier = Math.max(0, Math.min(5, Number(n.tier || 0)));
+          const y = padY + (5 - tier) * rowH;
+          pos.set(n.claim_id, { x, y, n });
+        });
+
+        const edgeSvg = edges.map(e => {
+          const s = pos.get(e.source), t = pos.get(e.target);
+          if (!s || !t) return "";
+          const x1 = s.x + 84, y1 = s.y + 22, x2 = t.x + 84, y2 = t.y + 22;
+          const mx = (x1 + x2) / 2, my = (y1 + y2) / 2 - 14;
+          return `<g><path d="M${x1},${y1} Q${mx},${my} ${x2},${y2}" fill="none" stroke="#64748b" stroke-width="1.5" marker-end="url(#arrow)"/>` +
+            `<text x="${mx}" y="${my - 2}" fill="#93a4bf" font-size="10" text-anchor="middle" font-family="monospace">${escapeHtml(e.relation)}</text></g>`;
+        }).join("");
+
+        const nodeSvg = sorted.map(n => {
+          const p = pos.get(n.claim_id);
+          const color = DISP_COLORS[n.disposition] || "#3b82f6";
+          const opacity = n.visible_at_cutoff ? "1" : "0.4";
+          return `<g class="dag-node" data-cid="${escapeHtml(n.claim_id)}" style="cursor:pointer;opacity:${opacity}">` +
+            `<rect x="${p.x}" y="${p.y}" width="168" height="44" rx="6" fill="#121826" stroke="${color}" stroke-width="2"/>` +
+            `<text x="${p.x + 8}" y="${p.y + 16}" fill="#e6edf7" font-size="11" font-weight="700" font-family="monospace">${escapeHtml(n.doc_id)} (T${n.tier})</text>` +
+            `<text x="${p.x + 8}" y="${p.y + 32}" fill="${color}" font-size="10" font-family="monospace">${escapeHtml(n.disposition)}</text></g>`;
+        }).join("");
+
+        svgEl.innerHTML = `<svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">` +
+          `<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#64748b"/></marker></defs>` +
+          `${edgeSvg}${nodeSvg}</svg>`;
+
+        svgEl.querySelectorAll(".dag-node").forEach(el => {
+          el.addEventListener("click", () => {
+            const node = nodes.find(n => n.claim_id === el.dataset.cid);
+            if (!node) return;
+            document.getElementById("claims-node-detail").innerHTML = `
+              <div class="mono" style="margin-bottom:6px;"><strong>${escapeHtml(node.doc_id)}</strong> · ${escapeHtml(node.topic_key)} · Tier ${node.tier} · <span class="badge badge-info">${escapeHtml(node.disposition)}</span></div>
+              <div class="muted" style="font-size:12px;margin-bottom:6px;">${escapeHtml(node.source_name)} (${escapeHtml(node.source_class)} / ${escapeHtml(node.modality)}) · Published: ${escapeHtml(node.published_at)}</div>
+              <div class="answer-box" style="margin-bottom:8px;">${escapeHtml(node.exact_quote || node.claim_summary)}</div>
+              <div class="muted mono" style="font-size:11px;">value=${escapeHtml(node.value_text)} · effective=${escapeHtml(node.effective_from || "-")} .. ${escapeHtml(node.effective_until || "-")}</div>
+            `;
+          });
+        });
+      }
+
+      const verdicts = data.verdicts || [];
+      const notes = data.resolution_notes || [];
+      document.getElementById("claims-verdicts").innerHTML = `
+        ${notes.length ? `<div class="callout-violet"><strong>Resolution Notes</strong><ul>${notes.map(n => `<li>${escapeHtml(n)}</li>`).join("")}</ul></div>` : ""}
+        <pre style="margin-top:8px;">${escapeHtml(JSON.stringify(verdicts, null, 2))}</pre>
+      `;
+    }
+
+    async function loadClaims() {
+      const topic = document.getElementById("claims-topic-select").value;
+      const mode = document.getElementById("claims-mode-select").value;
+      const at = document.getElementById("claims-at-input").value.trim();
+      const errEl = document.getElementById("claims-error");
+      errEl.innerHTML = "";
+      const params = new URLSearchParams({ mode });
+      if (topic) params.set("topic", topic);
+      if (mode !== "current" && at) params.set("at", at);
+      try {
+        const data = await apiFetch(`/api/claims?${params.toString()}`);
+        renderClaimDag(data);
+      } catch (err) {
+        errEl.innerHTML = `<div class="error-banner">${escapeHtml(err.message)}</div>`;
+      }
+    }
+
+    document.getElementById("claims-load-btn").addEventListener("click", loadClaims);
+    document.getElementById("claims-topic-select").addEventListener("change", loadClaims);
+    document.getElementById("claims-scrubber").addEventListener("input", (e) => {
+      const idx = Number(e.target.value);
+      if (idx >= claimState.timeline.length) {
+        document.getElementById("claims-mode-select").value = "current";
+        document.getElementById("claims-at-input").value = "";
+        document.getElementById("claims-scrubber-label").textContent = "Latest (current)";
+      } else {
+        const ts = claimState.timeline[idx];
+        if (document.getElementById("claims-mode-select").value === "current") {
+          document.getElementById("claims-mode-select").value = "known_by";
+        }
+        document.getElementById("claims-at-input").value = ts;
+        document.getElementById("claims-scrubber-label").textContent = ts;
+      }
+      loadClaims();
+    });
+
+    // HippoRAG 2 & EventSeries.emb Explorer
+    document.getElementById("hippo-run-btn").addEventListener("click", async () => {
+      const query = document.getElementById("hippo-query-input").value.trim();
+      const errEl = document.getElementById("hippo-error");
+      const outEl = document.getElementById("hippo-results");
+      errEl.innerHTML = "";
+      if (!query) { errEl.innerHTML = `<div class="error-banner">Enter a query.</div>`; return; }
+      outEl.innerHTML = `<span class="muted">Running HippoRAG 2 PPR on TigerGraph...</span>`;
+      try {
+        const data = await apiFetch("/api/explore/hipporag", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            query,
+            document_kind: document.getElementById("hippo-kind-select").value,
+            lexical_only: document.getElementById("hippo-lexical-only").checked,
+            include_series: false
+          })
+        });
+        const rs = data.rerank_status || {};
+        const rerankBadge = rs.rerank_skipped_confident
+          ? `<span class="badge badge-answered">ADAPTIVE RERANK SKIPPED (CONFIDENT)</span>`
+          : (rs.reranked ? `<span class="badge badge-violet">QWEN3-RERANKED</span>` : `<span class="badge badge-info">RRF ONLY</span>`);
+        const bridges = (data.bridge_entities || []).map(b =>
+          `<span class="badge badge-teal">${escapeHtml(b.label || b.entity_id)} (${escapeHtml(b.entity_type || "")} · ${Number(b.score || 0).toFixed(3)})</span>`
+        ).join("") || `<span class="muted">No bridge entities</span>`;
+        const rowsHtml = (data.passages || []).map((p, i) => `
+          <div class="step-card is-tg" style="margin-top:8px;">
+            <div class="step-head">
+              <div class="step-title">#${i + 1} ${escapeHtml(p.doc_id)} · ${escapeHtml(p.title || "")}</div>
+              <div class="step-meta"><span>${escapeHtml(p.document_kind || "")}</span><span>${escapeHtml(JSON.stringify(p.scores || {}))}</span></div>
+            </div>
+            <div class="muted" style="font-size:12px;margin-top:4px;">${escapeHtml(p.text || "")}</div>
+          </div>
+        `).join("");
+        outEl.innerHTML = `
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+            ${rerankBadge}
+            <span class="pill">PPR cands: <strong>${rs.ppr_candidates ?? 0}</strong></span>
+            <span class="pill">Vec/Lex seeds: <strong>${rs.vector_seeds ?? 0}/${rs.lexical_seeds ?? 0}</strong></span>
+          </div>
+          <div class="muted" style="font-size:12px;margin-bottom:4px;">Entity Bridge Hops</div>
+          <div class="bridge-list" style="margin-bottom:10px;">${bridges}</div>
+          ${rowsHtml}
+        `;
+      } catch (err) {
+        errEl.innerHTML = `<div class="error-banner">${escapeHtml(err.message)}</div>`;
+      }
+    });
+
+    async function runSeriesSearch() {
+      const query = document.getElementById("series-query-input").value.trim();
+      const errEl = document.getElementById("series-error");
+      const outEl = document.getElementById("series-results");
+      errEl.innerHTML = "";
+      if (!query) { errEl.innerHTML = `<div class="error-banner">Enter a paraphrased event query.</div>`; return; }
+      outEl.innerHTML = `<span class="muted">Searching EventSeries.emb HNSW...</span>`;
+      try {
+        const data = await apiFetch("/api/explore/event_series", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            query,
+            sport: document.getElementById("series-sport-input").value.trim(),
+            season: document.getElementById("series-season-select").value,
+            gender: document.getElementById("series-gender-select").value,
+            top_k: 6
+          })
+        });
+        const rows = data.suggestions || [];
+        outEl.innerHTML = rows.length ? `<table><thead><tr><th>Event Series</th><th>Sport</th><th>Gender</th><th class="num">Cosine Sim</th></tr></thead><tbody>` +
+          rows.map(r => `<tr><td class="mono">${escapeHtml(r.event_name)}</td><td>${escapeHtml(r.sport)}</td><td>${escapeHtml(r.gender)}</td><td class="num">${Number(r.sim || 0).toFixed(4)}</td></tr>`).join("") +
+          `</tbody></table>` : `<span class="muted">No matching EventSeries found.</span>`;
+      } catch (err) {
+        errEl.innerHTML = `<div class="error-banner">${escapeHtml(err.message)}</div>`;
+      }
+    }
+
+    document.getElementById("series-run-btn").addEventListener("click", runSeriesSearch);
+    document.querySelectorAll(".series-preset").forEach(btn => {
+      btn.addEventListener("click", () => {
+        document.getElementById("series-query-input").value = btn.dataset.q;
+        runSeriesSearch();
+      });
+    });
 
     // Initial boot
     loadStats(false);

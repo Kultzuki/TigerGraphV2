@@ -32,7 +32,7 @@ from .hipporag_build import (
     upload_passage_embeddings,
     verify_hipporag_readback,
 )
-from .passages import INDEX_PATH, build_index
+from .passages import INDEX_PATH, PASSAGES_QUERY, build_index
 from .tools import QUERY_NAMES
 from .trace import TraceRecorder
 
@@ -341,8 +341,8 @@ def install_tools(settings: Settings) -> dict:
     queries = {name: (GRAPH_DIR / f"{name}.gsql").read_text(encoding="utf-8")
                for name in (*QUERY_NAMES, CLAIM_EVENTS_QUERY, FILM_CREDITS_BATCH_QUERY,
                             CLAIM_LEDGER_QUERY, HIPPO_PPR_QUERY, EVENT_SERIES_SEARCH_QUERY,
-                            "round2_catalog", "round2_document_passages", "round2_build_status",
-                            "round2_undirected_relationships")}
+                            PASSAGES_QUERY, "round2_catalog", "round2_document_passages",
+                            "round2_build_status", "round2_undirected_relationships")}
     with connect(settings) as conn:
         markers = conn.getVertices(BUILD_TYPE, limit=2)
         if (len(markers) != 1 or markers[0]["v_id"] != BUILD_ID

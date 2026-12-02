@@ -75,7 +75,7 @@ def _direct_view_schema(*methods: str, description: str) -> dict[str, Any]:
 _DIRECT_VIEW_SCHEMAS = {
     "olympic_events": _direct_view_schema(
         "events", "event_counts", "event_extrema", "series_trend",
-        description="extrema: maximum/minimum; trend: series (all editions+extrema); list/count/nations.",
+        description="mode=trend+metric: series (all editions+min/max extrema); mode=extrema+metric: maximum/minimum; mode=list/counts: list/count/nations (flat list without extrema).",
     ),
     "olympic_medals": _direct_view_schema(
         "medal_results", "medal_counts",

@@ -128,3 +128,45 @@ class GroundingUnitTests(unittest.TestCase):
             ),
             [],
         )
+
+    def test_numeric_grounding_iso_timestamp_hhmm_prefix_preserves_race_times(self):
+        obs = ['{"rows":[{"published_at":"2028-07-16T14:10:00+00:00","closed":"2028-07-16T15:05:00+00:00","race":"1:23:45"}]}']
+        self.assertEqual(
+            check_numeric_grounding(
+                "Opened at 14:10 UTC and closed at 15:05 UTC (2:10 and 3:05).",
+                "When did it happen?",
+                obs,
+            ),
+            [],
+        )
+        # Non-zero seconds in race times must not allow truncating seconds
+        self.assertEqual(
+            check_numeric_grounding(
+                "He finished in 1:23.",
+                "What was his time?",
+                obs,
+            ),
+            ["1:23"],
+        )
+
+    def test_name_grounding_observation_conditioned_noc_and_la28_aliases(self):
+        obs_with = ['{"rows":[{"doc_id":"SYN-LA28-034","gold":"Caleb Whitford","goldNOC":"GBR"}]}']
+        self.assertEqual(
+            check_name_grounding(
+                "Caleb Whitford of Great Britain won at the Los Angeles Summer Olympics (Los Angeles Olympic diving).",
+                "Who won?",
+                obs_with,
+            ),
+            [],
+        )
+
+        # Without GBR or LA28 in observations, both Great Britain and Los Angeles remain ungrounded
+        obs_without = ['{"rows":[{"doc_id":"Q116496010","gold":"Quan Hongchan","goldNOC":"CHN"}]}']
+        self.assertEqual(
+            check_name_grounding(
+                "Quan Hongchan of Great Britain won at the Los Angeles Summer Olympics.",
+                "Who won?",
+                obs_without,
+            ),
+            ["Great Britain", "Los Angeles"],
+        )

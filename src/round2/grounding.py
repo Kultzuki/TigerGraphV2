@@ -42,6 +42,44 @@ _LEADING_NON_ENTITY_WORDS = frozenset({
     "quarterfinal", "table", "summary", "status", "answer", "result", "results",
 })
 
+_TRAILING_NON_ENTITY_WORDS = frozenset({
+    "summer", "winter", "olympic", "olympics", "games",
+})
+
+_NOC_COUNTRY_ALIASES: dict[str, tuple[str, ...]] = {
+    "AIN": ("Individual Neutral Athletes",),
+    "BIH": ("Bosnia and Herzegovina",),
+    "CIV": ("Ivory Coast",),
+    "CRC": ("Costa Rica",),
+    "CZE": ("Czech Republic",),
+    "DOM": ("Dominican Republic",),
+    "EOR": ("Refugee Olympic Team",),
+    "EUN": ("Unified Team",),
+    "FRG": ("West Germany",),
+    "GBR": ("Great Britain", "United Kingdom"),
+    "GDR": ("East Germany",),
+    "HKG": ("Hong Kong",),
+    "KOR": ("South Korea", "Republic of Korea"),
+    "KSA": ("Saudi Arabia",),
+    "MKD": ("North Macedonia",),
+    "NZL": ("New Zealand",),
+    "PNG": ("Papua New Guinea",),
+    "PRK": ("North Korea",),
+    "PUR": ("Puerto Rico",),
+    "ROC": ("Russian Olympic Committee",),
+    "RSA": ("South Africa",),
+    "SMR": ("San Marino",),
+    "SRI": ("Sri Lanka",),
+    "TPE": ("Chinese Taipei",),
+    "TTO": ("Trinidad and Tobago",),
+    "UAE": ("United Arab Emirates",),
+    "URS": ("Soviet Union",),
+    "USA": ("United States", "United States of America"),
+}
+
+_NOC_CODE_RE = re.compile(r"\b[A-Z]{3}\b")
+_LA28_RE = re.compile(r"\bLA\s*20?28\b|SYN-LA28-")
+
 
 def normalize_typography(obj: Any) -> Any:
     """Recursively normalize Unicode hyphens, non-breaking spaces, and zero-width chars."""
@@ -123,6 +161,13 @@ def _add_raw_variants(tok: str, grounded_raw: set[str], grounded_floats: list[tu
                     rest = ":".join(parts[1:])
                     grounded_raw.add(f"{hour - 12}:{rest}")
         grounded_raw.add(":".join(norm_parts))
+        if len(parts) == 3 and parts[2] in {"00", "0"}:
+            grounded_raw.add(f"{parts[0]}:{parts[1]}")
+            grounded_raw.add(f"{norm_parts[0]}:{parts[1]}")
+            if parts[0].isdigit():
+                hour = int(parts[0])
+                if 13 <= hour <= 23:
+                    grounded_raw.add(f"{hour - 12}:{parts[1]}")
         return
 
     if "." in stripped:
@@ -212,7 +257,16 @@ def check_numeric_grounding(answer: Any, question: str, observations: Sequence[s
 
 def check_name_grounding(answer: Any, question: str, observations: Sequence[str]) -> list[str]:
     """Return sorted multi-word proper names in `answer` not found in `question` or `observations`."""
-    haystack_norm = normalized(question + " " + " ".join(observations))
+    raw_source = question + " " + " ".join(observations)
+    extra_aliases: list[str] = []
+    for code in set(_NOC_CODE_RE.findall(raw_source)):
+        aliases = _NOC_COUNTRY_ALIASES.get(code)
+        if aliases:
+            extra_aliases.extend(aliases)
+    if _LA28_RE.search(raw_source):
+        extra_aliases.append("Los Angeles")
+
+    haystack_norm = normalized(raw_source + (" " + " ".join(extra_aliases) if extra_aliases else ""))
     haystack_tokens = " " + " ".join(_WORD_RE.findall(haystack_norm)) + " "
     ungrounded: set[str] = set()
 
@@ -221,6 +275,8 @@ def check_name_grounding(answer: Any, question: str, observations: Sequence[str]
             words = m.group(0).split()
             while words and words[0].rstrip(",.:;").casefold() in _LEADING_NON_ENTITY_WORDS:
                 words.pop(0)
+            while words and words[-1].rstrip(",.:;").casefold() in _TRAILING_NON_ENTITY_WORDS:
+                words.pop()
             if len(words) < 2:
                 continue
             span = " ".join(words)
