@@ -82,7 +82,7 @@ Locked runtime model configuration: `deepseek-flash` (`ROUND2_THINKING=false`, `
 ./scripts/check.sh
 
 # Automated Round 2 submission bundle verifier (9-key schema, 1-to-1 request logs, metrics recomputation, --tag)
-uv run --locked --cache-dir .uv-cache python evaluation/check_submission.py outputs/submission-round2-v3.1
+uv run --locked --cache-dir .uv-cache python evaluation/check_submission.py outputs/submission-round2-v3.4 --tag round2-submission-v3.4
 
 # Live phase validations against Round2V3
 uv run --locked --cache-dir .uv-cache python tests/validate_phase1.py --live
@@ -105,5 +105,14 @@ uv run --locked --cache-dir .uv-cache python evaluation/dev_eval.py --out-dir ou
 | Benchmark | Questions | Status / Strict Acc | Citation Recall | Retrieval Recall | Avg / p50 / p95 Latency | Avg Tokens/Q | Est. Cost |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | **V3.4 Adversarial Dev (`outputs/v34-dev55`)** | 55 | **100.0%** (55/55 status) | **100.0%** (118/118) | **100.0%** (52/52) | 5.05s / 4.94s / 10.31s | 22,870 | `$0.0795` |
+| **V3.4 Public 50 (`round2-submission-v3.4`)** | 50 | **90.0%** (45/50 strict, 49/50 status) | 97.92% | 100.0% | 4.99s / 5.14s / 10.79s | 18,693 | `$0.0931` |
+| **V3.4 Hidden 50 (`round2-submission-v3.4`)** | 50 | blind (`null`, 50/50 TG) | — | — | 5.78s / 5.23s / 12.08s | 22,392 | `$0.1180` |
 | **V3.1 Public 50 (`submission-round2-v3.1`)** | 50 | **96.0%** (48/50 strict) | 96.25% | 100.0% | 9.17s / 7.24s / 22.06s | 28,540 | `$0.1260` |
 | **V3.1 Hidden 50 (`submission-round2-v3.1`)** | 50 | blind (`null`, 50/50 TG) | — | — | 14.70s / 11.72s / 39.73s | 32,948 | `$0.1709` |
+
+**V3.4 submission notes** (tag `round2-submission-v3.4` @ `22e3a54`, both runs share `source_sha256` `c55b86ed…`):
+
+- `check_submission.py --tag round2-submission-v3.4`: `"ok": true`, 0 errors. Public + Hidden cost `$0.2111` total; cache hit rate 78.95% / 77.34%.
+- Public 50 misses: `r2-pub-005` (film view omits requested years), `r2-pub-013` / `r2-pub-015` (source-verified team golds outside the key), `r2-pub-022` / `r2-pub-024` (retrieval missed the decisive passage).
+- Full 50/50 public repeatability (`evaluation/reproduce.py`): status 48/50, TG query sequence 35/50, citations 44/50 (mean Jaccard 0.93), answer text 15/50.
+- Known limitations: temporal-cutoff questions may answer from the auto-attached `current` claim ledger without a `known_by` call; table aggregation may span adjacent rounds (e.g. Round 1 + Repechage).
