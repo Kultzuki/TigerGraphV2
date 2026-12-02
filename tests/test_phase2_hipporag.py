@@ -465,6 +465,36 @@ class Phase2ToolsAndIngestTests(unittest.TestCase):
                         "person_links": [{"claim_id": "cl1", "subject_id": "P1"}],
                         "event_links": [{"claim_id": "cl1", "subject_id": "EV1", "doc_id": "SR1"}],
                     }]
+                if name == "tg_claim_ledger":
+                    quote = "Gold awarded to Jane Doe"
+                    p_txt = f"Official Jury Decision: {quote}."
+                    q_start = p_txt.index(quote)
+                    p_id = stable_id("JURY_DOC", 0, len(p_txt))
+                    return [{
+                        "builds": [{"v_id": "corpus", "attributes": {"id": "corpus", "corpus_sha256": sha, "verified": True}}],
+                        "passages": [{"v_id": p_id, "attributes": {"id": p_id, "doc_id": "JURY_DOC", "start_offset": 0, "end_offset": len(p_txt), "text": p_txt}}],
+                        "rows": [{
+                            "v_id": "cl_jury",
+                            "attributes": {
+                                "id": "cl_jury", "doc_id": "JURY_DOC", "passage_id": p_id,
+                                "start_offset": q_start, "end_offset": q_start + len(quote), "exact_quote": quote,
+                                "source_name": "Jury", "source_class": "official_decision",
+                                "published_at": "2028-07-24T12:00:00Z", "published_epoch": 1848052800,
+                                "observed_at": "2028-07-24T12:00:00Z", "effective_from": "", "effective_until": "",
+                                "valid_from_epoch": 1848052800, "valid_until_epoch": -1,
+                                "topic_key": "gold_winner", "population_scope": "official",
+                                "value_text": "Jane Doe", "modality": "certified", "entity_names_json": '["Jane Doe"]',
+                            },
+                        }],
+                        "links": [],
+                        "event_links": [{"claim_id": "cl_jury", "subject_id": "EV1"}],
+                        "person_links": [{"claim_id": "cl_jury", "subject_id": "P1"}],
+                        "events": [{"v_id": "EV1", "attributes": {"id": "EV1", "games_id": "2028-summer", "series_id": "s1"}}],
+                        "series": [{"v_id": "s1", "attributes": {"id": "s1", "sport": "shooting", "season": "summer"}}],
+                        "event_records": [{"v_id": "r1", "attributes": {"event_id": "EV1", "doc_id": "EV_DOC1", "source_label": "Women's 10m air pistol", "competitors_state": "reported", "competitors_secondary": -1, "nations_state": "missing", "teams_state": "missing"}}],
+                        "people": [{"v_id": "P1", "attributes": {"id": "P1", "name": "Jane Doe"}}],
+                        "documents": [{"v_id": "JURY_DOC", "attributes": {"id": "JURY_DOC", "title": "Jury Decision", "kind": "source_record"}}],
+                    }]
                 raise AssertionError(f"Unexpected query {name}")
 
             conn = Mock()
@@ -477,16 +507,54 @@ class Phase2ToolsAndIngestTests(unittest.TestCase):
             self.assertEqual(res.summary["linked_film_credits"][0]["credits_by_role"], {"composer": ["A. R. Rahman"]})
             self.assertEqual(res.summary["linked_claim_events"][0]["event_id"], "EV1")
             self.assertEqual(res.summary["linked_claim_events"][0]["source_doc_ids"], ["SR1"])
+            self.assertIn("linked_claim_ledger", res.summary)
+            self.assertEqual(res.summary["linked_claim_ledger"]["summary"]["verdicts"][0]["value_text"], "Jane Doe")
             self.assertNotIn("low_confidence_hits", res.summary)
 
-            # TraceRecorder & request log 1-to-1 compliance (1 PPR + 1 batched films + 1 claim_events = 3)
+            # TraceRecorder & request log 1-to-1 compliance (1 PPR + 1 batched films + 1 claim_events + 1 claim_ledger = 4)
             log_lines = req_log.read_text(encoding="utf-8").splitlines()
-            self.assertEqual(trace.graph_calls, 3)
-            self.assertEqual(len(log_lines), 3)
+            self.assertEqual(trace.graph_calls, 4)
+            self.assertEqual(len(log_lines), 4)
 
-            # extract_doc_ids captures doc_ids inside linked_film_credits and linked_claim_events
+            # extract_doc_ids captures doc_ids inside linked_film_credits, linked_claim_events, and linked_claim_ledger
             extracted = extract_doc_ids("hipporag_search", res)
-            self.assertTrue({"F_PLOT1", "F_PLOT2", "SR1", "EV_DOC1"} <= extracted)
+            self.assertTrue({"F_PLOT1", "F_PLOT2", "SR1", "EV_DOC1", "JURY_DOC"} <= extracted)
+
+        # 1b. Auto-chaining skips round2_claim_ledger when > 2 linked_claim_events resolve
+        with TemporaryDirectory() as tmp:
+            specs = [("SR1", "LA28 Note", "source_record", "body", "Multi-event note.")]
+            idx_path, req_log, trace, hippo_payload = make_env(tmp, specs, max_graph_calls=10)
+            fake_embedder = Mock()
+            fake_embedder.embed_queries.return_value = [[0.1] * 8]
+            fake_reranker = Mock()
+
+            def fake_query_3ev(name, params, timeout=30000):
+                if name == HIPPO_PPR_QUERY:
+                    return [hippo_payload]
+                if name == "round2_claim_events":
+                    return [{
+                        "rows": [
+                            {"v_id": f"EV{i}", "attributes": {"id": f"EV{i}", "games_id": "2028-summer", "series_id": "s1"}}
+                            for i in range(1, 4)
+                        ],
+                        "series": [{"v_id": "s1", "attributes": {"id": "s1", "sport": "shooting", "season": "summer"}}],
+                        "records": [
+                            {"v_id": f"r{i}", "attributes": {"event_id": f"EV{i}", "doc_id": f"EV_DOC{i}", "source_label": f"Event {i}", "competitors_state": "reported", "competitors_secondary": -1, "nations_state": "missing", "teams_state": "missing"}}
+                            for i in range(1, 4)
+                        ],
+                        "people": [],
+                        "person_links": [],
+                        "event_links": [{"claim_id": f"cl{i}", "subject_id": f"EV{i}", "doc_id": "SR1"} for i in range(1, 4)],
+                    }]
+                raise AssertionError(f"Unexpected query {name} (should not auto-chain >2 events)")
+
+            conn = Mock()
+            conn.runInstalledQuery.side_effect = fake_query_3ev
+            tools = EvidenceTools(conn, trace, index_path=idx_path, embedder=fake_embedder, reranker=fake_reranker)
+            res_3ev = tools.hipporag_search("multi-event note", limit=2, lex_top_k=0, rerank=False)
+            self.assertEqual(len(res_3ev.summary["linked_claim_events"]), 3)
+            self.assertNotIn("linked_claim_ledger", res_3ev.summary)
+            self.assertEqual(trace.graph_calls, 2)
 
         # 2. Batched film enrichment fetches all 4 film docs in 1 RPC even with tight graph_calls budget (max_graph_calls=5)
         with TemporaryDirectory() as tmp:
@@ -571,15 +639,15 @@ class Phase2ToolsAndIngestTests(unittest.TestCase):
                 "hippo_builds": [{"v_id": "corpus", "attributes": {"id": "corpus", "corpus_sha256": sha, "verified": True}}],
             }
 
-            # 1. Pool size tightened to max(12, limit+4) capped at 16 for limit <= 16
+            # 1. Pool size tightened to max(8, limit+2) capped at 12 for limit <= 12
             conn.runInstalledQuery.return_value = [{"rows": rows_payload, "documents": docs_payload, **hippo_meta}]
             reranker1 = Mock()
-            reranker1.score.return_value = [0.5] * 14
+            reranker1.score.return_value = [0.5] * 12
             trace1 = TraceRecorder("q-pool", Path(tmp) / "req1.jsonl")
             tools1 = EvidenceTools(conn, trace1, index_path=idx_path, embedder=fake_embedder, reranker=reranker1)
             res1 = tools1.hipporag_search("query", limit=10, lex_top_k=0, rerank=True)
-            self.assertEqual(res1.coverage.scanned, 14)
-            self.assertEqual(len(reranker1.score.call_args.args[1]), 14)
+            self.assertEqual(res1.coverage.scanned, 12)
+            self.assertEqual(len(reranker1.score.call_args.args[1]), 12)
 
             # 2. Single candidate skips reranker and does not emit low_confidence_hits
             conn.runInstalledQuery.return_value = [{"rows": rows_payload[:1], "documents": docs_payload[:1], **hippo_meta}]

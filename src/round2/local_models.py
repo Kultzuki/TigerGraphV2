@@ -255,8 +255,8 @@ class LocalReranker:
         self,
         model_name: str = "Qwen/Qwen3-Reranker-0.6B",
         device: str = "auto",
-        max_length: int = 640,
-        max_doc_chars: int = 1600,
+        max_length: int = 384,
+        max_doc_chars: int = 900,
     ) -> None:
         self.model_name = model_name
         self.requested_device = device
@@ -330,7 +330,7 @@ class LocalReranker:
         query: str,
         documents: list[str],
         instruction: str = DEFAULT_RERANK_INSTRUCTION,
-        batch_size: int = 8,
+        batch_size: int = 10,
     ) -> list[float]:
         """Return relevance probabilities P('yes' | query, doc) in [0.0, 1.0]."""
         if not documents:
@@ -339,7 +339,7 @@ class LocalReranker:
 
         tokenizer, model = self._load()
         dev = self.device
-        effective_batch_size = max(1, min(batch_size, 6) if dev == "mps" else batch_size)
+        effective_batch_size = max(1, min(batch_size, 10) if dev == "mps" else batch_size)
         body_max_len = max(64, self.max_length - len(self._prefix_ids) - len(self._suffix_ids))
 
         pairs = [

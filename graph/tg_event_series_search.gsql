@@ -1,0 +1,27 @@
+CREATE OR REPLACE QUERY tg_event_series_search(
+    LIST<FLOAT> query_vec,
+    STRING sport = "",
+    STRING season = "",
+    STRING gender = "",
+    INT top_k = 5
+) FOR GRAPH $graphname SYNTAX v3 {
+    MapAccum<VERTEX, FLOAT> @@vec_dist;
+    SumAccum<FLOAT> @sim = 0.0;
+
+    cands = SELECT s FROM (s:EventSeries)
+        WHERE (sport == "" OR s.sport == sport)
+          AND (season == "" OR s.season == season)
+          AND (gender == "" OR s.gender == gender);
+
+    IF cands.size() > 0 THEN
+        hits = vectorSearch({EventSeries.emb}, query_vec, top_k, {candidate_set: cands, ef: 32, distance_map: @@vec_dist});
+    ELSE
+        hits = vectorSearch({EventSeries.emb}, query_vec, top_k, {ef: 32, distance_map: @@vec_dist});
+    END;
+
+    hits = SELECT s FROM (s:hits)
+        POST-ACCUM s.@sim = 1.0 - @@vec_dist.get(s)
+        ORDER BY s.@sim DESC;
+
+    PRINT hits AS rows;
+}

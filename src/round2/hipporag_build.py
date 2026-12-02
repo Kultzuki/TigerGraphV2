@@ -29,6 +29,7 @@ from .values import LATIN_FOLD
 
 HIPPO_BUILD = "Round2HippoBuild"
 HIPPO_PPR_QUERY = "tg_hipporag_ppr"
+EVENT_SERIES_SEARCH_QUERY = "tg_event_series_search"
 EMBED_CACHE_DIR = ROOT / "outputs/passage-embeddings-v3"
 MENTION_EDGES = (
     "PassageMentionsPerson",
@@ -484,3 +485,152 @@ def verify_hipporag_readback(
         "returned_rows": len(by_id),
         "bridge_entities": len(payload.get("bridge_entities", [])),
     }
+
+
+def event_series_text(series_attrs: dict[str, Any], sample_labels: list[str] | tuple[str, ...] = ()) -> str:
+    """Format an EventSeries vertex + sample source labels for semantic HNSW embedding."""
+    parts = [
+        str(series_attrs.get("season") or ""),
+        "Olympics",
+        str(series_attrs.get("sport") or ""),
+        str(series_attrs.get("discipline") or ""),
+        str(series_attrs.get("gender") or ""),
+        str(series_attrs.get("event_format") or ""),
+        str(series_attrs.get("event_class") or ""),
+        str(series_attrs.get("event_name") or ""),
+    ]
+    base = " ".join(p.strip() for p in parts if p and p.strip())
+    labels = sorted({lbl.strip() for lbl in sample_labels if isinstance(lbl, str) and lbl.strip()})[:4]
+    return f"{base} ({'; '.join(labels)})" if labels else base
+
+
+def build_event_series_embeddings(
+    corpus: Dataset,
+    cache_dir: Path,
+    local_cfg: LocalModelSettings,
+    *,
+    embedder: LocalEmbedder | None = None,
+) -> tuple[dict[str, list[float]], dict[str, Any]]:
+    """Compute or load cached float32 embeddings for all EventSeries vertices."""
+    series_map = corpus.vertices.get("EventSeries", {})
+    if not series_map:
+        return {}, {"cache_hit": True, "series": 0, "embed_model": local_cfg.embed_model, "embed_dim": local_cfg.embed_dim}
+
+    event_to_series = {ev_id: s_id for s_id, ev_id in corpus.edges.get("SeriesHasEvent", ())}
+    labels_by_series: dict[str, set[str]] = defaultdict(set)
+    for rec in corpus.vertices.get("EventRecord", {}).values():
+        ev_id = rec.get("event_id")
+        lbl = rec.get("source_label")
+        if ev_id in event_to_series and isinstance(lbl, str) and lbl.strip():
+            labels_by_series[event_to_series[ev_id]].add(lbl.strip())
+
+    ordered_ids = sorted(series_map)
+    texts = [event_series_text(series_map[sid], sorted(labels_by_series.get(sid, ()))) for sid in ordered_ids]
+
+    digest = hashlib.sha256()
+    digest.update(json.dumps(["event_series", local_cfg.embed_model, local_cfg.embed_dim], ensure_ascii=False).encode() + b"\n")
+    for sid, text in zip(ordered_ids, texts, strict=True):
+        digest.update(json.dumps([sid, text], ensure_ascii=False).encode() + b"\n")
+    cache_key = digest.hexdigest()
+
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    meta_path = cache_dir / f"event_series_{cache_key}.json"
+    npz_path = cache_dir / f"event_series_{cache_key}.npz"
+
+    if meta_path.is_file() and npz_path.is_file():
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            if (
+                meta.get("cache_key") == cache_key
+                and meta.get("embed_model") == local_cfg.embed_model
+                and meta.get("embed_dim") == local_cfg.embed_dim
+                and meta.get("series_ids") == ordered_ids
+            ):
+                with np.load(npz_path) as data:
+                    arr = data["vectors"]
+                if arr.shape == (len(ordered_ids), local_cfg.embed_dim) and np.isfinite(arr).all():
+                    vectors = {sid: row.tolist() for sid, row in zip(ordered_ids, arr, strict=True)}
+                    return vectors, {
+                        "cache_hit": True,
+                        "cache_key": cache_key,
+                        "embed_model": local_cfg.embed_model,
+                        "embed_dim": local_cfg.embed_dim,
+                        "series": len(ordered_ids),
+                    }
+        except (ValueError, KeyError, OSError):
+            pass
+
+    active_embedder = embedder or get_embedder(local_cfg)
+    raw_vectors = active_embedder.embed_passages(texts, batch_size=32, sort_by_length=True)
+    arr = np.asarray(raw_vectors, dtype=np.float32)
+    if arr.shape != (len(ordered_ids), local_cfg.embed_dim) or not np.isfinite(arr).all():
+        raise ValueError("Computed EventSeries embeddings failed shape or finiteness check.")
+
+    with NamedTemporaryFile(dir=cache_dir, suffix=".npz.tmp", delete=False) as tmp_npz:
+        tmp_npz_path = Path(tmp_npz.name)
+        np.savez(tmp_npz, vectors=arr)
+    tmp_npz_path.replace(npz_path)
+
+    manifest = {
+        "cache_key": cache_key,
+        "embed_model": local_cfg.embed_model,
+        "embed_dim": local_cfg.embed_dim,
+        "series_ids": ordered_ids,
+    }
+    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=cache_dir, suffix=".json.tmp", delete=False) as tmp_meta:
+        tmp_meta_path = Path(tmp_meta.name)
+        tmp_meta.write(json.dumps(manifest, ensure_ascii=False) + "\n")
+    tmp_meta_path.replace(meta_path)
+
+    vectors = {sid: row.tolist() for sid, row in zip(ordered_ids, arr, strict=True)}
+    return vectors, {
+        "cache_hit": False,
+        "cache_key": cache_key,
+        "embed_model": local_cfg.embed_model,
+        "embed_dim": local_cfg.embed_dim,
+        "series": len(ordered_ids),
+        "device": active_embedder.device,
+    }
+
+
+def upload_event_series_embeddings(
+    conn: TigerGraphConnection,
+    embeddings: dict[str, list[float]],
+    *,
+    attr: str = "emb",
+    dim: int = 512,
+    wait_timeout_s: int = 120,
+) -> dict[str, Any]:
+    """Batch-upsert EventSeries vector attributes and wait for HNSW index readiness."""
+    if not embeddings:
+        return {"uploaded": 0, "vector_ready": True}
+    batch: dict[str, dict[str, Any]] = {}
+    size = count = uploaded = 0
+    for sid, vec in sorted(embeddings.items()):
+        if len(vec) != dim or not all(math.isfinite(x) for x in vec):
+            raise ValueError(f"EventSeries {sid} has invalid embedding vector.")
+        rounded = [round(float(x), 6) for x in vec]
+        entry = {attr: {"value": rounded}}
+        row_size = len(json.dumps({sid: entry})) + 12
+        if count and size + row_size > MAX_VECTOR_PAYLOAD:
+            _upsert_batch(conn, {"vertices": {"EventSeries": batch}}, count)
+            uploaded += count
+            batch = {}
+            size = count = 0
+        batch[sid] = entry
+        size += row_size
+        count += 1
+    if count:
+        _upsert_batch(conn, {"vertices": {"EventSeries": batch}}, count)
+        uploaded += count
+
+    deadline = monotonic() + wait_timeout_s
+    ready = False
+    while monotonic() < deadline:
+        if conn.getVectorStatus("EventSeries", attr):
+            ready = True
+            break
+        sleep(1.0)
+    if not ready:
+        raise GraphError(f"TigerGraph EventSeries.{attr} HNSW index did not become ready within {wait_timeout_s}s.")
+    return {"uploaded": uploaded, "vector_ready": True}

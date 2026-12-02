@@ -6,10 +6,12 @@ import json
 import os
 import sys
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import MagicMock, patch
 
+from round2.answer_views import try_direct_projection
 from round2.config import ROOT, ConfigurationError
 from round2.graph import GraphError
 from round2.model import (
@@ -25,7 +27,7 @@ from round2.model import (
 )
 from round2.react_agent import ReActAgent
 from round2.runner import run_questions
-from round2.tool_results import Coverage, Gap, ToolResult
+from round2.tool_results import Coverage, Gap, ToolResult, extrema
 from round2.tool_schemas import (
     ALL_TOOLS,
     SUBMIT_ANSWER_TOOL,
@@ -39,6 +41,7 @@ from round2.tool_schemas import (
 )
 from round2.tools import CorpusCatalog, load_corpus_catalog
 from round2.trace import GraphCallLimit, TraceRecorder
+from round2.values import money_value
 
 if str(ROOT / "evaluation") not in sys.path:
     sys.path.insert(0, str(ROOT / "evaluation"))
@@ -170,7 +173,7 @@ class ModelSettingsAndChatTurnTests(unittest.TestCase):
                     "role": "assistant",
                     "content": None,
                     "tool_calls": [
-                        {"id": "c1", "type": "function", "function": {"name": "events", "arguments": '{"year":2024}'}},
+                        {"id": "c1", "type": "function", "function": {"name": "olympic_events", "arguments": '{"year":2024}'}},
                         {"id": "c2", "type": "function", "function": {"name": "films", "arguments": '{"title":"Swades"}'}},
                     ],
                 },
@@ -180,7 +183,7 @@ class ModelSettingsAndChatTurnTests(unittest.TestCase):
         with patch("requests.Session.post", return_value=resp) as post:
             res = model.chat_turn("agent_turn_1", [{"role": "user", "content": "hi"}], ALL_TOOLS, tool_choice="required")
         self.assertEqual(len(res.tool_calls), 2)
-        self.assertEqual(res.tool_calls[0].name, "events")
+        self.assertEqual(res.tool_calls[0].name, "olympic_events")
         self.assertEqual(res.tool_calls[1].name, "films")
         self.assertEqual(self.trace.steps[-1]["input_tokens"], 120)
         self.assertEqual(self.trace.steps[-1]["output_tokens"], 35)
@@ -197,7 +200,7 @@ class ModelSettingsAndChatTurnTests(unittest.TestCase):
                 "message": {
                     "role": "assistant",
                     "content": "",
-                    "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "events", "arguments": "{}"}}],
+                    "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "olympic_events", "arguments": "{}"}}],
                 },
             }],
         }
@@ -240,7 +243,7 @@ class ModelSettingsAndChatTurnTests(unittest.TestCase):
                 "finish_reason": "tool_calls",
                 "message": {
                     "role": "assistant", "content": "",
-                    "tool_calls": [{"id": "w1", "type": "function", "function": {"name": "events", "arguments": "{}"}}],
+                    "tool_calls": [{"id": "w1", "type": "function", "function": {"name": "olympic_events", "arguments": "{}"}}],
                 },
             }],
         }
@@ -404,33 +407,57 @@ class ModelSettingsAndChatTurnTests(unittest.TestCase):
 
 
 class ToolSchemasAndFormattersTests(unittest.TestCase):
-    def test_all_15_tigergraph_tools_and_submit_registered(self):
+    def test_all_9_tigergraph_tools_and_submit_registered(self):
         from round2.evidence_tools import EvidenceTools
+        from round2.tools import StructuredTools
 
-        self.assertEqual(len(TIGERGRAPH_TOOL_NAMES), 15)
-        self.assertNotIn("passages_by_id", TIGERGRAPH_TOOL_NAMES)
-        self.assertNotIn("claim_events", TIGERGRAPH_TOOL_NAMES)
-        self.assertTrue(callable(EvidenceTools.claim_events))
+        expected_tg = {
+            "olympic_events", "olympic_medals", "athlete_results", "films", "office_succession",
+            "get_claim_ledger", "hipporag_search", "inspect_tables", "document_passages",
+        }
+        self.assertEqual(TIGERGRAPH_TOOL_NAMES, expected_tg)
+        self.assertEqual(len(TIGERGRAPH_TOOL_NAMES), 9)
+        for removed in ("events", "event_counts", "medal_results", "medal_counts", "series_trend", "event_extrema", "related_films", "search_passages", "passages_by_id", "claim_events"):
+            self.assertNotIn(removed, TIGERGRAPH_TOOL_NAMES)
+        for m in ("events", "event_counts", "medal_results", "medal_counts", "series_trend", "event_extrema", "related_films"):
+            self.assertTrue(callable(getattr(StructuredTools, m)))
+        for m in ("search_passages", "claim_events", "passages_by_id"):
+            self.assertTrue(callable(getattr(EvidenceTools, m)))
         with self.assertRaises(ValueError):
             canonical_tool_call("claim_events", {"doc_ids": ["D1"]})
+        with self.assertRaises(ValueError):
+            canonical_tool_call("search_passages", {"terms": "x"})
         names = [t["function"]["name"] for t in ALL_TOOLS]
-        self.assertEqual(len(names), 16)
-        self.assertEqual(len(set(names)), 16)
+        self.assertEqual(len(names), 10)
+        self.assertEqual(len(set(names)), 10)
         self.assertIn(SUBMIT_ANSWER_TOOL, ALL_TOOLS)
 
     def test_canonical_tool_call_validation(self):
-        tg_args, extra = canonical_tool_call("medal_results", {"sport": "judo", "years": [2012, 2016], "noc": "jpn", "min_count": 2})
+        tg_args, extra = canonical_tool_call("olympic_medals", {"sport": "judo", "years": [2012, 2016], "noc": "jpn", "min_count": 2})
+        self.assertEqual(tg_args["mode"], "results")
         self.assertEqual(tg_args["scope"].years, (2012, 2016))
-        self.assertEqual(extra, {"noc": "JPN", "min_count": 2})
+        self.assertEqual(extra, {"mode": "results", "noc": "JPN", "min_count": 2})
 
         with self.assertRaises(ValueError):
-            canonical_tool_call("events", {"bogus_arg": 1})
+            canonical_tool_call("olympic_events", {"bogus_arg": 1})
         with self.assertRaises(ValueError):
-            canonical_tool_call("events", {"relative_edition": "next", "year": 2024})
+            canonical_tool_call("olympic_events", {"relative_edition": "next", "year": 2024})
+        with self.assertRaises(ValueError):
+            canonical_tool_call("olympic_events", {"mode": "counts", "relative_edition": "next", "year": 2024, "season": "Summer"})
+        with self.assertRaises(ValueError):
+            canonical_tool_call("olympic_events", {"mode": "extrema"})
         with self.assertRaises(ValueError):
             canonical_tool_call("athlete_results", {"year": 2024})
+        with self.assertRaises(ValueError):
+            canonical_tool_call("films", {"related": True, "person_name": "X"})
+        with self.assertRaises(ValueError):
+            canonical_tool_call("films", {"related": False, "anchor_role": "director", "title": "Swades"})
+        with self.assertRaises(ValueError):
+            canonical_tool_call("office_succession", {"holder_name": "Matt Blunt", "hops": 3})
+        with self.assertRaises(ValueError):
+            canonical_tool_call("hipporag_search", {"query": "test", "match": "any"})
 
-    def test_medal_results_observation_rollups(self):
+    def test_olympic_medals_observation_rollups(self):
         rows = [
             {
                 "id": "a1", "year": 2012, "event_label": "Men's +100 kg", "series_id": "judo-100",
@@ -446,7 +473,7 @@ class ToolSchemasAndFormattersTests(unittest.TestCase):
             },
         ]
         res = ToolResult(rows, Coverage({}, "event", 2, 2, 2, "fixture"))
-        obs = format_tool_observation("medal_results", res)
+        obs = format_tool_observation("olympic_medals", res, extra_filters={"mode": "results"})
         self.assertEqual(len(obs["summary"]["repeated_gold_winners"]), 1)
         self.assertEqual(obs["summary"]["repeated_gold_winners"][0]["years"], [2012, 2016])
         self.assertEqual(obs["summary"]["athlete_medal_counts"][0]["count"], 2)
@@ -492,20 +519,177 @@ class ToolSchemasAndFormattersTests(unittest.TestCase):
     def test_compact_schemas_clean_prompt_and_gap_summarization(self):
         from round2.react_agent import SYSTEM_PROMPT
 
-        self.assertLess(len(json.dumps(ALL_TOOLS, separators=(",", ":"))), 13500)
+        self.assertLessEqual(len(SYSTEM_PROMPT), 3100)
+        self.assertLess(len(json.dumps(ALL_TOOLS, separators=(",", ":"))), 7800)
         self.assertNotIn("R1, R2", SYSTEM_PROMPT)
         self.assertNotIn("repechage", SYSTEM_PROMPT)
 
         small_gaps = tuple(Gap(f"e{i}", "nations", "missing", [{"doc_id": f"D{i}"}]) for i in range(2))
-        small_obs = format_tool_observation("events", ToolResult([], Coverage({}, "event", 0, 0, 0, "fixture", small_gaps)))
+        small_obs = format_tool_observation("olympic_events", ToolResult([], Coverage({}, "event", 0, 0, 0, "fixture", small_gaps)), extra_filters={"mode": "list"})
         self.assertEqual(len(small_obs["coverage"]["gaps"]), 2)
         self.assertNotIn("gap_count", small_obs["coverage"])
 
         many_gaps = tuple(Gap(f"e{i}", "nations", "missing", [{"doc_id": f"D{i}"}]) for i in range(50))
-        many_obs = format_tool_observation("events", ToolResult([], Coverage({}, "event", 0, 0, 0, "fixture", many_gaps)))
+        many_obs = format_tool_observation("olympic_events", ToolResult([], Coverage({}, "event", 0, 0, 0, "fixture", many_gaps)), extra_filters={"mode": "list"})
         self.assertEqual(many_obs["coverage"]["gap_count"], 50)
         self.assertEqual(many_obs["coverage"]["gap_counts"], {"nations:missing": 50})
         self.assertEqual(len(many_obs["coverage"]["gaps"]), 5)
+
+    def test_direct_views_are_optional_and_do_not_change_fetch_arguments(self):
+        structured_tools = {"olympic_events", "olympic_medals", "athlete_results", "films", "office_succession"}
+        view_tools = {}
+        for tool in ALL_TOOLS:
+            definition = tool["function"]
+            params = definition["parameters"]
+            if "direct_view" in params["properties"]:
+                self.assertNotIn("direct_view", params.get("required", []))
+                view_tools[definition["name"]] = params["properties"]["direct_view"]["enum"]
+        self.assertEqual(set(view_tools), structured_tools)
+        self.assertEqual({view for views in view_tools.values() for view in views}, {
+            "list", "count", "maximum", "minimum", "nations", "series", "winners", "repeat_winners",
+            "athlete_counts", "athlete_career", "film_filter", "film_ratio_max",
+            "service_duration", "predecessors", "successors", "holders",
+        })
+        raw_args = {"mode": "counts", "sport": "rowing"}
+        normal, _ = canonical_tool_call("olympic_medals", raw_args)
+        opted_in, extra = canonical_tool_call("olympic_medals", {**raw_args, "direct_view": "maximum"})
+        self.assertEqual(opted_in, normal)
+        self.assertEqual(extra["direct_view"], "maximum")
+        with self.assertRaisesRegex(ValueError, "direct_view"):
+            canonical_tool_call("olympic_medals", {**raw_args, "direct_view": "film_ratio_max"})
+
+    def test_direct_extrema_cite_only_winning_groups_and_keep_ties(self):
+        rows = [
+            {"noc_code": noc, "count": count, "references": [{"doc_id": doc}]}
+            for noc, count, doc in (("GBR", 4, "D1"), ("JPN", 4, "D2"), ("FRA", 2, "D3"), ("ITA", 1, "D4"))
+        ]
+        result = ToolResult(rows, Coverage({}, "event", 6, 6, len(rows), "fixture"),
+                            {"extrema": extrema(rows, key="noc_code", value="count", established=True)})
+        maximum = try_direct_projection("medal_counts", result, filters={"direct_view": "maximum"})
+        self.assertEqual(maximum.value, {"items": ["GBR", "JPN"], "value": 4})
+        self.assertEqual(maximum.citations, ("D1", "D2"))
+        minimum = try_direct_projection("medal_counts", result, filters={"direct_view": "minimum"})
+        self.assertEqual(minimum.value, {"items": ["ITA"], "value": 1})
+        self.assertEqual(minimum.citations, ("D4",))
+        disputed = replace(result, summary={**result.summary, "event_claims_clear": False})
+        self.assertIsNone(try_direct_projection("medal_counts", disputed, filters={"direct_view": "maximum"}))
+
+    def test_direct_winners_require_noc_and_named_recipients(self):
+        winner = {"person_id": "p1", "name": "Dana Gray", "references": [{"doc_id": "D1"}]}
+        row = {
+            "id": "award", "year": 2012, "color": "silver", "series_id": "series", "event_label": "Rowing",
+            "noc_code": "GBR", "claims": [{"recipients": [winner]}], "references": [{"doc_id": "D1"}],
+        }
+        coverage = Coverage({"color": "silver"}, "event", 1, 1, 1, "fixture")
+        result = ToolResult([row], coverage)
+        chosen = try_direct_projection("medal_results", result, filters={"direct_view": "winners"})
+        self.assertEqual(chosen.value, [
+            {"event": "Rowing", "year": 2012, "medal": "silver", "recipients": ["Dana Gray"], "noc": "GBR"},
+        ])
+        self.assertEqual(chosen.citations, ("D1",))
+        for incomplete in (
+            {**row, "noc_code": None},
+            {**row, "claims": [{"recipients": []}]},
+            {**row, "state": "conflicting"},
+        ):
+            with self.subTest(incomplete=incomplete):
+                self.assertIsNone(try_direct_projection(
+                    "medal_results", ToolResult([incomplete], coverage), filters={"direct_view": "winners"},
+                ))
+
+    def test_direct_film_ratio_uses_exact_ties_and_rejects_unknown_candidates(self):
+        def film(title, budget, gross):
+            return {
+                "name": title, "release_raw": "2000", "runtime": None, "language": "", "country": "", "credits": [],
+                "money": [{"metric": kind, **money_value(value), "references": [{"doc_id": title}]}
+                          for kind, value in (("budget", budget), ("gross", gross))],
+                "references": [{"doc_id": title}],
+            }
+
+        rows = [film("First", "$3", "$10"), film("Tie", "$6", "$20"), film("Close", "$3", "$9.99999")]
+        coverage = Coverage({}, "film", 3, 3, 3, "fixture")
+        filters = {"direct_view": "film_ratio_max"}
+        choice = try_direct_projection("films", ToolResult(rows, coverage), filters=filters)
+        self.assertEqual([(r["title"], r["exact_ratio"]) for r in choice.value], [("First", "10/3"), ("Tie", "10/3")])
+        self.assertEqual(choice.citations, ("First", "Tie"))
+        unresolved = [*rows[:2], film("Unknown", "unreported", "$99")]
+        self.assertIsNone(try_direct_projection("films", ToolResult(unresolved, coverage), filters=filters))
+        # Typed film_filter rejects unfiltered calls; film_list is not a valid direct_view
+        with self.assertRaisesRegex(ValueError, "direct_view"):
+            canonical_tool_call("films", {"title": "X", "direct_view": "film_list"})
+        self.assertIsNone(try_direct_projection(
+            "films", ToolResult(rows, coverage), filters={"direct_view": "film_filter"},
+        ))
+        under_choice = try_direct_projection(
+            "films",
+            ToolResult([film("Flop", "$10", "$5"), film("Hit", "$10", "$50")], Coverage({}, "film", 2, 2, 2, "fixture")),
+            filters={"direct_view": "film_filter", "gross_under": 1},
+        )
+        self.assertIsNotNone(under_choice)
+        self.assertEqual(under_choice.value, "Flop")
+        self.assertEqual(under_choice.citations, ("Flop", "Hit"))
+        # repeat_winners defaults color to gold in canonical_tool_call
+        rw_args, rw_extra = canonical_tool_call("olympic_medals", {"sport": "taekwondo", "direct_view": "repeat_winners"})
+        self.assertEqual(rw_args["color"], "gold")
+        self.assertEqual(rw_extra["direct_view"], "repeat_winners")
+
+    def test_direct_office_succession_1hop_2hop_and_fallthrough(self):
+        def term(holder_id, holder_name, doc_id, hop, pred_state, preds, succ_state="parsed", succs=(), start="1989-11-09"):
+            return {
+                "id": f"t_{holder_id}_{hop}",
+                "hop": hop,
+                "doc_id": doc_id,
+                "holder": {"id": holder_id, "name": holder_name},
+                "office_id": "off_pres",
+                "office_name": "President of Turkey",
+                "start_date": start,
+                "end_date": "1993-04-17",
+                "start_raw": start,
+                "end_raw": "1993-04-17",
+                "start_precision": "day",
+                "end_precision": "day",
+                "predecessor_state": pred_state,
+                "predecessors": preds,
+                "predecessor_raw": ", ".join(p["name"] for p in preds),
+                "successor_state": succ_state,
+                "successors": succs,
+                "successor_raw": ", ".join(s["name"] for s in succs),
+                "references": [{"doc_id": doc_id}],
+            }
+
+        h1 = term("P1", "Turgut Ozal", "D1", 1, "parsed", [{"id": "P2", "name": "Kenan Evren"}],
+                  succ_state="parsed", succs=[{"id": "P0", "name": "Suleyman Demirel"}])
+        h2 = term("P2", "Kenan Evren", "D2", 2, "parsed", [{"id": "P3", "name": "Fahri Koruturk"}],
+                  start="1980-09-12")
+
+        # 1-hop hit (predecessors & successors)
+        cov1 = Coverage({"hops": 1}, "office_term", 1, 1, 1, "fixture")
+        c_pred1 = try_direct_projection("office_succession", ToolResult([h1], cov1), filters={"direct_view": "predecessors"})
+        self.assertIsNotNone(c_pred1)
+        self.assertEqual(c_pred1.value[0]["predecessor"], ["Kenan Evren"])
+        self.assertEqual(c_pred1.citations, ("D1",))
+
+        c_succ1 = try_direct_projection("office_succession", ToolResult([h1], cov1), filters={"direct_view": "successors"})
+        self.assertIsNotNone(c_succ1)
+        self.assertEqual(c_succ1.value[0]["successor"], ["Suleyman Demirel"])
+
+        # 2-hop hit
+        cov2 = Coverage({"hops": 2}, "office_term", 2, 2, 2, "fixture")
+        c_pred2 = try_direct_projection("office_succession", ToolResult([h2, h1], cov2), filters={"direct_view": "predecessors"})
+        self.assertIsNotNone(c_pred2)
+        self.assertEqual([v["hop"] for v in c_pred2.value], [1, 2])
+        self.assertEqual(c_pred2.citations, ("D1", "D2"))
+
+        # Fallthrough when hop-2 row is missing
+        self.assertIsNone(try_direct_projection(
+            "office_succession", ToolResult([h1], cov2), filters={"direct_view": "predecessors"},
+        ))
+
+        # Fallthrough when predecessor is unparsed
+        unparsed = term("P1", "Turgut Ozal", "D1", 1, "unparsed", [])
+        self.assertIsNone(try_direct_projection(
+            "office_succession", ToolResult([unparsed], cov1), filters={"direct_view": "predecessors"},
+        ))
 
     def test_phase1_catalog_pruned_schemas_and_completeness_signals(self):
         conn = MagicMock()
@@ -526,15 +710,14 @@ class ToolSchemasAndFormattersTests(unittest.TestCase):
         self.assertIn("Never retry structured searches for Games editions absent from this catalog.", block)
 
         # Pruned _TOOL_ALLOWED_KEYS
-        self.assertIn("relative_edition", _TOOL_ALLOWED_KEYS["events"])
-        self.assertIn("relative_edition", _TOOL_ALLOWED_KEYS["medal_results"])
-        for tname in ("event_counts", "medal_counts", "series_trend", "event_extrema", "athlete_results"):
-            self.assertNotIn("relative_edition", _TOOL_ALLOWED_KEYS[tname])
-            with self.assertRaises(ValueError):
-                canonical_tool_call(tname, {"relative_edition": "next", "year": 2024, "season": "Summer", **({"metric": "nations"} if tname in {"series_trend", "event_extrema"} else {}), **({"person_name": "X"} if tname == "athlete_results" else {})})
-        self.assertNotIn("source_doc_id", _TOOL_ALLOWED_KEYS["medal_results"])
+        self.assertIn("relative_edition", _TOOL_ALLOWED_KEYS["olympic_events"])
+        self.assertIn("relative_edition", _TOOL_ALLOWED_KEYS["olympic_medals"])
+        self.assertNotIn("relative_edition", _TOOL_ALLOWED_KEYS["athlete_results"])
+        with self.assertRaises(ValueError):
+            canonical_tool_call("athlete_results", {"relative_edition": "next", "year": 2024, "season": "Summer", "person_name": "X"})
+        self.assertNotIn("source_doc_id", _TOOL_ALLOWED_KEYS["olympic_medals"])
 
-        # medal_results completeness & missing_editions
+        # olympic_medals completeness & missing_editions
         rep_rows = [
             {
                 "id": "a1", "year": 2012, "event_label": "Men's +100 kg", "series_id": "judo-100",
@@ -550,8 +733,9 @@ class ToolSchemasAndFormattersTests(unittest.TestCase):
             },
         ]
         mr_complete = format_tool_observation(
-            "medal_results",
+            "olympic_medals",
             ToolResult(rep_rows, Coverage({}, "event", 4, 4, 2, "fixture", (Gap("1998", "year", "missing_edition"),), truncated=False)),
+            extra_filters={"mode": "results"},
         )
         self.assertTrue(mr_complete["summary"]["repeated_gold_winners_complete"])
         self.assertEqual(mr_complete["summary"]["events_checked"], 4)
@@ -559,8 +743,9 @@ class ToolSchemasAndFormattersTests(unittest.TestCase):
         self.assertIn("not in the loaded corpus", mr_complete["summary"]["missing_editions_note"])
 
         mr_trunc = format_tool_observation(
-            "medal_results",
+            "olympic_medals",
             ToolResult(rep_rows, Coverage({}, "event", 10, 4, 2, "fixture", truncated=True)),
+            extra_filters={"mode": "results"},
         )
         self.assertNotIn("repeated_gold_winners_complete", mr_trunc["summary"])
 
@@ -590,10 +775,11 @@ class ToolSchemasAndFormattersTests(unittest.TestCase):
         self.assertEqual(p_sum["team_counts"], {"gold": 0, "silver": 0, "bronze": 0})
         self.assertEqual(p_sum["total_rows"], 1)
 
-        # event_extrema reported_events / unreported_infobox_events
+        # olympic_events mode='extrema' reported_events / unreported_infobox_events
         ext_obs = format_tool_observation(
-            "event_extrema",
+            "olympic_events",
             ToolResult([], Coverage({}, "event", 5, 5, 0, "fixture"), {"extrema": {"established": False}, "reported": 3, "omitted": 2}),
+            extra_filters={"mode": "extrema"},
         )
         self.assertEqual(ext_obs["summary"]["reported_events"], 3)
         self.assertEqual(ext_obs["summary"]["unreported_infobox_events"], 2)
@@ -625,11 +811,11 @@ class ToolSchemasAndFormattersTests(unittest.TestCase):
         self.assertIn("needle", r0_text)
         self.assertGreater(len(r0_text), 4000)
 
-    def test_hipporag_and_search_passages_formatting_and_enrichment_surfacing(self):
+    def test_hipporag_and_lexical_only_formatting_and_enrichment_surfacing(self):
         _, h_extra = canonical_tool_call("hipporag_search", {"query": "Who composed Swades?"})
-        self.assertEqual(h_extra["query_terms"], ["who", "composed", "swades"])
-        _, s_extra = canonical_tool_call("search_passages", {"terms": "coastal fog air rifle"})
-        self.assertEqual(s_extra["query_terms"], ["coastal", "fog", "air", "rifle"])
+        self.assertEqual(h_extra, {"lexical_only": False, "query_terms": ["who", "composed", "swades"]})
+        _, s_extra = canonical_tool_call("hipporag_search", {"query": "coastal fog air rifle", "lexical_only": True, "match": "any"})
+        self.assertEqual(s_extra, {"lexical_only": True, "query_terms": ["coastal", "fog", "air", "rifle"]})
 
         hippo_rows = [
             {
@@ -668,10 +854,117 @@ class ToolSchemasAndFormattersTests(unittest.TestCase):
              "text": ("a" * 3500) + " coastal fog " + ("b" * 4500), "references": [{"doc_id": "D0"}]},
         ]
         sp_res = ToolResult(sp_rows, Coverage({"terms": "coastal fog"}, "passage", 1, 1, 1, "fixture"))
-        sp_obs = format_tool_observation("search_passages", sp_res, extra_filters=s_extra)
+        sp_obs = format_tool_observation("hipporag_search", sp_res, extra_filters=s_extra)
+        self.assertEqual(sp_obs["mode"], "lexical_only")
         self.assertTrue(sp_obs["rows"][0]["text_truncated"])
         self.assertIn("coastal fog", sp_obs["rows"][0]["text"])
         self.assertLessEqual(len(sp_obs["rows"][0]["text"]), 7002)
+
+    def test_consolidated_dispatch_cache_separation_and_compact_ledger(self):
+        from round2.tool_schemas import dispatch_tool
+
+        structured = MagicMock()
+        evidence = MagicMock()
+        empty_res = ToolResult([], Coverage({}, "event", 0, 0, 0, "ok"))
+        structured.events.return_value = empty_res
+        structured.event_counts.return_value = empty_res
+        structured.event_extrema.return_value = empty_res
+        structured.series_trend.return_value = empty_res
+        structured.medal_results.return_value = empty_res
+        structured.medal_counts.return_value = empty_res
+        structured.films.return_value = empty_res
+        structured.related_films.return_value = empty_res
+        structured.office_succession.return_value = empty_res
+        evidence.hipporag_search.return_value = empty_res
+        evidence.search_passages.return_value = empty_res
+
+        dispatch_tool("olympic_events", {"year": 2024}, structured, evidence)
+        dispatch_tool("olympic_events", {"mode": "counts", "year": 2024}, structured, evidence)
+        dispatch_tool("olympic_events", {"mode": "extrema", "metric": "nations"}, structured, evidence)
+        dispatch_tool("olympic_events", {"mode": "trend", "metric": "competitors"}, structured, evidence)
+        dispatch_tool("olympic_medals", {"year": 2024}, structured, evidence)
+        dispatch_tool("olympic_medals", {"mode": "counts", "year": 2024}, structured, evidence)
+        dispatch_tool("films", {"title": "Swades"}, structured, evidence)
+        dispatch_tool("films", {"title": "Swades", "related": True, "anchor_role": "director"}, structured, evidence)
+        dispatch_tool("office_succession", {"holder_name": "Matt Blunt", "hops": 2}, structured, evidence)
+        dispatch_tool("hipporag_search", {"query": "fog"}, structured, evidence)
+        dispatch_tool("hipporag_search", {"query": "fog", "lexical_only": True, "match": "any"}, structured, evidence)
+
+        structured.events.assert_called_once()
+        structured.event_counts.assert_called_once()
+        structured.event_extrema.assert_called_once()
+        structured.series_trend.assert_called_once()
+        structured.medal_results.assert_called_once()
+        structured.medal_counts.assert_called_once()
+        structured.films.assert_called_once()
+        structured.related_films.assert_called_once()
+        structured.office_succession.assert_called_once()
+        self.assertEqual(structured.office_succession.call_args.kwargs["hops"], 2)
+        evidence.hipporag_search.assert_called_once()
+        evidence.search_passages.assert_called_once()
+
+        # Compact claim ledger formatting
+        long_quote = "Q" * 300
+        claims = [
+            {
+                "claim_id": "c_draft", "doc_id": "D_DRAFT", "published_epoch": 1,
+                "topic_key": "winner", "population_scope": "official",
+                "value_text": "Bob", "exact_quote": "Bob", "disposition": "superseded",
+                "tier": 2, "links": [], "references": [{"doc_id": "D_DRAFT"}],
+            },
+            {
+                "claim_id": "c_jury", "doc_id": "D_JURY", "published_epoch": 2,
+                "topic_key": "winner", "population_scope": "official",
+                "value_text": "Alice", "exact_quote": long_quote, "disposition": "authoritative",
+                "tier": 5,
+                "links": [
+                    {"relation": "supersedes", "related_id": "c_draft", "doc_id": "D_DRAFT"},
+                    {"relation": "corroborates", "related_id": "c_other", "doc_id": "D_OTHER"},
+                ],
+                "references": [{"doc_id": "D_JURY"}],
+            },
+        ]
+        cl_res = ToolResult(
+            claims,
+            Coverage({}, "claim", 2, 2, 2, "ok"),
+            {
+                "resolution_notes": ["Supersession: D_JURY supersedes D_DRAFT."],
+                "mode": "current",
+                "at": None,
+                "verdicts": [{"topic_key": "winner", "state": "resolved", "value_text": "Alice", "supporting_claim_ids": ["c_jury"], "supporting_doc_ids": ["D_JURY"]}],
+                "events": [], "people": [], "documents": [],
+            },
+        )
+        cl_obs = format_tool_observation("get_claim_ledger", cl_res)
+        self.assertNotIn("claim_id", cl_obs["rows"][0])
+        self.assertNotIn("exact_quote", cl_obs["rows"][0])  # identical to value_text
+        self.assertTrue(cl_obs["rows"][1]["exact_quote"].endswith("…"))
+        self.assertLessEqual(len(cl_obs["rows"][1]["exact_quote"]), 261)
+        self.assertEqual(cl_obs["rows"][1]["links"], [{"relation": "corroborates", "doc_id": "D_OTHER"}])
+        self.assertNotIn("supporting_claim_ids", cl_obs["summary"]["verdicts"][0])
+
+        # hipporag_search omits source_record text covered by linked_claim_ledger
+        h_rows = [
+            {
+                "passage_id": "p_sr", "doc_id": "D_JURY", "title": "Jury", "document_kind": "source_record", "section": "body",
+                "scores": {"rrf": 0.03}, "retrieval_sources": ["vector"], "text": "Full jury text.", "references": [{"doc_id": "D_JURY"}],
+            },
+            {
+                "passage_id": "p_other", "doc_id": "D_EV", "title": "Event", "document_kind": "event", "section": "body",
+                "scores": {"rrf": 0.02}, "retrieval_sources": ["vector"], "text": "Event body.", "references": [{"doc_id": "D_EV"}],
+            },
+        ]
+        h_res = ToolResult(
+            h_rows,
+            Coverage({"query": "winner"}, "passage", 2, 2, 2, "ok"),
+            {"vector_seeds": 1, "lexical_seeds": 1, "ppr_candidates": 2, "bridge_entities": [], "linked_claim_ledger": {"rows": claims, "summary": cl_res.summary}},
+        )
+        h_obs = format_tool_observation("hipporag_search", h_res)
+        self.assertTrue(h_obs["rows"][0]["covered_by_claim_ledger"])
+        self.assertNotIn("text", h_obs["rows"][0])
+        self.assertEqual(h_obs["rows"][1]["text"], "Event body.")
+        self.assertIn("linked_claim_ledger", h_obs["summary"])
+        self.assertIn("D_DRAFT", extract_doc_ids("hipporag_search", h_res))
 
 
 class ReActAgentTests(unittest.TestCase):
@@ -754,8 +1047,8 @@ class ReActAgentTests(unittest.TestCase):
         evidence = MagicMock()
         evidence.search_passages.return_value = ToolResult([], Coverage({"terms": "missing"}, "passage", 0, 0, 0, "empty"))
         turns = [
-            _turn(_tool_call("bad", "events", {"relative_edition": "next", "year": 2024})),
-            _turn(_tool_call("good", "search_passages", {"terms": "missing"})),
+            _turn(_tool_call("bad", "olympic_events", {"relative_edition": "next", "year": 2024})),
+            _turn(_tool_call("good", "hipporag_search", {"query": "missing", "lexical_only": True})),
             _turn(_tool_call("s1", "submit_answer", {
                 "status": "not_in_corpus", "answer": "Not found.", "explanation": "No matching events.", "citations": [],
                 "requested_items": [{"item": "Event", "kind": "fact", "established": False, "doc_ids": []}],
@@ -767,7 +1060,7 @@ class ReActAgentTests(unittest.TestCase):
         self.assertEqual(ans["answer"], "Not found.")
 
         structured.events.side_effect = GraphError("TG down")
-        turns2 = [_turn(_tool_call("g1", "events", {"year": 2024}))]
+        turns2 = [_turn(_tool_call("g1", "olympic_events", {"year": 2024}))]
         agent2, _ = self._make_agent(turns2, structured=structured)
         with self.assertRaises(GraphError):
             agent2.answer("Some question?")
@@ -777,7 +1070,7 @@ class ReActAgentTests(unittest.TestCase):
         structured = MagicMock()
         structured.events.return_value = ToolResult([], Coverage({}, "event", 0, 0, 0, "empty"))
         turns = [
-            _turn(_tool_call("t1", "events", {"year": 2024})),
+            _turn(_tool_call("t1", "olympic_events", {"year": 2024})),
             _turn(_tool_call("s1", "submit_answer", {
                 "status": "not_in_corpus", "answer": None, "explanation": "Empty.", "citations": [],
                 "requested_items": [{"item": "Event", "kind": "fact", "established": False, "doc_ids": []}],
@@ -796,7 +1089,7 @@ class ReActAgentTests(unittest.TestCase):
         structured.events.return_value = ToolResult([], Coverage({}, "event", 0, 0, 0, "empty"))
         bad_json_call = ToolCall(id="s_bad", name="submit_answer", arguments_raw='{"status":"not_in_corpus" "answer":"bad"}')
         turns = [
-            _turn(_tool_call("t1", "events", {"year": 2024})),
+            _turn(_tool_call("t1", "olympic_events", {"year": 2024})),
             _turn(bad_json_call),
             _turn(_tool_call("s_ok", "submit_answer", {
                 "status": "not_in_corpus", "answer": "Empty.", "explanation": "Empty.", "citations": [],
@@ -808,22 +1101,98 @@ class ReActAgentTests(unittest.TestCase):
         self.assertEqual(ans["status"], "not_in_corpus")
         self.assertEqual(model.chat_turn.call_count, 3)
 
+    def test_direct_projection_fails_closed_and_reuses_turn_one_observation(self):
+        row = {
+            "id": "event", "series_id": "series", "year": 2024, "season": "Summer", "sport": "rowing",
+            "gender": "women", "event_format": "team", "event_name": "double sculls", "discipline": "",
+            "records": [{"source_label": "Women's double sculls", "venue": "", "date_raw": "", "winning_value": "",
+                         "nations": None, "teams": None, "competitors": None}],
+            "claim_count": 0, "references": [{"doc_id": "D1"}],
+        }
+        coverage = Coverage({}, "event", 1, 1, 1, "fixture")
+        complete = ToolResult([row], coverage)
+        researched = _tool_call("retrieve", "olympic_events", {"sport": "rowing", "direct_view": "list"})
+        final_turn = _turn(_tool_call("submit", "submit_answer", {
+            "status": "not_in_corpus", "answer": "No complete answer.", "explanation": "Fixture fallthrough.",
+            "citations": [],
+            "requested_items": [{"item": "Matching events", "kind": "fact", "established": False, "doc_ids": []}],
+        }))
+        cases = {
+            "missing_edition": replace(complete, coverage=replace(
+                coverage, gaps=(Gap("2020", "year", "missing_edition"),),
+            )),
+            "ambiguous_person": replace(complete, coverage=replace(
+                coverage, gaps=(Gap("alice", "person", "ambiguous_person"),),
+            )),
+            "ambiguous_anchor": replace(complete, coverage=replace(
+                coverage, gaps=(Gap("anchor", "film", "ambiguous_anchor"),),
+            )),
+            "unreported": replace(complete, coverage=replace(
+                coverage, gaps=(Gap("event", "nations", "unreported"),),
+            )),
+            "truncated": replace(complete, coverage=replace(coverage, truncated=True)),
+            "claim_count": replace(complete, rows=[{**row, "claim_count": 1}]),
+            "empty": replace(complete, rows=[]),
+            "missing_label": replace(complete, rows=[{**row, "records": [{**row["records"][0], "source_label": ""}]}]),
+            "multi_tool": complete,
+        }
+        for case, result in cases.items():
+            with self.subTest(case=case):
+                trace = TraceRecorder(case, self.dir / f"{case}.jsonl", max_graph_calls=10)
+                structured = MagicMock()
+                structured.events.side_effect = lambda **_: trace.graph_call(
+                    "round2_events", {}, lambda: result, row_count=lambda r: len(r.rows),
+                )
+                extra = (replace(researched, id="other"),) if case == "multi_tool" else ()
+                turns = iter([_turn(researched, *extra), final_turn])
+                model = Model(replace(self.cfg, max_agent_turns=2), trace)
+                observations = []
+
+                def fake_turn(label, messages, tools, *, tool_choice):
+                    model.calls += 1
+                    with trace.llm_call(label) as usage:
+                        usage.report(100, 20)
+                    observations.extend(json.loads(m["content"]) for m in messages if m["role"] == "tool")
+                    return next(turns)
+
+                model.chat_turn = fake_turn
+                answer = ReActAgent(None, trace, model, structured=structured).answer("List the rowing events.")
+                self.assertEqual(model.calls, 2)
+                self.assertEqual(trace.graph_calls, 1)
+                self.assertEqual(len(observations), 1 + len(extra))
+                self.assertEqual([r["label"] for r in observations[0]["rows"]],
+                                 [r["records"][0]["source_label"] for r in result.rows])
+                steps = [step["passed"] for step in answer["trace"] if step["tool"] == "direct_projection"]
+                self.assertEqual(steps, [] if extra else [False])
+                if extra:
+                    self.assertTrue(observations[1]["cached"])
+
     def test_run_questions_end_to_end_passes_public_eval_validate_run(self):
         q_file = self.dir / "questions.jsonl"
         a_file = self.dir / "answers.jsonl"
-        q_file.write_text(json.dumps({"qid": "q1", "question": "What runtime is Swades?"}) + "\n", encoding="utf-8")
+        questions = [
+            {"qid": "q1", "question": "What runtime is Swades?"},
+            {"qid": "q2", "question": "List the films titled Swades."},
+        ]
+        q_file.write_text("".join(json.dumps(q) + "\n" for q in questions), encoding="utf-8")
 
         corpus = {"Q1759650": "Swades film text"}
 
-        def fake_post(url, timeout, allow_redirects, headers, json):
-            msgs = json["messages"]
+        def fake_post(url, timeout, allow_redirects, headers, **request):
+            msgs = request["json"]["messages"]
             resp = MagicMock(status_code=200)
             if len(msgs) == 2:
+                arguments = {"title": "Swades"}
+                if msgs[1]["content"] == questions[1]["question"]:
+                    arguments["released_from"] = 2000
+                    arguments["direct_view"] = "film_filter"
                 resp.json.return_value = {
                     "usage": {"prompt_tokens": 50, "prompt_cache_hit_tokens": 20, "completion_tokens": 15},
                     "choices": [{"finish_reason": "tool_calls", "message": {
                         "role": "assistant", "content": "",
-                        "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "films", "arguments": '{"title":"Swades"}'}}],
+                        "tool_calls": [{"id": "c1", "type": "function", "function": {
+                            "name": "films", "arguments": json.dumps(arguments),
+                        }}],
                     }}],
                 }
             else:
@@ -871,14 +1240,25 @@ class ReActAgentTests(unittest.TestCase):
         self.assertIsNone(failure)
         log_text = Path(manifest["request_log"]).read_text(encoding="utf-8")
         self.assertNotIn("round2_catalog", log_text)
-        self.assertEqual(len(rows), 1)
+        self.assertEqual(inputs, questions)
+        self.assertEqual(len(rows), 2)
         self.assertEqual(rows[0]["answer"], 195)
         self.assertEqual(rows[0]["input_tokens"], 130)
         self.assertEqual(rows[0]["output_tokens"], 40)
         self.assertEqual(manifest["agent"], "v3_react")
-        self.assertEqual(manifest["cache_hit_tokens"], 80)
-        self.assertEqual(manifest["cache_miss_tokens"], 50)
-        self.assertAlmostEqual(manifest["cache_hit_rate_pct"], 61.54, places=2)
+        direct = rows[1]
+        self.assertEqual((direct["status"], direct["answer"], direct["citations"]),
+                         ("answered", "Swades", ["Q1759650"]))
+        self.assertEqual((direct["input_tokens"], direct["output_tokens"]), (50, 15))
+        self.assertEqual(sum(step["tigergraph"] for step in direct["trace"]), 1)
+        projection, = [step for step in direct["trace"] if step["tool"] == "direct_projection"]
+        self.assertTrue(projection["passed"])
+        fact, = [step for step in direct["trace"] if step["tool"] == "verified_fact"]
+        self.assertEqual((fact["request"], fact["citations"]), (questions[1]["question"], ["Q1759650"]))
+        self.assertEqual(manifest["model_calls"], 3)
+        self.assertEqual(manifest["cache_hit_tokens"], 100)
+        self.assertEqual(manifest["cache_miss_tokens"], 80)
+        self.assertAlmostEqual(manifest["cache_hit_rate_pct"], 55.56, places=2)
         self.assertGreater(manifest["estimated_cost_usd"], 0.0)
 
     def test_phase4_status_derivation_absence_check_grounding_and_typography(self):
@@ -967,3 +1347,103 @@ class ReActAgentTests(unittest.TestCase):
         self.assertEqual(ans_gr["explanation"], "From Q1.")
         gc_steps = [s for s in ans_gr["trace"] if s["tool"] == "grounding_check"]
         self.assertEqual([s["passed"] for s in gc_steps], [False])
+
+    def test_hipporag_linked_claim_ledger_propagates_to_agent_ledger(self):
+        evidence = MagicMock()
+        evidence.hipporag_search.return_value = ToolResult(
+            [],
+            Coverage({"query": "split time"}, "passage", 0, 0, 0, "ok"),
+            {
+                "vector_seeds": 0, "lexical_seeds": 0, "ppr_candidates": 0, "bridge_entities": [],
+                "linked_claim_ledger": {
+                    "rows": [],
+                    "summary": {
+                        "resolution_notes": ["Unconfirmed/unavailable for 'split' (docs: [D_UA])."],
+                        "mode": "current",
+                        "verdicts": [{"topic_key": "split", "state": "unconfirmed_or_unavailable", "supporting_doc_ids": ["D_UA"]}],
+                        "events": [], "people": [], "documents": [],
+                    },
+                },
+            },
+        )
+        agent, model = self._make_agent([
+            _turn(_tool_call("h1", "hipporag_search", {"query": "split time"})),
+            _turn(_tool_call("s1", "submit_answer", {
+                "status": "not_in_corpus", "answer": "Unconfirmed.", "explanation": "Unavailable.",
+                "citations": ["D_UA"],
+                "requested_items": [{"item": "Split", "kind": "fact", "established": False, "doc_ids": ["D_UA"]}],
+            })),
+        ], evidence=evidence)
+        ans = agent.answer("What was the split time?")
+        self.assertEqual(model.chat_turn.call_count, 2)
+        self.assertEqual(ans["status"], "not_in_corpus")
+        self.assertEqual(ans["citations"], ["D_UA"])
+        cov_step = next(s for s in ans["trace"] if s["tool"] == "inspect_coverage")
+        self.assertEqual(cov_step["resolution_notes"], ["Unconfirmed/unavailable for 'split' (docs: [D_UA])."])
+
+    def test_catalog_note_added_for_missing_edition_only(self):
+        catalog = CorpusCatalog(summer_years=(2024, 2028), winter_years=(2022,), sports=("wrestling",), disciplines=())
+        structured = MagicMock()
+        structured.events.return_value = ToolResult([], Coverage({}, "event", 0, 0, 0, "empty"))
+        trace = TraceRecorder("q-cat", self.dir / "q_cat.jsonl", max_graph_calls=10)
+        model = Model(self.cfg, trace)
+        agent = ReActAgent(None, trace, model, structured=structured, catalog=catalog)
+
+        from round2.react_agent import EvidenceLedger
+        ledger = EvidenceLedger()
+        obs_missing, _ = agent._execute_tool_call(
+            "olympic_events", '{"mode":"list","year":2020,"season":"Summer","sport":"wrestling"}', ledger,
+        )
+        self.assertIn("catalog_note", obs_missing)
+        self.assertIn("[2020]", obs_missing["catalog_note"])
+
+        obs_present, _ = agent._execute_tool_call(
+            "olympic_events", '{"mode":"list","year":2024,"season":"Summer","sport":"wrestling"}', ledger,
+        )
+        self.assertNotIn("catalog_note", obs_present)
+
+    def test_cutoff_citation_guard_blocks_post_cutoff_docs_and_dedups_passages(self):
+        # 1. Cutoff-citation guard blocks post-cutoff doc_id in valid_at/known_by
+        evidence = MagicMock()
+        evidence.get_claim_ledger.return_value = ToolResult(
+            [{"doc_id": "D_PRE", "claim_id": "c1", "value_text": "Denmark", "disposition": "authoritative",
+              "tier": 4, "published_epoch": 100, "references": [{"doc_id": "D_PRE"}]}],
+            Coverage({}, "claim", 1, 1, 1, "ok"),
+            {
+                "mode": "valid_at", "at": "2029-01-25T00:00:00+00:00",
+                "resolution_notes": ["Resolved"], "verdicts": [],
+                "events": [], "people": [], "documents": [{"id": "D_PRE", "title": "Pre", "kind": "source_record"}],
+                "excluded_by_cutoff_doc_ids": ["D_POST"],
+            },
+        )
+        agent, model = self._make_agent([
+            _turn(_tool_call("c1", "get_claim_ledger", {"doc_ids": ["D_PRE"], "mode": "valid_at", "at": "2029-01-25T00:00:00+00:00"})),
+            _turn(_tool_call("s_bad", "submit_answer", {
+                "status": "answered", "answer": "Denmark.", "explanation": "From D_PRE.",
+                "citations": ["D_PRE", "D_POST"],
+                "requested_items": [{"item": "Nationality", "kind": "fact", "established": True, "doc_ids": ["D_PRE", "D_POST"]}],
+            })),
+            _turn(_tool_call("s_ok", "submit_answer", {
+                "status": "answered", "answer": "Denmark.", "explanation": "From D_PRE.",
+                "citations": ["D_PRE"],
+                "requested_items": [{"item": "Nationality", "kind": "fact", "established": True, "doc_ids": ["D_PRE"]}],
+            })),
+        ], evidence=evidence)
+        # Seed D_POST in seen_doc_ids as if an earlier hipporag_search saw it
+        ans = agent.answer("What was nationality on 2029-01-25?")
+        self.assertEqual(ans["citations"], ["D_PRE"])
+        self.assertEqual(model.chat_turn.call_count, 3)
+
+        # 2. Cross-turn passage deduplication omits duplicate text on second call
+        p_row = {
+            "passage_id": "P1", "doc_id": "D1", "title": "Doc 1", "document_kind": "event",
+            "section": "body", "text": "Long passage text here.", "scores": {"rerank": 0.9},
+            "retrieval_sources": ["vector"], "references": [{"doc_id": "D1"}],
+        }
+        p_res = ToolResult([p_row], Coverage({"query": "q"}, "passage", 1, 1, 1, "ok"),
+                           {"vector_seeds": 1, "lexical_seeds": 0, "ppr_candidates": 1, "bridge_entities": []})
+        obs1 = format_tool_observation("hipporag_search", p_res, already_shown_passage_ids=set())
+        self.assertIn("text", obs1["rows"][0])
+        obs2 = format_tool_observation("hipporag_search", p_res, already_shown_passage_ids={"P1"})
+        self.assertNotIn("text", obs2["rows"][0])
+        self.assertTrue(obs2["rows"][0]["already_shown"])

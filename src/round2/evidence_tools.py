@@ -13,7 +13,7 @@ from .claim_resolution import build_resolution_notes, cutoff, resolve_ledger
 from .config import LocalModelSettings
 from .corpus import stable_id
 from .graph import GraphError, installed_result
-from .hipporag_build import HIPPO_PPR_QUERY, contextualized_passage_text
+from .hipporag_build import EVENT_SERIES_SEARCH_QUERY, HIPPO_PPR_QUERY, contextualized_passage_text
 from .local_models import get_embedder, get_reranker
 from .passages import INDEX_PATH, MAX_CANDIDATES, PASSAGES_QUERY, TERM, VALID_DOCUMENT_KINDS, search_index
 from .source_records import EDGE_TO_RELATION
@@ -295,6 +295,26 @@ class EvidenceTools:
             annotated, verdicts = resolve_ledger(claims, mode=mode, at=timestamp)
             resolution_notes = build_resolution_notes(annotated, verdicts, mode=mode, at=timestamp)
 
+        excluded_by_cutoff: set[str] = set()
+        if mode == "known_by":
+            visible_claim_docs = {c["doc_id"] for c in annotated if c.get("doc_id")}
+            raw_claim_docs = {c["doc_id"] for c in claims if c.get("doc_id")}
+            excluded_by_cutoff = raw_claim_docs - visible_claim_docs
+        elif mode == "valid_at":
+            by_doc: dict[str, list[dict[str, Any]]] = defaultdict(list)
+            for c in annotated:
+                if c.get("doc_id"):
+                    by_doc[c["doc_id"]].append(c)
+            for doc_id, doc_claims in by_doc.items():
+                if all(
+                    c.get("disposition") in {"outside_valid_time", "valid_time_unknown"}
+                    and int(c.get("published_epoch", 0)) > when
+                    for c in doc_claims
+                ):
+                    excluded_by_cutoff.add(doc_id)
+        if excluded_by_cutoff:
+            docs = [d for d in docs if d.get("id") not in excluded_by_cutoff]
+
         scope = {
             "event_ids": sorted({s for s, k in seeds if k == "Event"}),
             "person_ids": sorted({s for s, k in seeds if k == "Person"}),
@@ -312,7 +332,7 @@ class EvidenceTools:
             len(annotated),
             "Full bi-temporal Graphiti claim dossier resolved via universal epistemic rules.",
         )
-        summary = {
+        summary: dict[str, Any] = {
             "resolution_notes": resolution_notes,
             "verdicts": verdicts,
             "events": events,
@@ -321,6 +341,8 @@ class EvidenceTools:
             "mode": mode,
             "at": timestamp,
         }
+        if excluded_by_cutoff:
+            summary["excluded_by_cutoff_doc_ids"] = sorted(excluded_by_cutoff)
         return ToolResult(annotated, coverage, summary)
 
     def hipporag_search(
@@ -329,7 +351,7 @@ class EvidenceTools:
         *,
         doc_ids: tuple[str, ...] | list[str] = (),
         document_kind: str = "",
-        limit: int = 10,
+        limit: int = 8,
         vec_top_k: int = 20,
         lex_top_k: int = 12,
         num_iters: int = 4,
@@ -475,13 +497,44 @@ class EvidenceTools:
         candidates.sort(
             key=lambda row: (-row["scores"]["rrf"], -row["scores"]["ppr"], -row["scores"]["vec_sim"], row["passage_id"])
         )
-        pool_size = min(len(candidates), max(12, limit + 4), max(16, limit))
+        pool_size = min(len(candidates), max(8, limit + 2), max(12, limit))
         pool = candidates[:pool_size]
         should_rerank = (
             bool(rerank)
             and len(pool) > 1
             and not (len(scoped_docs) == 1 and len(pool) <= limit)
         )
+        rerank_skipped_confident = False
+        if (
+            should_rerank
+            and len(lex_seed_ids) > 0
+            and len(vec_rank_map) > 0
+            and len(pool) > limit
+            and not any(row.get("document_kind") == "source_record" for row in pool[:limit])
+        ):
+            top0 = pool[0]
+            top0_src = set(top0.get("retrieval_sources") or ())
+            both_lex_vec = sum(
+                1 for row in pool[: min(4, len(pool))]
+                if "lexical" in row.get("retrieval_sources", ()) and "vector" in row.get("retrieval_sources", ())
+            )
+            cutoff_rrf = pool[limit]["scores"]["rrf"]
+            if (
+                {"lexical", "vector", "ppr"} <= top0_src
+                and top0["scores"]["vec_sim"] >= 0.68
+                and both_lex_vec >= min(3, limit)
+                and cutoff_rrf > 0.0
+                and top0["scores"]["rrf"] >= 1.35 * cutoff_rrf
+            ):
+                should_rerank = False
+                rerank_skipped_confident = True
+                with self.trace.stage(
+                    "rerank_skipped",
+                    reason="confident_consensus",
+                    pool_size=len(pool),
+                    top_vec_sim=top0["scores"]["vec_sim"],
+                ):
+                    pass
 
         if should_rerank:
             reranker = self._get_reranker()
@@ -526,6 +579,8 @@ class EvidenceTools:
             "lexical_seeds": len(lex_seed_ids),
             "ppr_candidates": len(candidates),
         }
+        if rerank_skipped_confident:
+            summary["rerank_skipped_confident"] = True
         if (
             should_rerank
             and selected
@@ -585,8 +640,61 @@ class EvidenceTools:
                 ]
                 if linked_events:
                     summary["linked_claim_events"] = linked_events
+                    if 1 <= len(linked_events) <= 2 and self.trace.graph_calls < max_calls - 2:
+                        ledger_res = self.get_claim_ledger(
+                            event_ids=[ev["event_id"] for ev in linked_events],
+                            mode="current",
+                        )
+                        summary["linked_claim_ledger"] = {
+                            "rows": ledger_res.rows,
+                            "summary": ledger_res.summary,
+                        }
 
         return ToolResult(selected, coverage, summary)
+
+    def search_event_series(
+        self,
+        query: str,
+        *,
+        sport: str = "",
+        season: str = "",
+        gender: str = "",
+        top_k: int = 5,
+    ) -> list[dict[str, Any]]:
+        """Semantic HNSW lookup over EventSeries.emb for paraphrased Olympic event names."""
+        if not isinstance(query, str) or not query.strip():
+            return []
+        with self.trace.stage("embed_query"):
+            query_vec = [round(float(x), 6) for x in self._get_embedder().embed_queries([query.strip()])[0]]
+        vec_sha = hashlib.sha256(json.dumps(query_vec).encode()).hexdigest()[:16]
+        tg_params = {
+            "query_vec": query_vec,
+            "sport": sport.strip().lower() if isinstance(sport, str) else "",
+            "season": season.strip().lower() if isinstance(season, str) else "",
+            "gender": gender.strip().lower() if isinstance(gender, str) else "",
+            "top_k": max(1, min(int(top_k), 10)),
+        }
+        logged_params = {**tg_params, "query_vec": {"dim": len(query_vec), "sha256": vec_sha}}
+        payload = installed_result(
+            self.conn, self.trace, EVENT_SERIES_SEARCH_QUERY, tg_params, logged_params=logged_params,
+        )
+        out: list[dict[str, Any]] = []
+        for row in payload.get("rows") or ():
+            if not isinstance(row, dict):
+                continue
+            vid = row.get("v_id")
+            attrs = row.get("attributes") if isinstance(row.get("attributes"), dict) else {}
+            if not isinstance(vid, str) or not vid:
+                continue
+            out.append({
+                "series_id": vid,
+                "sport": attrs.get("sport", ""),
+                "gender": attrs.get("gender", ""),
+                "event_name": attrs.get("event_name", ""),
+                "season": attrs.get("season", ""),
+                "sim": round(float(attrs.get("@sim", 0.0)), 4),
+            })
+        return out
 
     def _enrich_film_credits(
         self,

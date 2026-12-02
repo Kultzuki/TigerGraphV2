@@ -26,6 +26,10 @@ CREATE OR REPLACE QUERY tg_hipporag_ppr(
     SumAccum<FLOAT> @ent_ppr = 0.0;
     MaxAccum<FLOAT> @best_ent_ppr = 0.0;
     SumAccum<INT> @deg = 0;
+    SumAccum<INT> @credit_deg = 0;
+    OrAccum @credit_deg_done;
+    SumAccum<FLOAT> @credit_mass = 0.0;
+    SumAccum<FLOAT> @claim_mass = 0.0;
 
     SumAccum<FLOAT> @@vec_sum = 0.0;
     SumAccum<FLOAT> @@lex_count = 0.0;
@@ -128,6 +132,20 @@ CREATE OR REPLACE QUERY tg_hipporag_ppr(
             WHERE p.@ppr >= min_mass AND p.@deg > 0
             ACCUM e.@ent_ppr += (p.@ppr / p.@deg);
 
+        // Bridge reached Film vertices -> FilmCredit -> Person (forward-only directed edges)
+        film_deg = SELECT f FROM (f:reached_entities) -[:FilmHasCredit]-> (fc:FilmCredit)
+            WHERE f.type == "Film" AND NOT f.@credit_deg_done
+            ACCUM f.@credit_deg += 1
+            POST-ACCUM f.@credit_deg_done += TRUE;
+        film_credits = SELECT fc FROM (f:reached_entities) -[:FilmHasCredit]-> (fc:FilmCredit)
+            WHERE f.type == "Film" AND f.@ent_ppr >= min_mass AND f.@credit_deg > 0 AND f.@credit_deg <= 50
+            ACCUM fc.@credit_mass += (0.35 * f.@ent_ppr / f.@credit_deg);
+        credit_people = SELECT pe FROM (fc:film_credits) -[:CreditIsPerson]-> (pe:Person)
+            WHERE fc.@credit_mass >= min_mass
+            ACCUM pe.@ent_ppr += fc.@credit_mass
+            POST-ACCUM fc.@credit_mass = 0.0;
+        reached_entities = reached_entities UNION credit_people;
+
         deg_e = SELECT e FROM (e:reached_entities) -[:PassageMentionsPerson | PassageMentionsFilm | PassageMentionsOffice | PassageMentionsEvent]- (p:Passage)
             WHERE NOT e.@deg_done
             ACCUM e.@deg += 1
@@ -136,6 +154,16 @@ CREATE OR REPLACE QUERY tg_hipporag_ppr(
         next_passages = SELECT p FROM (e:reached_entities) -[:PassageMentionsPerson | PassageMentionsFilm | PassageMentionsOffice | PassageMentionsEvent]- (p:Passage)
             WHERE e.@ent_ppr >= min_mass AND e.@deg > 0 AND e.@deg <= max_entity_degree
             ACCUM p.@next_ppr += damping * (e.@ent_ppr / e.@deg);
+
+        // Bridge reached Event/Person vertices -> EvidenceClaim -> source_record Passage (forward-only)
+        ev_claims = SELECT c FROM (e:reached_entities) -[:EventHasEvidenceClaim | PersonHasEvidenceClaim]-> (c:EvidenceClaim)
+            WHERE e.@ent_ppr >= min_mass AND e.@deg <= max_entity_degree
+            ACCUM c.@claim_mass += (0.35 * damping * e.@ent_ppr);
+        claim_passages = SELECT p FROM (c:ev_claims) -[:EvidenceClaimInPassage]-> (p:Passage)
+            WHERE c.@claim_mass >= min_mass
+            ACCUM p.@next_ppr += c.@claim_mass
+            POST-ACCUM c.@claim_mass = 0.0;
+        next_passages = next_passages UNION claim_passages;
 
         upd_ent = SELECT e FROM (e:reached_entities)
             POST-ACCUM

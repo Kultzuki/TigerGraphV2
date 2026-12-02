@@ -19,13 +19,15 @@ _TYPOGRAPHY_TRANS = str.maketrans({
 })
 
 _NUM_RE = re.compile(r"\d+(?:[.,:]\d+)*")
+_NAME_WORD = r"(?:(?:St|Dr|Mr|Mrs|Ms|Jr|Sr)\.|(?:[A-ZÀ-ÞĀ-Ž]\.)+|[A-ZÀ-ÞĀ-Ž][\w'’\-]+|[A-ZÀ-ÞĀ-Ž])"
 _NAME_SPAN_RE = re.compile(
-    r"[A-ZÀ-ÞĀ-Ž][\w'’.\-]*(?:\s+(?:de |van |von |der |da |dos |del |la |le |al-|el-)?[A-ZÀ-ÞĀ-Ž][\w'’.\-]*)+"
+    rf"\b{_NAME_WORD}(?:\s+(?:de |van |von |der |da |dos |del |la |le |al-|el-)?{_NAME_WORD})+"
 )
 _WORD_RE = re.compile(r"[^\W_]+", re.UNICODE)
 
 _LEADING_NON_ENTITY_WORDS = frozenset({
     "the", "no", "yes", "however", "according", "official", "provisional",
+    "so", "thus", "therefore", "yet", "still",
     "summer", "winter", "olympic", "olympics", "games", "men's", "women's", "mixed",
     "gold", "silver", "bronze", "total", "note", "source", "records", "corpus",
     "january", "february", "march", "april", "may", "june", "july", "august",
@@ -174,14 +176,19 @@ def check_numeric_grounding(answer: Any, question: str, observations: Sequence[s
             continue
 
         matched = False
-        if ":" not in stripped and stripped.count(".") <= 1:
+        cand_num = stripped[:-2] if stripped.endswith(":1") and ":" not in stripped[:-2] else stripped
+        if ":" not in cand_num and cand_num.count(".") <= 1:
             try:
-                cand = float(stripped)
+                cand = float(cand_num)
             except ValueError:
                 cand = None
             if cand is not None:
-                cand_dec = len(stripped.split(".")[1]) if "." in stripped else 0
+                if cand_num in grounded_raw or (cand_num.lstrip("0") or "0") in grounded_raw:
+                    matched = True
+                cand_dec = len(cand_num.split(".")[1]) if "." in cand_num else 0
                 for gf, gf_dec in grounded_floats:
+                    if matched:
+                        break
                     if abs(cand - gf) <= 1e-9:
                         matched = True
                         break

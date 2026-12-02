@@ -22,10 +22,13 @@ from .evidence_tools import CLAIM_EVENTS_QUERY, FILM_CREDITS_BATCH_QUERY
 from .graph import GraphError, connect, ensure_graph, install_queries, installed_rows
 from .hipporag_build import (
     EMBED_CACHE_DIR,
+    EVENT_SERIES_SEARCH_QUERY,
     HIPPO_BUILD,
     HIPPO_PPR_QUERY,
+    build_event_series_embeddings,
     build_mention_layer,
     build_passage_embeddings,
+    upload_event_series_embeddings,
     upload_passage_embeddings,
     verify_hipporag_readback,
 )
@@ -337,7 +340,7 @@ def live_counts(conn: TigerGraphConnection, trace: TraceRecorder, schema: tuple[
 def install_tools(settings: Settings) -> dict:
     queries = {name: (GRAPH_DIR / f"{name}.gsql").read_text(encoding="utf-8")
                for name in (*QUERY_NAMES, CLAIM_EVENTS_QUERY, FILM_CREDITS_BATCH_QUERY,
-                            CLAIM_LEDGER_QUERY, HIPPO_PPR_QUERY,
+                            CLAIM_LEDGER_QUERY, HIPPO_PPR_QUERY, EVENT_SERIES_SEARCH_QUERY,
                             "round2_catalog", "round2_document_passages", "round2_build_status",
                             "round2_undirected_relationships")}
     with connect(settings) as conn:
@@ -372,7 +375,12 @@ def build(settings: Settings, path: Path) -> dict:
     hippo_sha = hippo_audit["dataset_sha256"]
     local_cfg = LocalModelSettings.load()
     embeddings, embed_audit = build_passage_embeddings(corpus_graph, EMBED_CACHE_DIR, local_cfg)
-    report(directory / "hipporag_audit.json", {"mentions": hippo_audit, "embeddings": embed_audit})
+    series_embeddings, series_embed_audit = build_event_series_embeddings(corpus_graph, EMBED_CACHE_DIR, local_cfg)
+    report(directory / "hipporag_audit.json", {
+        "mentions": hippo_audit,
+        "embeddings": embed_audit,
+        "event_series_embeddings": series_embed_audit,
+    })
 
     staged_index = directory / INDEX_PATH.name
     index = build_index(staged_index, corpus_graph, checksum)
@@ -393,6 +401,7 @@ def build(settings: Settings, path: Path) -> dict:
         engine_version = conn.getVer()
         schema = ensure_schema(conn, vertex_ddl, edge_ddl)
         ensure_vector_attribute(conn, "Passage", "emb", local_cfg.embed_dim)
+        ensure_vector_attribute(conn, "EventSeries", "emb", local_cfg.embed_dim)
         evidence_types = {"EvidenceClaim", EVIDENCE_BUILD}
         hippo_types = {HIPPO_BUILD}
         previous = reserve_build(conn, managed_vertices - evidence_types - hippo_types, checksum, dataset_sha)
@@ -426,6 +435,9 @@ def build(settings: Settings, path: Path) -> dict:
         elif not conn.getVectorStatus("Passage", "emb"):
             print("Rebuilding Passage HNSW vector index.", file=sys.stderr, flush=True)
             upload_passage_embeddings(conn, embeddings, dim=local_cfg.embed_dim)
+        if series_embeddings and (not previous_hippo or not conn.getVectorStatus("EventSeries", "emb")):
+            print("Loading EventSeries HNSW vectors.", file=sys.stderr, flush=True)
+            upload_event_series_embeddings(conn, series_embeddings, dim=local_cfg.embed_dim)
         print("Checking the live graph.", file=sys.stderr, flush=True)
         total, relationships_sha = verify_relationships(
             conn, trace, full_graph, endpoints, undirected_edges=undirected

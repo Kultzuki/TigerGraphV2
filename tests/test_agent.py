@@ -72,12 +72,12 @@ class AgentTests(unittest.TestCase):
         model = Model(self.cfg, self.trace)
         turn = ChatTurnResult(
             content="",
-            tool_calls=(ToolCall(id="c1", name="events", arguments_raw='{"year": 2024}'),),
+            tool_calls=(ToolCall(id="c1", name="olympic_events", arguments_raw='{"year": 2024}'),),
             finish_reason="tool_calls",
             raw_message={
                 "role": "assistant",
                 "content": "",
-                "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "events", "arguments": '{"year": 2024}'}}],
+                "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "olympic_events", "arguments": '{"year": 2024}'}}],
             },
         )
         model.chat_turn = MagicMock(return_value=turn)

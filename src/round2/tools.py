@@ -208,6 +208,11 @@ def _event_rows(payload: dict, key: str = "rows") -> list[dict]:
     return rows
 
 
+def _event_claims_clear(events: list[dict]) -> bool:
+    # An older installed query may omit the claim count. Only a reported zero clears the gate.
+    return all(event.get("claim_count") == 0 for event in events)
+
+
 def _measure(event: dict, metric: str, unit: str) -> tuple[dict, Gap | None]:
     observations, values = [], set()
     for record in event["records"]:
@@ -374,7 +379,8 @@ class StructuredTools:
         gaps = tuple(Gap(str(year), "year", "missing_edition") for year in missing)
         end = (offset or 0) + scanned
         return ToolResult(rows, Coverage(asdict(scope), "event", matched, scanned, scanned, EVENT_BASIS, gaps,
-                                         truncated=scanned < matched, next_offset=end if end < matched else None))
+                                         truncated=scanned < matched, next_offset=end if end < matched else None),
+                          {"event_claims_clear": _event_claims_clear(rows)})
 
     def event_counts(self, scope: EventScope, *,
                      by: Literal["year", "season", "sport", "discipline", "gender", "event_format",
@@ -387,7 +393,8 @@ class StructuredTools:
                  "references": row_references(members)}
                 for group, members in sorted(rows_by(events.rows, by).items())]
         coverage = replace(events.coverage, scope={**events.coverage.scope, "group_by": by}, returned=len(rows))
-        return ToolResult(rows, coverage, {"extrema": extrema(rows, key="group", value="count", established=True)})
+        return ToolResult(rows, coverage, {**events.summary,
+                                          "extrema": extrema(rows, key="group", value="count", established=True)})
 
     def series_trend(self, scope: EventScope, *, metric: Literal["competitors", "nations", "teams"],
                      unit: str = "", page_size: int = DEFAULT_PAGE_SIZE) -> ToolResult:
@@ -417,7 +424,7 @@ class StructuredTools:
             }})
         coverage = replace(events.coverage, scope={**events.coverage.scope, "metric": metric, "unit": unit},
                            gaps=gap_order(gaps))
-        return ToolResult(rows, coverage, {"series": summaries})
+        return ToolResult(rows, coverage, {**events.summary, "series": summaries})
 
     def event_extrema(self, scope: EventScope, *, metric: Literal["competitors", "nations", "teams"],
                       unit: str = "", page_size: int = DEFAULT_PAGE_SIZE) -> ToolResult:
@@ -440,7 +447,7 @@ class StructuredTools:
                            gaps=gap_order(gaps))
         reported_only = metric == "nations" and all(g.reason == "missing" for g in gaps)
         bounds = extrema(measured, key="id", value="value", established=comparable and (not gaps or reported_only))
-        return ToolResult(rows, coverage, {"extrema": bounds, "reported": len(measured),
+        return ToolResult(rows, coverage, {**events.summary, "extrema": bounds, "reported": len(measured),
                                           "omitted": len(rows) - len(measured)})
 
     def _medals(self, scope: EventScope, color: str, page_size: int,
@@ -449,8 +456,10 @@ class StructuredTools:
         by_noc = defaultdict(set)
         years_seen = set()
         claim_event = None
+        event_claims_clear = True
         for payload in pages(self.conn, self.trace, EVENTS, scope.params(), page_size=page_size):
             events = _event_rows(payload)
+            event_claims_clear = event_claims_clear and _event_claims_clear(events)
             years_seen.update(e["year"] for e in events)
             if not events:
                 continue
@@ -475,7 +484,7 @@ class StructuredTools:
         vacancies.sort(key=lambda row: (row["event_id"], COLORS.index(row["color"]), row["slot"]))
         coverage = Coverage({**asdict(scope), "color": color}, "event", payload["matched"],
                             payload["matched"], len(rows), MEDAL_BASIS, gap_order(gaps))
-        return ToolResult(rows, coverage, {"vacancies": vacancies,
+        return ToolResult(rows, coverage, {"vacancies": vacancies, "event_claims_clear": event_claims_clear,
                                            **({"claim_event": claim_event} if claim_event else {})}), by_noc
 
     def medal_results(self, scope: EventScope, *, color: Literal["", "gold", "silver", "bronze"] = "",
@@ -510,12 +519,15 @@ class StructuredTools:
         params = {**scope.params(), "person_id": person_id, "name_key": name_key}
         rows, gaps = [], {}
         matched_events = None
+        event_claims_clear = True
         for payload in pages(self.conn, self.trace, ATHLETES, params, page_size=page_size):
             checked = payload["matched_events"]
             if matched_events is not None and checked != matched_events:
                 raise GraphError("The athlete event scope changed between pages.")
             matched_events = checked
-            events = {row["id"]: row for row in _event_rows(payload, "events")}
+            page_events = _event_rows(payload, "events")
+            event_claims_clear = event_claims_clear and _event_claims_clear(page_events)
+            events = {row["id"]: row for row in page_events}
             by_award = rows_by((_recipient(r) for r in payload["appearances"]), "award_id")
             for award in vertices(payload, "rows"):
                 event = events[award["event_id"]]
@@ -546,7 +558,9 @@ class StructuredTools:
                    "references": row_references(r for row in by_person[candidate["id"]] for r in row["recipients"]
                                                 if r["person_id"] == candidate["id"])}
                   for candidate in candidates if candidate["id"] in by_person]
-        return ToolResult(rows, coverage, {"matched_events": matched_events, "people": people})
+        return ToolResult(rows, coverage, {"matched_events": matched_events, "people": people,
+                                          "event_claims_clear": event_claims_clear,
+                                          "candidate_count": len(candidates)})
 
     def films(self, *, film_id: str = "", title: str = "", person: PersonSelector | None = None,
               role: str = "", page_size: int = DEFAULT_PAGE_SIZE) -> ToolResult:
@@ -622,16 +636,22 @@ class StructuredTools:
         return ToolResult(rows, coverage, {"anchor_credits": anchor_credits} if related else {})
 
     def office_succession(self, *, holder: PersonSelector | None = None, office: str = "",
-                          office_id: str = "", hops: int = 1, page_size: int = DEFAULT_PAGE_SIZE) -> ToolResult:
+                          office_id: str = "", hops: int = 1, year: int | None = None,
+                          page_size: int = DEFAULT_PAGE_SIZE) -> ToolResult:
         holder_id, holder_key = holder.params() if holder else ("", "")
         office_id = clean_text(office_id, "office_id")
         office_key = normalized(clean_text(office, "office"))
         if type(hops) is not int or not 1 <= hops <= 2:
             raise ValueError("hops must be 1 or 2.")
+        if year is not None and (type(year) is not int or not 1700 <= year <= 2100):
+            raise ValueError("year must be an integer between 1700 and 2100.")
         if not (holder or office_id or office_key):
             raise ValueError("Supply an officeholder or office.")
-        params = {"holder_id": holder_id, "holder_key": holder_key, "office_id": office_id,
-                  "office_key": office_key, "hops": hops}
+        params: dict = {"holder_id": holder_id, "holder_key": holder_key, "office_id": office_id,
+                        "office_key": office_key, "hops": hops}
+        if year is not None:
+            params["year_start"] = f"{year:04d}-01-01"
+            params["year_end"] = f"{year:04d}-12-31"
         rows, gaps = [], []
         for payload in pages(self.conn, self.trace, OFFICES, params, page_size=page_size):
             fields = rows_by(payload["fields"], "owner_id")
@@ -641,7 +661,7 @@ class StructuredTools:
                 rows.append(row)
                 gaps.extend(missing)
         if holder and office_key and not office_id and not rows:
-            broader = self.office_succession(holder=holder, hops=hops, page_size=page_size)
+            broader = self.office_succession(holder=holder, hops=hops, year=year, page_size=page_size)
             def tokens(label):
                 return set(re.findall(r"\w+", normalized(label))) - {"the", "of", "for", "republic"}
             wanted = tokens(office_key)
@@ -654,10 +674,15 @@ class StructuredTools:
                 rows = [r for r in broader.rows if r["office_id"] in matched_office_ids]
                 ids = {r["id"] for r in rows}
                 gaps.extend(g for g in broader.coverage.gaps if g.item_id in ids)
+        if year is not None:
+            for row in rows:
+                if not row.get("start_date"):
+                    gaps.append(Gap(row["id"], "term_dates", "missing_term_dates", row["references"]))
         hop1_rows = [row for row in rows if row.get("hop", 1) == 1]
         if holder and len({row["holder"]["id"] for row in hop1_rows}) > 1:
             gaps.append(Gap(holder_id or holder_key, "holder", "ambiguous_person", row_references(hop1_rows)))
-        coverage = Coverage(params, "office_term", len(rows), len(rows), len(rows), OFFICE_BASIS,
+        scope = {**params, **({"year": year} if year is not None else {})}
+        coverage = Coverage(scope, "office_term", len(rows), len(rows), len(rows), OFFICE_BASIS,
                             gap_order(gaps))
         return ToolResult(rows, coverage)
 

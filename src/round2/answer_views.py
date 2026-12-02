@@ -1,13 +1,31 @@
 """Project verified graph rows into citable answer choices. Models only select choices."""
 
 import re
-from collections import defaultdict
-from dataclasses import dataclass
+from collections import Counter, defaultdict
+from dataclasses import dataclass, replace
 from datetime import date
 from fractions import Fraction
 
 from .tool_results import ToolResult
 from .values import APPROX_MONEY
+
+
+DIRECT_VIEWS = {
+    "events": {"list": "list", "count": "count", "nations": "nations"},
+    "event_counts": {"count": "groups", "maximum": "maximum", "minimum": "minimum"},
+    "event_extrema": {"maximum": "maximum", "minimum": "minimum"},
+    "series_trend": {"series": "series", "maximum": "maximum", "minimum": "minimum"},
+    "medal_counts": {"count": "groups", "nations": "nations", "maximum": "maximum", "minimum": "minimum"},
+    "medal_results": {"winners": "awards", "repeat_winners": "repeated_winners", "athlete_counts": "athlete_counts"},
+    "athlete_results": {"athlete_career": "awards"},
+    "films": {"film_filter": "film_filter", "film_ratio_max": "gross_budget_ratio_max"},
+    "office_succession": {
+        "service_duration": "duration",
+        "predecessors": "predecessor",
+        "successors": "successor",
+        "holders": "holders",
+    },
+}
 
 
 @dataclass(frozen=True)
@@ -27,7 +45,7 @@ def select(row, *keys):
     return {key: row[key] for key in keys}
 
 
-def structured_choices(tool: str, result: ToolResult, *, filters=None) -> list[Choice]:
+def structured_choices(tool: str, result: ToolResult, *, filters=None, direct=False) -> list[Choice]:
     rows, cov = result.rows, result.coverage
     filters = filters or {}
     choices = []
@@ -71,7 +89,8 @@ def structured_choices(tool: str, result: ToolResult, *, filters=None) -> list[C
             bound = extrema[endpoint]
             if bound and extrema["established"]:
                 # Every compared group contributes to the assertion of an extremum.
-                add(endpoint + " count including all ties", select(bound, "items", "value"), rows, view=endpoint)
+                add(endpoint + " count including all ties", select(bound, "items", "value"),
+                    [bound] if direct else rows, view=endpoint)
     elif tool == "event_extrema":
         measured = {r["id"]: r for r in rows if r["state"] == "reported"}
         bounds = result.summary["extrema"]
@@ -87,7 +106,7 @@ def structured_choices(tool: str, result: ToolResult, *, filters=None) -> list[C
                     if not bounds["established"]:
                         value = {f"observed_{endpoint}": value,
                                  "unresolved_events": [r["event_label"] for r in rows if r["state"] != "reported"]}
-                    add(f"{endpoint} across matching events, including all ties", value, rows,
+                    add(f"{endpoint} across matching events, including all ties", value, [bound] if direct else rows,
                         complete=bounds["established"], view=endpoint)
     elif tool == "series_trend":
         series_list = result.summary["series"]
@@ -106,7 +125,7 @@ def structured_choices(tool: str, result: ToolResult, *, filters=None) -> list[C
                     years = [r["year"] for r in group if r["id"] in bound["items"]]
                     if bounds["established"]:
                         add(f"{endpoint} {unit}", {"value": bound["value"], "unit": unit, "years": years},
-                            group, view=endpoint)
+                            [bound] if direct else group, view=endpoint)
                         endpoints["min_year" if endpoint == "minimum" else "max_year"] = (
                             years[0] if len(years) == 1 else years)
                 if observations and len(series["extrema_by_unit"]) == 1:
@@ -116,14 +135,14 @@ def structured_choices(tool: str, result: ToolResult, *, filters=None) -> list[C
                     add("Edition-by-edition measurements and confirmed extrema", value, rows,
                         complete=bounds["established"], view="series")
     elif tool in {"medal_results", "athlete_results"}:
-        for view, label, value, evidence, complete in award_views(tool, result, filters):
+        for view, label, value, evidence, complete in award_views(tool, result, filters, direct=direct):
             add(label, value, evidence, complete=complete, view=view)
         for vacancy in result.summary.get("vacancies", []):
             add("Explicitly vacant medal slot", {k: vacancy[k] for k in ("color", "slot") if k in vacancy}, [vacancy])
     elif tool in {"films", "related_films"}:
         add("Matching film titles", [row["name"] for row in rows], rows, view="titles")
         if tool == "films":
-            for view, label, value, evidence, complete in film_views(result, filters):
+            for view, label, value, evidence, complete in film_views(result, filters, direct=direct):
                 add(label, value, evidence, complete=complete, view=view)
         for row in rows:
             for key in ("runtime", "release_raw", "country", "language"):
@@ -142,17 +161,25 @@ def structured_choices(tool: str, result: ToolResult, *, filters=None) -> list[C
             add("Films with their shared credits", [{"film": n, **select(c, "person_name", "anchor_role", "related_role")}
                                                    for n, c in shared], [c for _, c in shared])
     elif tool == "office_succession":
+        hops = cov.scope.get("hops", 1)
+        ordered_rows = (
+            sorted(rows, key=lambda r: (r.get("hop", 1), r.get("start_date", ""), r["holder"]["name"]))
+            if direct and hops == 2
+            else rows
+        )
         for view in ("predecessor", "successor", "predecessor_and_successor"):
             keys = ("predecessor", "successor") if view == "predecessor_and_successor" else (view,)
             values, evidence = [], []
             full = True
-            for row in rows:
+            for row in ordered_rows:
                 term = {"holder": row["holder"]["name"], "office": row["office_name"],
                         "from": row["start_raw"], "until": row["end_raw"]}
+                if direct and hops == 2 and view in {"predecessor", "successor"}:
+                    term["hop"] = row.get("hop", 1)
                 for key in keys:
-                    if row[key + "_state"] == "parsed":
+                    if row[key + "_state"] == "parsed" and (not direct or row[key + "s"]):
                         term[key] = [p["name"] for p in row[key + "s"]]
-                    elif row[key + "_raw"]:
+                    elif not direct and row[key + "_raw"]:
                         term[key + "_as_reported"] = row[key + "_raw"]
                     else:
                         full = False
@@ -161,9 +188,29 @@ def structured_choices(tool: str, result: ToolResult, *, filters=None) -> list[C
                     right = {p["id"]: p["name"] for p in row["successors"] if p.get("id")}
                     if shared := left.keys() & right.keys():
                         term["both_preceded_and_succeeded"] = sorted(left[id] for id in shared)
-                if len(term) > 4:
+                if len(term) > (5 if "hop" in term else 4):
                     values.append(term)
                     evidence.append(row)
+            if direct and hops == 2 and view in {"predecessor", "successor"}:
+                hop1 = [r for r in ordered_rows if r.get("hop", 1) == 1]
+                hop2_by_key = defaultdict(list)
+                for r in ordered_rows:
+                    if r.get("hop", 1) == 2:
+                        hop2_by_key[(r["holder"]["id"], r["office_id"])].append(r)
+                for r in hop1:
+                    if r[view + "_state"] != "parsed" or not r[view + "s"]:
+                        full = False
+                        break
+                    for p in r[view + "s"]:
+                        pid = p.get("id")
+                        h2_terms = hop2_by_key.get((pid, r["office_id"]), ())
+                        if not pid or not h2_terms or any(
+                            h2[view + "_state"] != "parsed" or not h2[view + "s"] for h2 in h2_terms
+                        ):
+                            full = False
+                            break
+                    if not full:
+                        break
             add(view.replace("_", " ") + " for each documented term", values, evidence, complete=full, view=view)
         groups = defaultdict(list)
         for row in rows:
@@ -188,14 +235,122 @@ def structured_choices(tool: str, result: ToolResult, *, filters=None) -> list[C
         add("Office terms and dates", [dict(holder=r["holder"]["name"], **select(r, "office_name", "start_raw", "end_raw"))
                                        for r in rows], rows, complete=all(r["start_raw"] and r["end_raw"] for r in rows),
             view="terms")
+        if cov.scope.get("year") is not None:
+            ordered_holders = sorted(rows, key=lambda r: (r.get("start_date", ""), r["holder"]["name"]))
+            add(
+                f"Officeholders serving in {cov.scope['year']}",
+                [{"holder": r["holder"]["name"], "office": r["office_name"],
+                  "from": r["start_raw"], "until": r["end_raw"]} for r in ordered_holders],
+                ordered_holders,
+                complete=bool(ordered_holders) and all(r.get("start_date") for r in ordered_holders) and not cov.gaps,
+                view="holders",
+            )
     return choices
 
 
-def award_views(tool, result, filters):
+def try_direct_projection(tool: str, result: ToolResult, *, filters: dict) -> Choice | None:
+    """Project an opted-in view only if the graph result establishes the full answer."""
+    view = DIRECT_VIEWS.get(tool, {}).get(filters.get("direct_view"))
+    rows, coverage, summary = result.rows, result.coverage, result.summary
+    if (
+        not view or not rows or coverage.truncated or coverage.gaps
+        or summary.get("event_claims_clear") is False or summary.get("claim_event")
+        or any(row.get("claim_count", 0) for row in rows)
+    ):
+        return None
+    if tool == "office_succession":
+        hops = coverage.scope.get("hops", 1)
+        if view == "duration":
+            if (
+                hops != 1 or any(row.get("hop", 1) != 1 for row in rows)
+                or len({((row.get("holder") or {}).get("id"), row.get("office_id")) for row in rows}) != 1
+            ):
+                return None
+        elif view in {"predecessor", "successor"}:
+            hop1_rows = [row for row in rows if row.get("hop", 1) == 1]
+            if (
+                hops not in (1, 2) or not hop1_rows
+                or len({((row.get("holder") or {}).get("id"), row.get("office_id")) for row in hop1_rows}) != 1
+            ):
+                return None
+            if hops == 2:
+                hop2_rows = [row for row in rows if row.get("hop", 1) == 2]
+                if not hop2_rows:
+                    return None
+                hop2_by_key = {
+                    ((row.get("holder") or {}).get("id"), row.get("office_id"))
+                    for row in hop2_rows
+                    if row.get(view + "_state") == "parsed" and row.get(view + "s")
+                }
+                for row in hop1_rows:
+                    if row.get(view + "_state") != "parsed" or not row.get(view + "s"):
+                        return None
+                    for p in row[view + "s"]:
+                        if (p.get("id"), row.get("office_id")) not in hop2_by_key:
+                            return None
+        elif view == "holders":
+            if (
+                coverage.scope.get("year") is None or hops != 1
+                or any(row.get("hop", 1) != 1 or not row.get("start_date") for row in rows)
+            ):
+                return None
+        else:
+            return None
+    if tool == "athlete_results" and (
+        len(summary.get("people", ())) != 1 or summary.get("candidate_count", 1) != 1
+        or set(coverage.scope.get("years", ())) - {row.get("year") for row in rows}
+    ):
+        return None
+    if tool == "films":
+        has_film_filter = bool(filters.keys() & {"released_from", "released_to", "gross_under", "gross_over"})
+        if view == "titles" and has_film_filter:
+            return None
+        if view == "film_filter" and not has_film_filter:
+            return None
+        if coverage.scope.get("name_key") and len({
+            credit["person_id"] for row in rows for credit in row.get("credits", ()) if credit.get("person_id")
+        }) != 1:
+            return None
+    if tool == "medal_results":
+        if view != "athlete_counts" and "min_count" in filters:
+            return None
+        if view in {"awards", "repeated_winners"}:
+            color = coverage.scope.get("color") or "gold"
+            if view == "repeated_winners" and color != "gold":
+                return None
+            if any(v.get("color") == color for v in summary.get("vacancies", ())):
+                return None
+            filters = {**filters, "color": color}
+
+    try:
+        choices = [choice for choice in structured_choices(tool, result, filters=filters, direct=True)
+                   if choice.view == view and choice.complete]
+    except (KeyError, IndexError, TypeError, ValueError, ArithmeticError):
+        return None
+    if len(choices) != 1 or choices[0].value in ([], {}) or not all(choices[0].citations):
+        return None
+
+    choice = choices[0]
+    if view in {"list", "titles"} and any(not isinstance(name, str) or not name.strip() for name in choice.value):
+        return None
+    if tool == "athlete_results":
+        person = summary["people"][0]
+        if not person.get("name"):
+            return None
+        counts = Counter(award["medal"] for award in choice.value)
+        choice = replace(choice, label="Documented medal career of the selected athlete",
+                         value={"athlete": person["name"], "counts": dict(sorted(counts.items())), "awards": choice.value})
+    return choice
+
+
+def award_views(tool, result, filters, *, direct=False):
     noc = filters.get("noc", "")
     color = filters.get("color", "")
-    rows = [r for r in result.rows if r.get("state", "reported") == "reported"
-            and (not noc or r.get("noc_code") == noc) and (not color or r["color"] == color)]
+    scoped = [r for r in result.rows
+              if (not noc or r.get("noc_code") == noc) and (not color or r["color"] == color)]
+    rows = [r for r in scoped if r.get("state", "reported") == "reported"]
+    if direct and len(rows) != len(scoped):
+        return
     complete = not any(g.reason in {"conflicting_medal_slot", "unresolved_medal_slot", "missing_medal", "missing_edition"}
                        for g in result.coverage.gaps)
     if tool == "athlete_results":
@@ -218,12 +373,26 @@ def award_views(tool, result, filters):
     athlete_names = {}
     for row in rows:
         recipients = row.get("recipients", [r for c in row.get("claims", []) for r in c["recipients"]])
+        noc_code = row.get("noc_code")
+        if direct:
+            if tool == "athlete_results":
+                if {p["person_id"] for p in recipients} != {result.summary["people"][0]["id"]}:
+                    return
+                nocs = {p.get("noc_code") for p in recipients}
+                noc_code = next(iter(nocs)) if len(nocs) == 1 else None
+            else:
+                rosters = {frozenset(p["person_id"] for p in c["recipients"]) for c in row.get("claims", ())}
+                if len(rosters) > 1:
+                    return
+            if (not noc_code or not row["event_label"] or not recipients
+                    or any(not p["person_id"] or not p["name"].strip() for p in recipients)):
+                return
         for person in recipients:
             athlete_awards[person["person_id"]].add(row["id"])
             athlete_names[person["person_id"]] = person["name"]
         names = list(dict.fromkeys(r["name"] for r in recipients))
         awards.append({"year": row["year"], "event": row["event_label"], "medal": row["color"],
-                       "recipients": names, **({"noc": row["noc_code"]} if row.get("noc_code") else {})})
+                       "recipients": names, **({"noc": noc_code} if noc_code else {})})
         if row["color"] == "gold":
             winner = names[0] if len(names) == 1 else names or row.get("noc_code")
             if winner:
@@ -232,11 +401,15 @@ def award_views(tool, result, filters):
                 key = (row["series_id"], person["person_id"])
                 repeats[key][row["year"]] = (person, row)
     if tool == "medal_results":
-        counts = [{"athlete": athlete_names[id], "count": len(ids)} for id, ids in athlete_awards.items()
-                  if len(ids) >= filters.get("min_count", 1)]
+        qualified = {id: ids for id, ids in athlete_awards.items() if len(ids) >= filters.get("min_count", 1)}
+        counts = [{"athlete": athlete_names[id], "count": len(ids)} for id, ids in qualified.items()]
+        evidence = rows
+        if direct:
+            award_ids = {award for ids in qualified.values() for award in ids}
+            evidence = [row for row in rows if row["id"] in award_ids]
         full = complete and not any("roster" in g.reason or g.reason == "missing_edition" for g in result.coverage.gaps)
         yield ("athlete_counts", "Distinct medals per athlete meeting the requested minimum",
-               sorted(counts, key=lambda c: (-c["count"], c["athlete"])), rows, full)
+               sorted(counts, key=lambda c: (-c["count"], c["athlete"])), evidence, full)
     yield "awards", "Documented medals of the selected scope", awards, rows, complete
     if winners:
         value = winners[0]["gold"] if len(winners) == 1 and not any(
@@ -248,7 +421,12 @@ def award_views(tool, result, filters):
         if len(editions) > 1:
             years = sorted(editions)
             person, row = editions[years[0]]
-            repeated.append({"athlete": person["name"], "event": row["event_label"], "years": years})
+            entry = {"athlete": person["name"], "event": row["event_label"], "years": years}
+            if direct and tool == "medal_results":
+                noc_by_year = {str(year): editions[year][1]["noc_code"] for year in years}
+                codes = set(noc_by_year.values())
+                entry["noc"] = next(iter(codes)) if len(codes) == 1 else noc_by_year
+            repeated.append(entry)
             support.extend(item for source, award in editions.values() for item in (source, award))
     if repeated:
         yield ("repeated_winners", "Gold medalists with wins in the same event series at multiple editions",
@@ -258,7 +436,7 @@ def award_views(tool, result, filters):
 RELEASE_YEAR = re.compile(r"\b(?:18|19|20)\d{2}\b")
 
 
-def film_views(result, filters):
+def film_views(result, filters, *, direct=False):
     rows = result.rows
     releases = [(r, min(map(int, years))) for r in rows if (years := RELEASE_YEAR.findall(r["release_raw"]))]
     filtered = [(r, year) for r, year in releases
@@ -284,10 +462,10 @@ def film_views(result, filters):
                                    "currency": budget["currency"] or budget["currency_mark"],
                                    "ratio": round(float(low), 4) if low == high else
                                    [round(float(low), 4), round(float(high), 4)],
-                                   "exact_ratio": str(low) if low == high else [str(low), str(high)]}))
+                                   "exact_ratio": str(low) if low == high else [str(low), str(high)]}, row))
     if ratios:
-        best_low = max(low for low, _, _ in ratios)
-        best_high = min(high for _, high, _ in ratios)
+        best_low = max(low for low, _, _, _ in ratios)
+        best_high = min(high for _, high, _, _ in ratios)
         all_comparable = len(ratios) == len(rows)
         for label, bound, candidates in (
             ("min", best_high, [r for r in ratios if r[0] <= best_high]),
@@ -295,27 +473,58 @@ def film_views(result, filters):
         ):
             # Every other interval lies strictly beyond the bound by construction.
             complete = dates_known and all_comparable and bool(candidates) and all(
-                low == high == bound for low, high, _ in candidates)
+                low == high == bound for low, high, _, _ in candidates)
             yield ("gross_budget_ratio_" + label, label + " gross / budget ratio among comparable films",
-                   [value for _, _, value in candidates], rows, complete)
-    multiple = filters.get("gross_under")
-    if multiple is None:
+                   [value for _, _, value, _ in candidates], [row for _, _, _, row in candidates] if direct else rows,
+                   complete)
+    under = filters.get("gross_under")
+    over = filters.get("gross_over")
+    has_release_filter = bool(filters.keys() & {"released_from", "released_to"})
+    if under is None and over is None:
+        if has_release_filter:
+            matched_titles = [r["name"] for r in rows]
+            if matched_titles:
+                val = matched_titles[0] if len(matched_titles) == 1 else sorted(matched_titles)
+                yield ("film_filter", "Films matching the requested release window",
+                       val, result.rows, dates_known)
         return
-    multiplier = Fraction(str(multiple))
     matches, unknown = [], []
     for row in rows:
         values = {m["metric"]: m for m in row["money"]}
         budget, gross = values.get("budget", {}), values.get("gross", {})
-        if comparable_money(budget, gross) and exact_amount(gross, "max") < multiplier * exact_amount(budget, "min"):
+        ok = True
+        uncertain = False
+        if under is not None:
+            mult = Fraction(str(under))
+            if comparable_money(budget, gross) and exact_amount(gross, "max") < mult * exact_amount(budget, "min"):
+                pass
+            elif not comparable_money(budget, gross) or exact_amount(gross, "min") < mult * exact_amount(budget, "max"):
+                uncertain = True
+                ok = False
+            else:
+                ok = False
+        if over is not None and not uncertain:
+            mult = Fraction(str(over))
+            if comparable_money(budget, gross) and exact_amount(gross, "min") > mult * exact_amount(budget, "max"):
+                pass
+            elif not comparable_money(budget, gross) or exact_amount(gross, "max") > mult * exact_amount(budget, "min"):
+                uncertain = True
+                ok = False
+            else:
+                ok = False
+        if ok:
             matches.append(row["name"])
-        elif not comparable_money(budget, gross) or exact_amount(gross, "min") < multiplier * exact_amount(budget, "max"):
+        elif uncertain:
             unknown.append(row["name"])
     if matches:
         value = matches[0] if len(matches) == 1 else sorted(matches)
         if unknown:
             value = {"matching_films": matches, "unresolved_films": unknown}
-        yield ("gross_under", "Films whose reported gross is below the specified budget multiple",
-               value, rows, dates_known and not unknown)
+        if under is not None and over is None:
+            yield ("gross_under", "Films whose reported gross is below the specified budget multiple",
+                   value, result.rows, dates_known and not unknown)
+        yield ("film_filter", "Films matching the requested financial/release filter",
+               value, result.rows, dates_known and not unknown)
 
 
 def exact_amount(measure, bound):

@@ -36,9 +36,9 @@ class AuditRegressions(unittest.TestCase):
         self.assertEqual((scope["sport"], scope["discipline"], scope["years"]), ("gymnastics", "artistic", [1992, 2016]))
         self.assertEqual(EventScope(sport="long-track speed skating").params()["sport"], "speed skating")
         self.assertEqual(EventScope(discipline="track cycling").params()["discipline"], "track")
-        tg_args, extra = canonical_tool_call("medal_results", {"years": [1994, 1992]})
+        tg_args, extra = canonical_tool_call("olympic_medals", {"years": [1994, 1992]})
         self.assertEqual(tg_args["scope"].params()["years"], [1992, 1994])
-        self.assertEqual(extra, {})
+        self.assertEqual(extra, {"mode": "results"})
 
     def test_money_qualifiers_and_exact_tied_ratios(self):
         note = money_value("$482.3millionThis is the cumulative gross.")
@@ -199,7 +199,7 @@ class AuditRegressions(unittest.TestCase):
             awards,
             Coverage({}, "event", 1, 1, 1, "fixture", (Gap("1994", "year", "missing_edition"),)),
         )
-        obs = format_tool_observation("medal_results", results)
+        obs = format_tool_observation("olympic_medals", results, extra_filters={"mode": "results"})
         self.assertEqual(len(obs["rows"]), 1)
         self.assertEqual(obs["coverage"]["gaps"][0]["reason"], "missing_edition")
         self.assertEqual(obs["coverage"]["gaps"][0]["item_id"], "1994")

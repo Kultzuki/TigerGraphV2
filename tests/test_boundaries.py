@@ -173,6 +173,29 @@ class BoundaryAuditTests(unittest.TestCase):
             self.assertEqual(seen_qids & pub_qids, set())
             self.assertEqual(seen_questions & pub_questions, set())
 
+    def test_no_regex_on_question_wording_in_runtime_sources(self):
+        regex_methods = {"search", "match", "findall", "fullmatch", "finditer", "sub"}
+        question_vars = {"question", "direct_question"}
+        violations: list[str] = []
+        for path in _runtime_py_files():
+            if path.name == "grounding.py":
+                continue
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            rel = path.relative_to(ROOT)
+            if path.name == "answer_views.py":
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.FunctionDef):
+                        arg_names = [a.arg for a in (*node.args.args, *node.args.kwonlyargs)]
+                        for qv in question_vars:
+                            if qv in arg_names:
+                                violations.append(f"{rel}:{node.lineno}: {node.name}() accepts {qv!r}")
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in regex_methods:
+                    for arg in (*node.args, *(kw.value for kw in node.keywords)):
+                        if isinstance(arg, ast.Name) and arg.id in question_vars:
+                            violations.append(f"{rel}:{node.lineno}: regex .{node.func.attr}({arg.id})")
+        self.assertEqual(violations, [], "\n".join(violations))
+
 
 if __name__ == "__main__":
     unittest.main()

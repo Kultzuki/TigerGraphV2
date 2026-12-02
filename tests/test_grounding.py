@@ -74,3 +74,57 @@ class GroundingUnitTests(unittest.TestCase):
             obs,
         )
         self.assertEqual(ok, [])
+
+    def test_name_grounding_does_not_bridge_sentence_periods(self):
+        obs = [
+            '{"rows":[{"composer":"Danny Elfman","writer":"Caroline Thompson",'
+            '"cinematographer":"Dariusz Wolski","holder":"Francis W. Sargent","city":"St. Louis"}]}'
+        ]
+        self.assertEqual(
+            check_name_grounding(
+                "Music by Danny Elfman. Screenplay by Caroline Thompson.",
+                "Who wrote the screenplay?",
+                obs,
+            ),
+            [],
+        )
+        self.assertEqual(
+            check_name_grounding(
+                "Cinematography by Dariusz Wolski. Its gross was $100M.",
+                "Who was the cinematographer?",
+                obs,
+            ),
+            [],
+        )
+        self.assertEqual(
+            check_name_grounding(
+                "Francis W. Sargent served in St. Louis.",
+                "Where did he serve?",
+                obs,
+            ),
+            [],
+        )
+        self.assertEqual(
+            check_name_grounding(
+                "Francis W. Unknown served in St. Nowhere.",
+                "Where did he serve?",
+                obs,
+            ),
+            ["Francis W. Unknown", "St. Nowhere"],
+        )
+        self.assertEqual(
+            check_name_grounding(
+                "19:00 PDT. Why did it change? So Croatia won silver.",
+                "Why did it change?",
+                ['{"rows":[{"country":"Croatia","time":"19:00 PDT"}]}'],
+            ),
+            [],
+        )
+        self.assertEqual(
+            check_numeric_grounding(
+                "The ratio was 2.97:1.",
+                "What was the ratio?",
+                ['{"rows":[{"ratio":2.973}]}'],
+            ),
+            [],
+        )

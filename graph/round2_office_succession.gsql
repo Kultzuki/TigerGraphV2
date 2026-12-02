@@ -1,6 +1,7 @@
 CREATE OR REPLACE QUERY round2_office_succession(
     STRING holder_id, STRING holder_key, STRING office_id, STRING office_key,
-    INT page_offset, INT page_size, INT hops = 1
+    INT page_offset, INT page_size, INT hops = 1,
+    STRING year_start = "", STRING year_end = ""
 ) FOR GRAPH $graphname SYNTAX v2 {
     TYPEDEF TUPLE<STRING term_id, STRING id, STRING name, STRING relation> TermPerson;
     TYPEDEF TUPLE<STRING owner_id, STRING doc_id, STRING field_id, STRING field_key,
@@ -21,7 +22,9 @@ CREATE OR REPLACE QUERY round2_office_succession(
     terms_in_office = SELECT t FROM offices:o -(OfficeHasTerm>)- OfficeTerm:t
         ACCUM t.@office_selected += true, t.@office_id += o.id, t.@office_name += o.name;
     hop1_matches = SELECT t FROM holders:p -(PersonHasTerm>)- OfficeTerm:t
-        WHERE (office_id == "" AND office_key == "") OR t.@office_selected
+        WHERE ((office_id == "" AND office_key == "") OR t.@office_selected)
+          AND (year_start == "" OR t.start_date == ""
+               OR (t.start_date <= year_end AND (t.end_date == "" OR t.end_date >= year_start)))
         ACCUM t.@is_hop1 += true, t.@hop += 1;
     matches = hop1_matches;
     all_holders = holders;

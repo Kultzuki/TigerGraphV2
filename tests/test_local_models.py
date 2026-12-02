@@ -244,14 +244,14 @@ class LocalRerankerTests(unittest.TestCase):
              patch("transformers.AutoModelForCausalLM.from_pretrained", return_value=mock_model), \
              patch.object(torch.mps, "empty_cache", create=True) as empty_cache:
             reranker = LocalReranker(device="mps")
-            self.assertEqual(reranker.max_length, 640)
-            scores = reranker.score("q", [f"d{i}" for i in range(8)], batch_size=8)
+            self.assertEqual(reranker.max_length, 384)
+            scores = reranker.score("q", [f"d{i}" for i in range(12)], batch_size=12)
 
-        self.assertEqual(batch_sizes, [6, 2])
+        self.assertEqual(batch_sizes, [10, 2])
         self.assertEqual(seen_devices, ["mps", "mps"])
-        self.assertEqual(seen_max_lengths, [638, 638])
+        self.assertEqual(seen_max_lengths, [382, 382])
         self.assertEqual(empty_cache.call_count, 1)
-        self.assertEqual(len(scores), 8)
+        self.assertEqual(len(scores), 12)
         self.assertTrue(all(isinstance(s, float) and 0.0 <= s <= 1.0 for s in scores))
 
     def test_length_sorted_batching_restores_original_order_and_clips_long_docs(self):

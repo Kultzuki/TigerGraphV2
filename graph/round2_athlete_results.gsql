@@ -10,6 +10,7 @@ CREATE OR REPLACE QUERY round2_athlete_results(
     TYPEDEF TUPLE<STRING event_id, STRING doc_id, STRING field, STRING reason> Gap;
 
     OrAccum @in_edition;
+    SumAccum<INT> @claim_count;
     SetAccum<STRING> @podium_colors;
     SumAccum<STRING> @passage_id;
     ListAccum<Appearance> @@appearances;
@@ -60,6 +61,8 @@ CREATE OR REPLACE QUERY round2_athlete_results(
             r.@passage_id, r.start_offset, r.end_offset, c.noc_code);
 
     page_events = SELECT e FROM events:e -(EventHasAward>)- page:a;
+    evidence = SELECT c FROM page_events:e -(EventHasEvidenceClaim>)- EvidenceClaim:c
+        ACCUM e.@claim_count += 1;
     page_series = SELECT s FROM series:s -(SeriesHasEvent>)- page_events:e;
     page_records = SELECT r FROM page_events:e -(EventHasRecord>)- EventRecord:r;
 
@@ -84,6 +87,7 @@ CREATE OR REPLACE QUERY round2_athlete_results(
     END;
 
     PRINT page AS rows, matches.size() AS matched, events.size() AS matched_events,
-        page_events AS events, page_series AS series, page_records AS records,
+        page_events[page_events.games_id, page_events.series_id, page_events.synthetic, page_events.@claim_count] AS events,
+        page_series AS series, page_records AS records,
         people AS candidates, @@appearances AS appearances, @@gaps AS gaps;
 }
