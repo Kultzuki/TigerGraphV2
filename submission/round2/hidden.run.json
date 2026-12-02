@@ -1,0 +1,47 @@
+{
+  "answers": "/Users/gifty/Coding/TigerGraph/outputs/submission-round2-v3.6.1/answers_hidden.jsonl",
+  "archived_answers": "/Users/gifty/Coding/TigerGraph/outputs/submission-round2-v3.6.1/answers_hidden-run-9drz0x01/answers.jsonl",
+  "request_log": "/Users/gifty/Coding/TigerGraph/outputs/submission-round2-v3.6.1/answers_hidden-run-9drz0x01/tigergraph.requests.jsonl",
+  "metadata": "/Users/gifty/Coding/TigerGraph/outputs/submission-round2-v3.6.1/answers_hidden-run-9drz0x01/run.json",
+  "source_sha256": "310524d0959844666c74719cf79278ff059578c66394491064abed9e39f44445",
+  "source_commit": "93bf13c184007fda0a78fc12359cdb816b155ff4",
+  "questions_file": "/Users/gifty/Coding/TigerGraph/hackathon-resources-round2/questions_hidden.jsonl",
+  "graph": "Round2V3",
+  "model": "deepseek-flash",
+  "seed": 2028,
+  "provider": "chat_completions",
+  "agent": "v3_react",
+  "thinking": false,
+  "followups": true,
+  "passage_rank": "diverse",
+  "limits": {
+    "agent_turns": 7,
+    "model_calls": 20,
+    "tool_calls": 20,
+    "graph_calls": 40,
+    "model_retries": 3,
+    "timeout_s": 60
+  },
+  "started_at": "2026-12-02T13:34:01.988705+00:00",
+  "questions": 50,
+  "statuses": {
+    "answered": 43,
+    "not_in_corpus": 5,
+    "partial": 2
+  },
+  "input_tokens": 1036492,
+  "cache_hit_tokens": 915068,
+  "cache_miss_tokens": 121424,
+  "cache_hit_rate_pct": 88.29,
+  "output_tokens": 28011,
+  "pricing_usd_per_m": {
+    "input": 0.3,
+    "cache_hit": 0.006,
+    "output": 1.2
+  },
+  "estimated_cost_usd": 0.075531,
+  "model_calls": 150,
+  "graph_calls": 188,
+  "state": "complete",
+  "elapsed_ms": 254952
+}
