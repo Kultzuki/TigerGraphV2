@@ -5,6 +5,9 @@
 *.key
 .venv/
 .uv-cache/
+web/node_modules/
+web/*.tsbuildinfo
+web/.export-ledger.requests.jsonl
 __pycache__/
 *.egg-info/
 .DS_Store

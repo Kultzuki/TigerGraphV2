@@ -126,8 +126,13 @@ cp .env.example .env                       # add ROUND2_MODEL_API_KEY (DeepSeek)
 ./run.sh questions_public.jsonl answers_public.jsonl > public.run.json
 ./run.sh questions_hidden.jsonl answers_hidden.jsonl > hidden.run.json
 ./ask.sh "Which nation won the most fencing golds at the 2024 Summer Olympics, and how many?"
-./serve.sh                                 # live console at http://127.0.0.1:8710
+./serve.sh                                 # web app + live agent at http://127.0.0.1:8710
 ```
+
+The web app ([`web/`](web/README.md)) draws the graph as a star map, answers live, replays every
+recorded run with its trace, re-runs a submitted question and diffs it, and scrubs the LA 2028
+claim ledger through time. `web/dist` is committed, so `./serve.sh` needs no Node toolchain;
+`ROUND2_LEGACY_CONSOLE=1 ./serve.sh` opens the older single-page console.
 
 Each run writes its TigerGraph request log next to the answer file. Settings are fixed in
 `.env.example`: `deepseek-flash`, temperature 0, seed 2028, thinking off. Dependencies are
@@ -191,7 +196,8 @@ and precision; `accuracy_pct` is the mean. It is re-runnable and sees no corpus 
 
 | Path | What it is |
 |---|---|
-| `build.sh`, `run.sh`, `ask.sh`, `serve.sh` | build the graph, answer a question file, ask one question, live console |
+| `build.sh`, `run.sh`, `ask.sh`, `serve.sh` | build the graph, answer a question file, ask one question, web app with the live agent |
+| `web/` | the Meridian web app (React + TypeScript + Vite); data exported by `scripts/export_web_data.py` |
 | `src/round2/` | parsers, schema loader, tools, ReAct agent, claim resolver, grounding gate, traces |
 | `graph/` | GSQL schema and the 18 installed queries |
 | `data/round2/` | committed build caches: claim extractions and links, passage and event-series vectors |
