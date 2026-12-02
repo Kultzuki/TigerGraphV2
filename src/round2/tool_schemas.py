@@ -865,6 +865,7 @@ def _format_claim_ledger_body(
     }
     optional = _compact_dict({
         "at": summary.get("at"),
+        "topic_note": summary.get("topic_note", ""),
         "excluded_by_cutoff_doc_ids": list(summary.get("excluded_by_cutoff_doc_ids") or ()),
         "events": events_out,
         "people": [{"id": p["id"], "name": p["name"]} for p in summary.get("people", ())],

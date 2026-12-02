@@ -143,10 +143,12 @@ class LocalEmbedder:
         model_name: str = "Qwen/Qwen3-Embedding-0.6B",
         dim: int = 512,
         device: str = "auto",
+        revision: str = "",
     ) -> None:
         self.model_name = model_name
         self.dim = dim
         self.requested_device = device
+        self.revision = revision or None
         self._device: str | None = None
         self._model: Any = None
 
@@ -171,6 +173,8 @@ class LocalEmbedder:
             tok_kw_key: {"padding_side": "left"},
             "model_kwargs": {"dtype": dtype},
         }
+        if self.revision:
+            load_kwargs["revision"] = self.revision
         try:
             self._model = SentenceTransformer(self.model_name, local_files_only=True, **load_kwargs)
         except OSError:
@@ -257,8 +261,10 @@ class LocalReranker:
         device: str = "auto",
         max_length: int = 384,
         max_doc_chars: int = 900,
+        revision: str = "",
     ) -> None:
         self.model_name = model_name
+        self.revision = revision or None
         self.requested_device = device
         self.max_length = max_length
         self.max_doc_chars = max_doc_chars
@@ -284,14 +290,19 @@ class LocalReranker:
 
         dev = self.device
         dtype = _preferred_dtype(dev)
+        pin = {"revision": self.revision} if self.revision else {}
         try:
-            tokenizer = AutoTokenizer.from_pretrained(self.model_name, padding_side="left", local_files_only=True)
+            tokenizer = AutoTokenizer.from_pretrained(
+                self.model_name, padding_side="left", local_files_only=True, **pin
+            )
         except OSError:
-            tokenizer = AutoTokenizer.from_pretrained(self.model_name, padding_side="left", local_files_only=False)
+            tokenizer = AutoTokenizer.from_pretrained(
+                self.model_name, padding_side="left", local_files_only=False, **pin
+            )
         if tokenizer.pad_token is None and tokenizer.eos_token is not None:
             tokenizer.pad_token = tokenizer.eos_token
 
-        model_kwargs = _dtype_kwargs(AutoModelForCausalLM.from_pretrained, dtype)
+        model_kwargs = {**_dtype_kwargs(AutoModelForCausalLM.from_pretrained, dtype), **pin}
         try:
             model = AutoModelForCausalLM.from_pretrained(self.model_name, local_files_only=True, **model_kwargs)
         except OSError:
@@ -434,11 +445,13 @@ _RERANKER_CACHE: dict[tuple[str, str], LocalReranker] = {}
 def get_embedder(cfg: LocalModelSettings | None = None) -> LocalEmbedder:
     """Return a process-level cached LocalEmbedder for the given settings."""
     settings = cfg or LocalModelSettings.load()
-    key = (settings.embed_model, settings.embed_dim, settings.device)
+    key = (settings.embed_model, settings.embed_dim, settings.device, settings.embed_revision)
     with _MODEL_LOCK:
         embedder = _EMBEDDER_CACHE.get(key)
         if embedder is None:
-            embedder = LocalEmbedder(settings.embed_model, settings.embed_dim, settings.device)
+            embedder = LocalEmbedder(
+                settings.embed_model, settings.embed_dim, settings.device, settings.embed_revision
+            )
             _EMBEDDER_CACHE[key] = embedder
         return embedder
 
@@ -446,11 +459,11 @@ def get_embedder(cfg: LocalModelSettings | None = None) -> LocalEmbedder:
 def get_reranker(cfg: LocalModelSettings | None = None) -> LocalReranker:
     """Return a process-level cached LocalReranker for the given settings."""
     settings = cfg or LocalModelSettings.load()
-    key = (settings.rerank_model, settings.device)
+    key = (settings.rerank_model, settings.device, settings.rerank_revision)
     with _MODEL_LOCK:
         reranker = _RERANKER_CACHE.get(key)
         if reranker is None:
-            reranker = LocalReranker(settings.rerank_model, settings.device)
+            reranker = LocalReranker(settings.rerank_model, settings.device, revision=settings.rerank_revision)
             _RERANKER_CACHE[key] = reranker
         return reranker
 

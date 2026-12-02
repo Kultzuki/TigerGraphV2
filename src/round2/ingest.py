@@ -15,7 +15,7 @@ from pyTigerGraph import TigerGraphConnection
 from requests.exceptions import ConnectionError, HTTPError, Timeout
 
 from .claim_build import CLAIM_LEDGER_QUERY, EVIDENCE_BUILD, build_claim_layer, verify_claim_readback
-from .config import ROOT, LocalModelSettings, Settings
+from .config import CLAIM_CACHE_DIR, ROOT, LocalModelSettings, Settings
 from .corpus import Document, read_corpus
 from .dataset import CorpusModel, Dataset
 from .evidence_tools import CLAIM_EVENTS_QUERY, FILM_CREDITS_BATCH_QUERY
@@ -366,7 +366,7 @@ def build(settings: Settings, path: Path) -> dict:
     parent.mkdir(exist_ok=True)
     directory = Path(mkdtemp(prefix="phase4-", dir=parent))
     evidence_ddl_sha = hashlib.sha256((GRAPH_DIR / "evidence_schema.gsql").read_bytes()).hexdigest()
-    claims, claim_audit = build_claim_layer(documents, corpus_graph, parent / "claim-cache-v3", evidence_ddl_sha)
+    claims, claim_audit = build_claim_layer(documents, corpus_graph, CLAIM_CACHE_DIR, evidence_ddl_sha)
     dataset_sha = corpus_graph.fingerprint()
     claim_sha = claim_audit["dataset_sha256"]
     report(directory / "claim_audit.json", claim_audit)

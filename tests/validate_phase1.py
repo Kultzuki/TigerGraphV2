@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 
 from round2.claim_build import build_claim_layer
 from round2.claim_resolution import resolve_ledger
-from round2.config import ROOT, Settings
+from round2.config import CLAIM_CACHE_DIR, ROOT, Settings
 from round2.corpus import Document, read_corpus
 from round2.dataset import CorpusModel
 from round2.evidence_tools import EvidenceTools
@@ -39,7 +39,7 @@ def run_offline() -> dict:
     documents, _ = read_corpus(corpus_path)
     corpus = CorpusModel(documents).graph
     schema_sha = hashlib.sha256((ROOT / "graph/evidence_schema.gsql").read_bytes()).hexdigest()
-    cache = ROOT / "outputs/claim-cache-v3"
+    cache = CLAIM_CACHE_DIR
 
     layer, audit = build_claim_layer(documents, corpus, cache, schema_sha, max_workers=4)
 

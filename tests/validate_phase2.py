@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 
 from round2.claim_build import build_claim_layer
-from round2.config import ROOT, Settings
+from round2.config import CLAIM_CACHE_DIR, ROOT, Settings
 from round2.corpus import Document, read_corpus
 from round2.dataset import CorpusModel
 from round2.evidence_tools import EvidenceTools
@@ -51,7 +51,7 @@ def run_offline() -> dict:
     corpus = CorpusModel(documents).graph
 
     schema_sha = hashlib.sha256((ROOT / "graph/evidence_schema.gsql").read_bytes()).hexdigest()
-    claims, _ = build_claim_layer(documents, corpus, ROOT / "outputs/claim-cache-v3", schema_sha, max_workers=4)
+    claims, _ = build_claim_layer(documents, corpus, CLAIM_CACHE_DIR, schema_sha, max_workers=4)
 
     t0 = time.perf_counter()
     hippo, audit = build_mention_layer(corpus, claims)

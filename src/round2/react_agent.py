@@ -53,6 +53,7 @@ class EvidenceLedger:
     excluded_by_cutoff_doc_ids: set[str] = field(default_factory=set)
     shown_passage_ids: set[str] = field(default_factory=set)
     hipporag_calls: int = 0
+    cache_filters: dict[str, Any] = field(default_factory=dict)
 
 
 def _json_safe(value: Any) -> Any:
@@ -151,10 +152,21 @@ class ReActAgent:
         if cache_key in ledger.cache:
             cached_result, _ = ledger.cache[cache_key]
             ledger.tools_used.add(tc_name)
+            with self.trace.stage("select_tool", tool_name=tc_name, arguments=_logged_args(raw_args), cached=True):
+                pass
+            if extra_filters == ledger.cache_filters.get(cache_key):
+                # The identical call's full observation is already in this conversation; repeating
+                # it adds tokens and no evidence.
+                return {
+                    "cached": True,
+                    "note": "This exact call already ran in this question; its full result is above. "
+                            "Use it, change the arguments, or call submit_answer.",
+                }, None
             obs = format_tool_observation(tc_name, cached_result, extra_filters=extra_filters)
             ledger.observation_texts.append(json.dumps(obs, ensure_ascii=False, separators=(",", ":")))
             obs["cached"] = True
             return obs, None
+
 
         if ledger.tool_calls_executed >= cfg.max_tool_calls:
             return {"error": "Tool call budget (ROUND2_MAX_TOOL_CALLS) reached. Call submit_answer with collected evidence."}, None
@@ -198,6 +210,7 @@ class ReActAgent:
         ):
             ledger.has_authoritative_unavailability = True
         ledger.cache[cache_key] = (result, doc_ids)
+        ledger.cache_filters[cache_key] = extra_filters
 
         coverage_extra: dict[str, Any] = {}
         if tc_name == "get_claim_ledger" and result.summary.get("resolution_notes"):
@@ -618,6 +631,8 @@ class ReActAgent:
                         "content": json.dumps({"ignored": "Multiple submit_answer calls; evaluating the final one."}),
                     })
                 if tg_calls and not force_submit and turn < max_turns:
+                    with self.trace.stage("submit_rejected", reason="submitted in the same turn as a tool call"):
+                        pass
                     messages.append({
                         "role": "tool",
                         "tool_call_id": last_submit.id,
@@ -668,6 +683,8 @@ class ReActAgent:
                             return self._finalize(question, accepted, ledger, turns=turn)
                     raise DecisionError(f"Final submit_answer rejected: {error_msg}")
 
+                with self.trace.stage("submit_rejected", reason=error_msg):
+                    pass
                 messages.append({
                     "role": "tool",
                     "tool_call_id": last_submit.id,

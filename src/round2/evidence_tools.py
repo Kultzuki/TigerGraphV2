@@ -285,6 +285,15 @@ class EvidenceTools:
         payload = installed_result(self.conn, self.trace, CLAIM_LEDGER_QUERY, params)
         _build(payload)
         claims = _ledger_claims(payload)
+        topic_fallback = False
+        if topic_filter and not claims:
+            # `topic` must equal an extracted topic_key exactly; a free-text topic matches nothing.
+            # Return the seeds' whole dossier instead of an empty ledger that costs another turn.
+            params = {**params, "topic_filter": ""}
+            payload = installed_result(self.conn, self.trace, CLAIM_LEDGER_QUERY, params)
+            _build(payload)
+            claims = _ledger_claims(payload)
+            topic_fallback = bool(claims)
         events = sorted(_event_rows({"rows": payload.get("events", []), "series": payload.get("series", []),
                                      "records": payload.get("event_records", [])}),
                         key=lambda r: (r["year"], r["sport"], r["id"]))
@@ -343,6 +352,10 @@ class EvidenceTools:
         }
         if excluded_by_cutoff:
             summary["excluded_by_cutoff_doc_ids"] = sorted(excluded_by_cutoff)
+        if topic_fallback:
+            summary["topic_note"] = (
+                f"topic '{topic_filter}' matched no claim topic_key; showing every claim for these seeds."
+            )
         return ToolResult(annotated, coverage, summary)
 
     def hipporag_search(

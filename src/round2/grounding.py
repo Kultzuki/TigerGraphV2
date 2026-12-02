@@ -136,6 +136,14 @@ def _max_list_length(obj: Any) -> int:
     return best
 
 
+_BULLET_RE = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+", re.MULTILINE)
+
+
+def _max_bullet_count(obj: Any) -> int:
+    """Largest number of bullet or numbered lines in any answer string (a count of listed items)."""
+    return max((len(_BULLET_RE.findall(text)) for text in _iter_answer_strings(obj)), default=0)
+
+
 def _add_raw_variants(tok: str, grounded_raw: set[str], grounded_floats: list[tuple[float, int]]) -> None:
     grounded_raw.add(tok)
     stripped = tok.replace(",", "")
@@ -197,7 +205,7 @@ def check_numeric_grounding(answer: Any, question: str, observations: Sequence[s
     for m in _NUM_RE.finditer(source_text):
         _add_raw_variants(m.group(0), grounded_raw, grounded_floats)
 
-    max_list_len = _max_list_length(answer)
+    max_list_len = max(_max_list_length(answer), _max_bullet_count(answer))
     trivial_limit = max(5, max_list_len)
     ungrounded: set[str] = set()
 
@@ -214,6 +222,11 @@ def check_numeric_grounding(answer: Any, question: str, observations: Sequence[s
                 for p in parts
             ]
             variants.append(":".join(norm_parts))
+            # The same clock time written differently: "22:15:00" / "22:15" / "10:15" (p.m.).
+            if len(parts) == 3 and parts[2] in {"00", "0"}:
+                variants.extend((f"{parts[0]}:{parts[1]}", f"{norm_parts[0]}:{parts[1]}"))
+            if len(parts) in {2, 3} and parts[0].isdigit() and 13 <= int(parts[0]) <= 23:
+                variants.append(f"{int(parts[0]) - 12}:{parts[1]}")
 
         if any(v in grounded_raw for v in variants):
             continue
@@ -279,18 +292,32 @@ def check_name_grounding(answer: Any, question: str, observations: Sequence[str]
                 words.pop()
             if len(words) < 2:
                 continue
-            span = " ".join(words)
-            for suffix in ("'s", "’s", "'", "’"):
-                if span.endswith(suffix):
-                    span = span[: -len(suffix)]
-                    break
-            if len(span.split()) < 2:
-                continue
-            span_norm = normalized(span)
-            if len(span_norm) < 5:
-                continue
-            span_tokens = " " + " ".join(_WORD_RE.findall(span_norm)) + " "
-            if span_norm not in haystack_norm and span_tokens not in haystack_tokens:
-                ungrounded.add(span)
+            for span in _possessive_segments(words):
+                if len(span.split()) < 2:
+                    continue
+                span_norm = normalized(span)
+                if len(span_norm) < 5:
+                    continue
+                span_tokens = " " + " ".join(_WORD_RE.findall(span_norm)) + " "
+                if span_norm not in haystack_norm and span_tokens not in haystack_tokens:
+                    ungrounded.add(span)
 
     return sorted(ungrounded)
+
+
+_POSSESSIVE_SUFFIXES = ("'s", "’s", "'", "’")
+
+
+def _possessive_segments(words: list[str]) -> list[str]:
+    """Split a capitalized span at possessives: "NBC's Leigh Diffey" -> ["NBC", "Leigh Diffey"]."""
+    segments: list[list[str]] = [[]]
+    for word in words:
+        bare = word.rstrip(",.:;")
+        for suffix in _POSSESSIVE_SUFFIXES:
+            if bare.endswith(suffix) and len(bare) > len(suffix):
+                segments[-1].append(bare[: -len(suffix)])
+                segments.append([])
+                break
+        else:
+            segments[-1].append(word)
+    return [" ".join(seg) for seg in segments if seg]

@@ -19,7 +19,7 @@ import numpy as np
 from pyTigerGraph import TigerGraphConnection
 from requests.exceptions import ConnectionError, HTTPError, Timeout
 
-from .config import ROOT, LocalModelSettings
+from .config import EMBED_CACHE_DIR, ROOT, LocalModelSettings
 from .dataset import Dataset
 from .graph import GraphError, installed_result
 from .local_models import LocalEmbedder, get_embedder
@@ -30,7 +30,6 @@ from .values import LATIN_FOLD
 HIPPO_BUILD = "Round2HippoBuild"
 HIPPO_PPR_QUERY = "tg_hipporag_ppr"
 EVENT_SERIES_SEARCH_QUERY = "tg_event_series_search"
-EMBED_CACHE_DIR = ROOT / "outputs/passage-embeddings-v3"
 MENTION_EDGES = (
     "PassageMentionsPerson",
     "PassageMentionsFilm",

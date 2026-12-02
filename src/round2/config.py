@@ -9,6 +9,14 @@ from urllib.parse import urlsplit
 from dotenv import dotenv_values
 
 ROOT = Path(__file__).resolve().parents[2]
+# Committed build caches: LLM claim extractions/links and local passage/event-series vectors.
+# Keeping them in git lets a fresh clone rebuild the same graph with no model calls.
+DATA_DIR = ROOT / "data" / "round2"
+CLAIM_CACHE_DIR = DATA_DIR / "claim-cache"
+EMBED_CACHE_DIR = DATA_DIR / "embeddings"
+# Pinned Hugging Face snapshots of the local embedder and reranker.
+DEFAULT_EMBED_REVISION = "97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3"
+DEFAULT_RERANK_REVISION = "e61197ed45024b0ed8a2d74b80b4d909f1255473"
 
 
 class ConfigurationError(ValueError):
@@ -69,6 +77,8 @@ class LocalModelSettings:
     embed_dim: int = 512
     rerank_model: str = "Qwen/Qwen3-Reranker-0.6B"
     device: str = "auto"
+    embed_revision: str = DEFAULT_EMBED_REVISION
+    rerank_revision: str = DEFAULT_RERANK_REVISION
 
     @classmethod
     def load(cls, env_file: Path = ROOT / ".env") -> "LocalModelSettings":
@@ -88,4 +98,11 @@ class LocalModelSettings:
         device = (env.get("ROUND2_DEVICE") or "auto").strip().lower()
         if device not in {"auto", "mps", "cuda", "cpu"}:
             raise ConfigurationError("ROUND2_DEVICE must be auto, mps, cuda, or cpu.")
-        return cls(provider, embed_model, int(raw_dim), rerank_model, device)
+        # Pinned snapshots apply to the default models; another model id defaults to its main branch.
+        embed_revision = (env.get("ROUND2_EMBED_REVISION") or "").strip() or (
+            DEFAULT_EMBED_REVISION if embed_model == cls.embed_model else ""
+        )
+        rerank_revision = (env.get("ROUND2_RERANK_REVISION") or "").strip() or (
+            DEFAULT_RERANK_REVISION if rerank_model == cls.rerank_model else ""
+        )
+        return cls(provider, embed_model, int(raw_dim), rerank_model, device, embed_revision, rerank_revision)

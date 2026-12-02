@@ -38,6 +38,8 @@ METRIC_ALIASES = {"athletes": "competitors", "athlete": "competitors", "particip
                   "competitor": "competitors", "countries": "nations", "nocs": "nations",
                   "country": "nations", "nation": "nations", "noc": "nations", "team": "teams"}
 EVENT_GROUPS = ("year", "season", "sport", "discipline", "gender", "event_format", "event_class", "series_id")
+GENDER_WORDS = {"men's": "men", "men": "men", "women's": "women", "women": "women", "mixed": "mixed"}
+GENDER_PREFIX = re.compile(r"(men's|women's|men|women|mixed)\s+")
 
 EVENT_BASIS = "Distinct graph events and their event articles in the selected scope."
 MEDAL_BASIS = "Distinct podium awards and source-specific claims parsed from the selected event articles."
@@ -99,6 +101,15 @@ class EventScope:
             raise ValueError("A relative edition needs a reference year, season, and next or previous.")
         for key in ("event_class", "event_name"):
             params[key] = event_words(params[key])
+        # Stored event names never carry the gender ("80 kg", gender "men"). Fold a gender
+        # prefix in the model's event_name into `gender`, so "men's 80 kg" and gender=men +
+        # "80 kg" send the same query instead of missing and falling back to series search.
+        prefix = GENDER_PREFIX.match(params["event_name"])
+        if prefix and params["event_name"][prefix.end():].strip():
+            folded = GENDER_WORDS[prefix.group(1)]
+            if params["gender"] in ("", folded):
+                params["gender"] = folded
+                params["event_name"] = params["event_name"][prefix.end():].strip()
         params["season"] = params["season"].title()
         if params["season"] not in ("", "Summer", "Winter"):
             raise ValueError("season must be Summer or Winter.")
