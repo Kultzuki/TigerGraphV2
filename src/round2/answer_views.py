@@ -248,6 +248,38 @@ def structured_choices(tool: str, result: ToolResult, *, filters=None, direct=Fa
     return choices
 
 
+def coverage_report(result: ToolResult) -> dict:
+    """What the rows cover: requested editions, editions seen, unresolved editions, gaps."""
+    cov = result.coverage
+    scope = cov.scope if isinstance(cov.scope, dict) else {}
+    requested = sorted({y for y in scope.get("years") or () if type(y) is int})
+    lower, upper = scope.get("year_from") or 0, scope.get("year_to") or 0
+    if not requested and lower and lower == upper:
+        requested = [lower]
+    seen = sorted({r["year"] for r in result.rows if type(r.get("year")) is int})
+    unresolved = sorted({r["year"] for r in result.rows
+                         if type(r.get("year")) is int and r.get("state") not in (None, "reported")})
+    missing = sorted(set(requested) - set(seen))
+    gaps = sorted({g.reason for g in cov.gaps})
+    return {
+        "matched": cov.matched, "scanned": cov.scanned, "truncated": cov.truncated, "gaps": gaps,
+        "editions_requested": requested, "editions_covered": seen,
+        "editions_missing": missing, "editions_unresolved": unresolved,
+        "complete": not (cov.truncated or gaps or missing or unresolved),
+    }
+
+
+def project_outputs(tool: str, result: ToolResult, *, filters: dict, outputs: list[str]) -> list[tuple[str, Choice]] | None:
+    """Every declared output computed by code from the same rows, or None if any one is not."""
+    chosen = []
+    for output in outputs:
+        choice = try_direct_projection(tool, result, filters={**filters, "direct_view": output})
+        if choice is None:
+            return None
+        chosen.append((output, choice))
+    return chosen
+
+
 def try_direct_projection(tool: str, result: ToolResult, *, filters: dict) -> Choice | None:
     """Project an opted-in view only if the graph result establishes the full answer."""
     view = DIRECT_VIEWS.get(tool, {}).get(filters.get("direct_view"))

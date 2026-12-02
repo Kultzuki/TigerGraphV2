@@ -41,6 +41,10 @@ EVENT_GROUPS = ("year", "season", "sport", "discipline", "gender", "event_format
 GENDER_WORDS = {"men's": "men", "men": "men", "women's": "women", "women": "women", "mixed": "mixed"}
 GENDER_PREFIX = re.compile(r"(men's|women's|men|women|mixed)\s+")
 
+# Graph calls kept in reserve when bounding a large full scan, so other work in the same question
+# still has budget left after a wide enumeration.
+GRAPH_SCAN_MARGIN = 2
+
 EVENT_BASIS = "Distinct graph events and their event articles in the selected scope."
 MEDAL_BASIS = "Distinct podium awards and source-specific claims parsed from the selected event articles."
 ATHLETE_BASIS = "Documented medal recipients linked to parsed podium claims in the selected event scope."
@@ -150,6 +154,8 @@ class CorpusCatalog:
     winter_years: tuple[int, ...] = ()
     sports: tuple[str, ...] = ()
     disciplines: tuple[str, ...] = ()
+    # (doc_id, published_epoch, valid_from_epoch, valid_until_epoch) for every sourced claim.
+    claim_times: tuple[tuple[str, int, int, int], ...] = ()
 
     def prompt_block(self) -> str:
         summer = ", ".join(str(y) for y in self.summer_years) or "none"
@@ -186,11 +192,20 @@ def load_corpus_catalog(conn: TigerGraphConnection) -> CorpusCatalog:
     disciplines = tuple(
         sorted({d.strip() for d in (payload.get("disciplines") or ()) if isinstance(d, str) and d.strip()})
     )
+    claim_times: list[tuple[str, int, int, int]] = []
+    if isinstance(payload.get("claim_times"), list):
+        for row in vertices(payload, "claim_times"):
+            try:
+                claim_times.append((str(row["doc_id"]), int(row["published_epoch"]),
+                                    int(row.get("valid_from_epoch", -1)), int(row.get("valid_until_epoch", -1))))
+            except (KeyError, TypeError, ValueError):
+                continue
     return CorpusCatalog(
         summer_years=tuple(sorted(summer_years)),
         winter_years=tuple(sorted(winter_years)),
         sports=sports,
         disciplines=disciplines,
+        claim_times=tuple(sorted(set(claim_times))),
     )
 
 
@@ -381,8 +396,15 @@ class StructuredTools:
     def events(self, scope: EventScope, *, page_size: int = DEFAULT_PAGE_SIZE,
                offset: int | None = None) -> ToolResult:
         """Look up or enumerate distinct events. Supplying an offset returns one page."""
+        # A full enumeration uses larger pages for big scans and is bounded to the remaining graph
+        # budget, so a wide count or listing marks coverage truncated instead of aborting mid-scan.
+        # Filtered scopes stay well under the threshold and keep identical rows and page requests.
+        max_pages = None
+        if offset is None and self.trace.max_graph_calls is not None:
+            max_pages = max(1, self.trace.max_graph_calls - self.trace.graph_calls - GRAPH_SCAN_MARGIN)
         rows = []
-        for payload in pages(self.conn, self.trace, EVENTS, scope.params(), page_size=page_size, offset=offset):
+        for payload in pages(self.conn, self.trace, EVENTS, scope.params(), page_size=page_size,
+                             offset=offset, adaptive=offset is None, max_pages=max_pages):
             rows.extend(_event_rows(payload))
         scanned = len(rows)
         matched = payload["matched"]

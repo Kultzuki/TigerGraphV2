@@ -11,6 +11,10 @@ from .graph import GraphError, installed_result
 from .trace import TraceRecorder
 
 DEFAULT_PAGE_SIZE = 64
+MAX_PAGE_SIZE = 128
+# A full scan of more than this many rows switches to larger pages (and an optional page bound) so a
+# big enumeration or count does not need dozens of default-size pages and exhaust the graph budget.
+LARGE_SCAN_THRESHOLD = 1024
 
 
 class SourceRef(TypedDict):
@@ -106,29 +110,41 @@ def vertices(payload: dict, key: str) -> list[dict]:
 
 
 def pages(conn: TigerGraphConnection, trace: TraceRecorder, query: str, params: dict,
-          *, page_size: int, offset: int | None = None) -> Iterator[dict]:
-    if type(page_size) is not int or not 1 <= page_size <= 128:
-        raise ValueError("page_size must be an integer from 1 to 128.")
+          *, page_size: int, offset: int | None = None, adaptive: bool = False,
+          max_pages: int | None = None) -> Iterator[dict]:
+    if type(page_size) is not int or not 1 <= page_size <= MAX_PAGE_SIZE:
+        raise ValueError(f"page_size must be an integer from 1 to {MAX_PAGE_SIZE}.")
     if offset is not None and (type(offset) is not int or offset < 0):
         raise ValueError("offset must be a nonnegative integer.")
+    if max_pages is not None and (type(max_pages) is not int or max_pages < 1):
+        raise ValueError("max_pages must be a positive integer.")
     position = offset or 0
     matched = None
     seen: set[str] = set()
+    size = page_size
+    fetched = 0
     while True:
-        payload = installed_result(conn, trace, query, {**params, "page_offset": position, "page_size": page_size})
+        payload = installed_result(conn, trace, query, {**params, "page_offset": position, "page_size": size})
         total = payload.get("matched")
         rows = payload["rows"]
         ids = {row["v_id"] for row in rows if isinstance(row.get("v_id"), str)}
         if (type(total) is not int or total < 0 or (matched is not None and total != matched)
-                or len(rows) != min(page_size, max(0, total - position))
+                or len(rows) != min(size, max(0, total - position))
                 or len(ids) != len(rows) or seen.intersection(ids)):
             raise GraphError(f"{query} returned inconsistent pagination for offset {position}.")
         matched = total
         seen.update(ids)
         position += len(rows)
+        fetched += 1
         yield payload
         if offset is not None or position >= matched:
             break
+        # A large full scan uses larger pages (keeping the first page at the default size) and may be
+        # bounded so it stops short with coverage marked truncated rather than exhausting the budget.
+        if adaptive and matched > LARGE_SCAN_THRESHOLD:
+            size = MAX_PAGE_SIZE
+            if max_pages is not None and fetched >= max_pages:
+                break
 
 
 def extrema(rows: list[dict], *, key: str, value: str, established: bool) -> dict:

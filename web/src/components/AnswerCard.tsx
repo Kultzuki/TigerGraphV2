@@ -1,7 +1,7 @@
 // One answer line, as a judge reads it: status, answer, explanation, citations that fly the
 // graph to their documents, cost, the checks the code ran, and the full trace.
 import { useMemo, useState, type ReactNode } from "react";
-import { costOf, int, seconds, summarize, usd } from "../lib/format";
+import { costOf, int, policyLabel, seconds, summarize, usd } from "../lib/format";
 import type { AnswerLine, RunMeta } from "../lib/types";
 import { AnswerBody } from "./AnswerBody";
 import { Check, StatusBadge } from "./Bits";
@@ -30,6 +30,24 @@ export function AnswerCard({ row, meta, source, titleOf, onCitation, actions, co
         <div className="answer-head-row">
           <StatusBadge status={row.status} />
           <span className={`source-tag source-${source}`}>{source === "live" ? "Live on TigerGraph" : "Recorded run"}</span>
+          {s.timePolicy && (
+            <span className="answer-flag flag-time" title="Sources published after this instant were withheld from the evidence">
+              <span aria-hidden>◷</span> {policyLabel(s.timePolicy)}
+            </span>
+          )}
+          {s.validatorDrops.length > 0 && (
+            <span className="answer-flag flag-warn" title={`Validator dropped: ${s.validatorDrops.join("; ")}`}>
+              <span aria-hidden>✂</span> {s.validatorDrops.length} dropped by validator
+            </span>
+          )}
+          {s.coverage && (
+            <span
+              className={`answer-flag ${s.coverage.passed ? "flag-ok" : "flag-warn"}`}
+              title={s.coverage.outputs.length ? `Declared outputs: ${s.coverage.outputs.join(", ")}` : undefined}
+            >
+              <span aria-hidden>{s.coverage.passed ? "✓" : "!"}</span> fast path · {s.coverage.passed ? "coverage complete" : "coverage gaps"}
+            </span>
+          )}
           <span className="qid mono">{row.qid}</span>
         </div>
         {row.question && <h3 className="answer-question">{row.question}</h3>}
@@ -108,6 +126,23 @@ export function AnswerCard({ row, meta, source, titleOf, onCitation, actions, co
             label={s.rejections === 0 ? "First submission accepted" : `Validator sent ${s.rejections} submission(s) back`}
             detail={s.rejections ? "see submit_rejected in the trace" : undefined}
           />
+          {s.validations > 0 && (
+            <Check
+              ok={s.validatorDrops.length === 0}
+              label={s.validatorDrops.length === 0 ? "Validator kept every submitted item" : `Validator dropped ${s.validatorDrops.length} unsupported item(s)`}
+              detail={s.validatorDrops.length ? s.validatorDrops.join("; ") : `${s.validations} validation(s)`}
+            />
+          )}
+          {s.coverage && (
+            <Check
+              ok={s.coverage.passed}
+              label={s.coverage.passed ? "Fast-path coverage complete" : "Fast-path coverage has gaps"}
+              detail={s.coverage.outputs.join(", ") || undefined}
+            />
+          )}
+          {s.timePolicy && (
+            <Check ok label={`Time policy ${policyLabel(s.timePolicy)}`} detail="later sources withheld from the evidence" />
+          )}
           <Check
             ok={logMatch === undefined || logMatch === null ? null : logMatch}
             label="Trace matches the TigerGraph request log 1:1"

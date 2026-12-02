@@ -112,13 +112,23 @@ def _iter_answer_numbers(obj: Any) -> Iterator[str]:
         yield repr(obj)
     elif isinstance(obj, str):
         for m in _NUM_RE.finditer(obj):
-            yield m.group(0)
+            yield from split_number_token(m.group(0))
     elif isinstance(obj, (list, tuple)):
         for item in obj:
             yield from _iter_answer_numbers(item)
     elif isinstance(obj, dict):
         for val in obj.values():
             yield from _iter_answer_numbers(val)
+
+
+def split_number_token(tok: str) -> list[str]:
+    """"2000,2004,2008" (a list) -> three numbers; "1,500" / "12,000,000" (thousands) stay one."""
+    if "," not in tok:
+        return [tok]
+    head, *groups = tok.split(",")
+    if all(len(g.split(".")[0].split(":")[0]) == 3 for g in groups) and 1 <= len(head) <= 3:
+        return [tok]
+    return [part for part in (head, *groups) if part]
 
 
 def _max_list_length(obj: Any) -> int:
@@ -197,16 +207,23 @@ def _add_raw_variants(tok: str, grounded_raw: set[str], grounded_floats: list[tu
                     grounded_floats.append((scaled, max(dec, 2)))
 
 
-def check_numeric_grounding(answer: Any, question: str, observations: Sequence[str]) -> list[str]:
-    """Return sorted numeric tokens in `answer` that are not grounded in `question` or `observations`."""
+def check_numeric_grounding(answer: Any, question: str, observations: Sequence[str], *, strict: bool = False) -> list[str]:
+    """Return sorted numeric tokens in `answer` that are not grounded in `question` or `observations`.
+
+    `strict` drops the allowance for small counts (0-5, or up to the answer's own list length):
+    a requested value must be stated by its sources or computed by code.
+    """
     grounded_raw: set[str] = set()
     grounded_floats: list[tuple[float, int]] = []
     source_text = question + "\n" + "\n".join(observations)
     for m in _NUM_RE.finditer(source_text):
         _add_raw_variants(m.group(0), grounded_raw, grounded_floats)
+        for part in split_number_token(m.group(0)):
+            if part != m.group(0):
+                _add_raw_variants(part, grounded_raw, grounded_floats)
 
     max_list_len = max(_max_list_length(answer), _max_bullet_count(answer))
-    trivial_limit = max(5, max_list_len)
+    trivial_limit = -1 if strict else max(5, max_list_len)
     ungrounded: set[str] = set()
 
     for tok in _iter_answer_numbers(answer):
@@ -305,7 +322,164 @@ def check_name_grounding(answer: Any, question: str, observations: Sequence[str]
     return sorted(ungrounded)
 
 
+_TOKEN_RE = re.compile(r"(?<![\w'’])(?:[A-ZÀ-ÞĀ-Ž][\w'’\-]*[\w]|[A-Z]{2,6})(?![\w'’])")
+_PAIRED_CODE_RE = re.compile(r"\s*\(([A-Z]{2,4})\)")
+_COMMON_CAPS = _LEADING_NON_ENTITY_WORDS | frozenset({
+    "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
+    "utc", "gmt", "pdt", "pst", "cet", "cest", "edt", "est", "bst", "jst", "a", "i", "am", "pm",
+    "no", "yes", "none", "not", "and", "or", "of", "the", "it", "this", "that", "there", "they",
+    "he", "she", "his", "her", "its", "is", "was", "were", "an", "to", "if", "when", "what", "which",
+    "who", "why", "how", "unknown", "unconfirmed", "confirmed", "official", "officially", "usd", "us",
+    "olympic", "olympics", "games", "summer", "winter", "mixed", "open", "team", "nations", "nation",
+})
+
+
+def check_token_grounding(answer: Any, question: str, observations: Sequence[str]) -> list[str]:
+    """Single proper words and codes in a short fact value that the sources never state.
+
+    A country name directly followed by a grounded code ("Japan (JPN)") is grounded by the code.
+    """
+    raw_source = question + " " + " ".join(observations)
+    aliases: list[str] = []
+    for code in set(_NOC_CODE_RE.findall(raw_source)):
+        aliases.extend(_NOC_COUNTRY_ALIASES.get(code, ()))
+    tokens = set(_WORD_RE.findall(normalized(raw_source + " " + " ".join(aliases))))
+    ungrounded: set[str] = set()
+    for text in _iter_answer_strings(answer):
+        for match in _TOKEN_RE.finditer(text):
+            word = match.group(0)
+            for suffix in _POSSESSIVE_SUFFIXES:
+                if word.endswith(suffix) and len(word) > len(suffix):
+                    word = word[: -len(suffix)]
+                    break
+            parts = _WORD_RE.findall(normalized(word))
+            if not parts or all(p in _COMMON_CAPS or p.isdigit() for p in parts):
+                continue
+            if all(p in tokens for p in parts):
+                continue
+            paired = _PAIRED_CODE_RE.match(text, match.end())
+            if paired and normalized(paired.group(1)) in tokens:
+                continue
+            ungrounded.add(word)
+    return sorted(ungrounded)
+
+
 _POSSESSIVE_SUFFIXES = ("'s", "’s", "'", "’")
+
+
+# --------------------------------------------------------------------------------------------
+# Sentence splitting and subject binding (a number must be stated about the value's subject)
+# --------------------------------------------------------------------------------------------
+
+_SENTENCE_END_RE = re.compile(r"(?<=[.!?;…])\s+")
+_ABBREVIATION_END_RE = re.compile(
+    r"(?:^|[\s(])(?:[A-Z]|St|Dr|Mr|Mrs|Ms|Jr|Sr|Mt|Ft|No|Nos|vs|Inc|Ltd|Co|Corp|Bros|Gen|Gov|Sen|Rep|Lt|Col|"
+    r"Capt|Sgt|Prof|Rev|Hon|Fr|approx|ca|c|p|pp|e\.g|i\.e)\.$"
+)
+_CLAUSE_SPLIT_RE = re.compile(r"\n+|[;,:!?|](?=\s|$)|\.(?=\s|$)|\s[–—-]\s|(?<=[}\]]),|,(?=\")")
+_SPAN_CONNECTORS = frozenset({"de", "van", "von", "der", "da", "dos", "del", "la", "le", "of", "du", "di", "bin", "ibn"})
+
+
+def split_sentences(text: str) -> list[str]:
+    """Sentences and lines of a text (table rows are lines); abbreviations such as "St." do not end one."""
+    out: list[str] = []
+    for line in text.splitlines():
+        merged: list[str] = []
+        for part in _SENTENCE_END_RE.split(line):
+            if merged and _ABBREVIATION_END_RE.search(merged[-1]):
+                merged[-1] += " " + part
+            else:
+                merged.append(part)
+        out.extend(s.strip() for s in merged if s.strip())
+    return out
+
+
+def number_tokens(value: Any) -> list[str]:
+    """Numeric tokens of an answer value, in order, without duplicates."""
+    return list(dict.fromkeys(_iter_answer_numbers(value)))
+
+
+def _name_parts(word: str) -> list[str]:
+    for suffix in _POSSESSIVE_SUFFIXES:
+        if word.endswith(suffix) and len(word) > len(suffix):
+            word = word[: -len(suffix)]
+            break
+    parts = _WORD_RE.findall(normalized(word))
+    return [] if not parts or all(p in _COMMON_CAPS or p.isdigit() for p in parts) else parts
+
+
+def _name_spans(text: str) -> list[list[str]]:
+    """Runs of consecutive proper words ("Mira Vale", "United States") as normalized word parts."""
+    spans: list[list[str]] = []
+    last_end = -1
+    for match in _TOKEN_RE.finditer(text):
+        parts = _name_parts(match.group(0))
+        if not parts:
+            last_end = -1
+            continue
+        gap = text[last_end:match.start()].strip().casefold() if last_end >= 0 else None
+        if spans and gap is not None and (gap == "" or gap in _SPAN_CONNECTORS):
+            spans[-1].extend(parts)
+        else:
+            spans.append(list(parts))
+        last_end = match.end()
+    return spans
+
+
+def capitalized_words(text: str) -> set[str]:
+    """Normalized parts of every capitalized word or code a text states."""
+    return {p for m in _TOKEN_RE.finditer(text) for p in _name_parts(m.group(0))}
+
+
+def subject_clauses(value: str, question: str) -> list[tuple[str, list[list[str]]]]:
+    """(number, name spans of its clause) for each number of `value` the question does not state.
+
+    A clause without names ("Mira Vale: 17 laps") takes the names of the nearest clause before it,
+    else after it. Numbers whose clauses name nobody are omitted: they bind to no subject.
+    """
+    clauses = [(number_tokens(c), _name_spans(c)) for c in _CLAUSE_SPLIT_RE.split(value) if c and c.strip()]
+    out: list[tuple[str, list[list[str]]]] = []
+    for i, (numbers, spans) in enumerate(clauses):
+        if not spans:
+            before = [s for _, s in clauses[:i] if s]
+            after = [s for _, s in clauses[i + 1:] if s]
+            spans = before[-1] if before else (after[0] if after else [])
+        for number in numbers:
+            if spans and check_numeric_grounding(number, question, [], strict=True):
+                out.append((number, spans))
+    return out
+
+
+def _binds(span: list[str], words: set[str]) -> bool:
+    # A full name, or a multi-word name's last word ("Phelps" for "Michael Phelps").
+    return set(span) <= words or (len(span) >= 2 and span[-1] in words)
+
+
+def states_number(number: str, text: str) -> bool:
+    return not check_numeric_grounding(number, "", [text], strict=True)
+
+
+def binds_subject(number: str, spans: Sequence[list[str]], text: str, title: str = "") -> bool | None:
+    """Whether some sentence or line of `text` states `number` together with one of the names.
+
+    Only the name words the text itself states (capitalized) count. None when it states none of
+    them: the text cannot tell which subject the number belongs to (a paraphrase, a pronoun).
+    A document whose title names the subject binds every number in it.
+    """
+    stated = capitalized_words(text + "\n" + title)
+    present = [[p for p in span if p in stated] for span in spans]
+    present = [span for span in present if span]
+    if not present:
+        return None
+    title_words = set(_WORD_RE.findall(normalized(title)))
+    if any(_binds(span, title_words) for span in present):
+        return True
+    for sentence in split_sentences(text):
+        if states_number(number, sentence):
+            words = set(_WORD_RE.findall(normalized(sentence)))
+            if any(_binds(span, words) for span in present):
+                return True
+    return False
 
 
 def _possessive_segments(words: list[str]) -> list[str]:

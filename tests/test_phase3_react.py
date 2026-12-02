@@ -428,8 +428,8 @@ class ToolSchemasAndFormattersTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             canonical_tool_call("search_passages", {"terms": "x"})
         names = [t["function"]["name"] for t in ALL_TOOLS]
-        self.assertEqual(len(names), 10)
-        self.assertEqual(len(set(names)), 10)
+        self.assertEqual(len(names), 11)
+        self.assertEqual(len(set(names)), 11)
         self.assertIn(SUBMIT_ANSWER_TOOL, ALL_TOOLS)
 
     def test_canonical_tool_call_validation(self):
@@ -519,8 +519,10 @@ class ToolSchemasAndFormattersTests(unittest.TestCase):
     def test_compact_schemas_clean_prompt_and_gap_summarization(self):
         from round2.react_agent import SYSTEM_PROMPT
 
-        self.assertLessEqual(len(SYSTEM_PROMPT), 3100)
-        self.assertLess(len(json.dumps(ALL_TOOLS, separators=(",", ":"))), 7800)
+        # Budget grew for evidence refs, declared outputs (+ `asks` on the five fast-path tools) and the
+        # time policy tool.
+        self.assertLessEqual(len(SYSTEM_PROMPT), 3400)
+        self.assertLess(len(json.dumps(ALL_TOOLS, separators=(",", ":"))), 8700)
         self.assertNotIn("R1, R2", SYSTEM_PROMPT)
         self.assertNotIn("repechage", SYSTEM_PROMPT)
 
@@ -541,9 +543,9 @@ class ToolSchemasAndFormattersTests(unittest.TestCase):
         for tool in ALL_TOOLS:
             definition = tool["function"]
             params = definition["parameters"]
-            if "direct_view" in params["properties"]:
-                self.assertNotIn("direct_view", params.get("required", []))
-                view_tools[definition["name"]] = params["properties"]["direct_view"]["enum"]
+            if "outputs" in params["properties"]:
+                self.assertNotIn("outputs", params.get("required", []))
+                view_tools[definition["name"]] = params["properties"]["outputs"]["items"]["enum"]
         self.assertEqual(set(view_tools), structured_tools)
         self.assertEqual({view for views in view_tools.values() for view in views}, {
             "list", "count", "maximum", "minimum", "nations", "competitors", "series", "winners", "repeat_winners",
@@ -555,8 +557,11 @@ class ToolSchemasAndFormattersTests(unittest.TestCase):
         opted_in, extra = canonical_tool_call("olympic_medals", {**raw_args, "direct_view": "maximum"})
         self.assertEqual(opted_in, normal)
         self.assertEqual(extra["direct_view"], "maximum")
-        with self.assertRaisesRegex(ValueError, "direct_view"):
+        with self.assertRaisesRegex(ValueError, "outputs"):
             canonical_tool_call("olympic_medals", {**raw_args, "direct_view": "film_ratio_max"})
+        declared, declared_extra = canonical_tool_call("olympic_medals", {**raw_args, "outputs": ["maximum", "minimum"]})
+        self.assertEqual(declared, normal)
+        self.assertEqual(declared_extra["outputs"], ["maximum", "minimum"])
 
     def test_direct_extrema_cite_only_winning_groups_and_keep_ties(self):
         rows = [
@@ -615,7 +620,7 @@ class ToolSchemasAndFormattersTests(unittest.TestCase):
         unresolved = [*rows[:2], film("Unknown", "unreported", "$99")]
         self.assertIsNone(try_direct_projection("films", ToolResult(unresolved, coverage), filters=filters))
         # Typed film_filter rejects unfiltered calls; film_list is not a valid direct_view
-        with self.assertRaisesRegex(ValueError, "direct_view"):
+        with self.assertRaisesRegex(ValueError, "outputs"):
             canonical_tool_call("films", {"title": "X", "direct_view": "film_list"})
         self.assertIsNone(try_direct_projection(
             "films", ToolResult(rows, coverage), filters={"direct_view": "film_filter"},
@@ -989,10 +994,10 @@ class ReActAgentTests(unittest.TestCase):
         structured = MagicMock()
         structured.films.return_value = film_res
         turns = [
-            _turn(_tool_call("s0", "submit_answer", {"status": "answered", "answer": 195, "explanation": "mem", "citations": ["Q1759650"], "requested_items": [{"item": "Runtime", "kind": "fact", "established": True, "doc_ids": ["Q1759650"]}]})),
+            _turn(_tool_call("s0", "submit_answer", {"status": "answered", "answer": 195, "explanation": "mem", "requested_items": [{"item": "Runtime", "kind": "fact", "established": True, "value": 195, "support": ["o1.1"]}]})),
             _turn(_tool_call("t1", "films", {"title": "Swades"})),
-            _turn(_tool_call("s1", "submit_answer", {"status": "answered", "answer": 195, "explanation": "fake", "citations": ["FAKE-DOC"], "requested_items": [{"item": "Runtime", "kind": "fact", "established": True, "doc_ids": ["FAKE-DOC"]}]})),
-            _turn(_tool_call("s2", "submit_answer", {"status": "answered", "answer": 195, "explanation": "From Q1759650.", "citations": ["Q1759650"], "requested_items": [{"item": "Runtime", "kind": "fact", "established": True, "doc_ids": ["Q1759650"]}]})),
+            _turn(_tool_call("s1", "submit_answer", {"status": "answered", "answer": 195, "explanation": "fake", "requested_items": [{"item": "Runtime", "kind": "fact", "established": True, "value": 195, "support": ["FAKE-DOC"]}]})),
+            _turn(_tool_call("s2", "submit_answer", {"status": "answered", "answer": 195, "explanation": "From Q1759650.", "requested_items": [{"item": "Runtime", "kind": "fact", "established": True, "value": 195, "support": ["o1.1"]}]})),
         ]
         agent, model = self._make_agent(turns, structured=structured)
         ans = agent.answer("What runtime is Swades?")
@@ -1029,10 +1034,10 @@ class ReActAgentTests(unittest.TestCase):
             ),
             _turn(_tool_call("s1", "submit_answer", {
                 "status": "answered", "answer": ["Bob Holden", "Roger B. Wilson"],
-                "explanation": "Two hops via office_succession.", "citations": ["D-BLUNT", "D-HOLDEN"],
+                "explanation": "Two hops via office_succession.",
                 "requested_items": [
-                    {"item": "Predecessor of Matt Blunt", "kind": "fact", "established": True, "doc_ids": ["D-BLUNT"]},
-                    {"item": "Predecessor of Bob Holden", "kind": "fact", "established": True, "doc_ids": ["D-HOLDEN"]},
+                    {"item": "Predecessor of Matt Blunt", "kind": "fact", "established": True, "value": "Bob Holden", "support": ["o1.1"]},
+                    {"item": "Predecessor of Bob Holden", "kind": "fact", "established": True, "value": "Roger B. Wilson", "support": ["o2.1"]},
                 ],
             })),
         ]
@@ -1186,6 +1191,7 @@ class ReActAgentTests(unittest.TestCase):
                 if msgs[1]["content"] == questions[1]["question"]:
                     arguments["released_from"] = 2000
                     arguments["direct_view"] = "film_filter"
+                    arguments["asks"] = ["films titled Swades released from 2000, with years"]
                 resp.json.return_value = {
                     "usage": {"prompt_tokens": 50, "prompt_cache_hit_tokens": 20, "completion_tokens": 15},
                     "choices": [{"finish_reason": "tool_calls", "message": {
@@ -1202,7 +1208,7 @@ class ReActAgentTests(unittest.TestCase):
                         "role": "assistant", "content": "",
                         "tool_calls": [{"id": "s1", "type": "function", "function": {
                             "name": "submit_answer",
-                            "arguments": '{"status":"answered","answer":195,"explanation":"Swades has runtime 195 minutes.","citations":["Q1759650"],"requested_items":[{"item":"Runtime of Swades","kind":"fact","established":true,"doc_ids":["Q1759650"]}]}',
+                            "arguments": '{"status":"answered","answer":195,"explanation":"Swades has runtime 195 minutes.","requested_items":[{"item":"Runtime of Swades","kind":"fact","established":true,"value":195,"support":["o1.1"]}]}',
                         }}],
                     }}],
                 }
@@ -1254,7 +1260,11 @@ class ReActAgentTests(unittest.TestCase):
         projection, = [step for step in direct["trace"] if step["tool"] == "direct_projection"]
         self.assertTrue(projection["passed"])
         fact, = [step for step in direct["trace"] if step["tool"] == "verified_fact"]
-        self.assertEqual((fact["request"], fact["citations"]), (questions[1]["question"], ["Q1759650"]))
+        self.assertEqual((fact["request"], fact["citations"]),
+                         ("Films matching the requested release window with release years", ["Q1759650"]))
+        self.assertEqual(fact["support"], ["o1.1"])
+        coverage_check, = [step for step in direct["trace"] if step["tool"] == "coverage_check"]
+        self.assertTrue(coverage_check["complete"])
         self.assertEqual(manifest["model_calls"], 3)
         self.assertEqual(manifest["cache_hit_tokens"], 100)
         self.assertEqual(manifest["cache_miss_tokens"], 80)
@@ -1277,10 +1287,10 @@ class ReActAgentTests(unittest.TestCase):
                 "status": "answered",
                 "answer": {"runtime": 120, "camera": None},
                 "explanation": "Runtime 120; camera missing.",
-                "citations": ["Q1"],
                 "requested_items": [
-                    {"item": "Runtime", "kind": "fact", "established": True, "doc_ids": ["Q1"]},
-                    {"item": "Camera", "kind": "fact", "established": False, "doc_ids": []},
+                    {"item": "Runtime", "kind": "fact", "established": True, "value": 120, "support": ["o1.1"]},
+                    # Unsupported on the final turn: dropped, so the status is the more conservative one.
+                    {"item": "Camera", "kind": "fact", "established": True, "value": "Arriflex", "support": ["o1.1"]},
                 ],
             })),
         ], structured=structured, cfg=cfg_2)
@@ -1293,13 +1303,13 @@ class ReActAgentTests(unittest.TestCase):
         agent_abs, model_abs = self._make_agent([
             _turn(_tool_call("f1", "films", {"title": "Film A"})),
             _turn(_tool_call("s_bad", "submit_answer", {
-                "status": "not_in_corpus", "answer": "Not found.", "explanation": "Not in films.", "citations": [],
-                "requested_items": [{"item": "Camera", "kind": "fact", "established": False, "doc_ids": []}],
+                "status": "not_in_corpus", "answer": "Not found.", "explanation": "Not in films.",
+                "requested_items": [{"item": "Camera", "kind": "fact", "established": False, "value": None, "support": []}],
             })),
             _turn(_tool_call("h1", "hipporag_search", {"query": "Film A camera"})),
             _turn(_tool_call("s_ok", "submit_answer", {
-                "status": "not_in_corpus", "answer": "Not found.", "explanation": "Not in corpus.", "citations": [],
-                "requested_items": [{"item": "Camera", "kind": "fact", "established": False, "doc_ids": []}],
+                "status": "not_in_corpus", "answer": "Not found.", "explanation": "Not in corpus.",
+                "requested_items": [{"item": "Camera", "kind": "fact", "established": False, "value": None, "support": []}],
             })),
         ], structured=structured, evidence=evidence)
         ans_abs = agent_abs.answer("What camera?")
@@ -1315,8 +1325,8 @@ class ReActAgentTests(unittest.TestCase):
         agent_cl, _ = self._make_agent([
             _turn(_tool_call("c1", "get_claim_ledger", {"doc_ids": ["D_UA"]})),
             _turn(_tool_call("s1", "submit_answer", {
-                "status": "not_in_corpus", "answer": "Unconfirmed.", "explanation": "Unavailable.", "citations": ["D_UA"],
-                "requested_items": [{"item": "X", "kind": "fact", "established": False, "doc_ids": ["D_UA"]}],
+                "status": "not_in_corpus", "answer": "Unconfirmed.", "explanation": "Unavailable.",
+                "requested_items": [{"item": "X", "kind": "fact", "established": False, "value": None, "support": ["o1.s"]}],
             })),
         ], evidence=evidence_cl)
         self.assertEqual(agent_cl.answer("What was X?")["status"], "not_in_corpus")
@@ -1333,20 +1343,21 @@ class ReActAgentTests(unittest.TestCase):
         agent_gr, model_gr = self._make_agent([
             _turn(_tool_call("f1", "films", {"title": "Film A"})),
             _turn(_tool_call("s_bad", "submit_answer", {
-                "status": "answered", "answer": "John Doe directed it in 9.812 minutes.", "explanation": "Bad.", "citations": ["Q1"],
-                "requested_items": [{"item": "Director", "kind": "fact", "established": True, "doc_ids": ["Q1"]}],
+                "status": "answered", "answer": "John Doe directed it in 9.812 minutes.", "explanation": "Bad.",
+                "requested_items": [{"item": "Director", "kind": "fact", "established": True, "value": "John Doe", "support": ["o1.1"]}],
             })),
             _turn(_tool_call("s_ok", "submit_answer", {
-                "status": "answered", "answer": "Sipho Asante\u2011Mensah directed\u00a0it.", "explanation": "From\u00a0Q1.", "citations": ["Q1"],
-                "requested_items": [{"item": "Director", "kind": "fact", "established": True, "doc_ids": ["Q1"]}],
+                "status": "answered", "answer": "Sipho Asante\u2011Mensah directed\u00a0it.", "explanation": "From\u00a0Q1.",
+                "requested_items": [{"item": "Director", "kind": "fact", "established": True, "value": "Sipho Asante-Mensah", "support": ["o1.1"]}],
             })),
         ], structured=structured)
         ans_gr = agent_gr.answer("Who directed Film A?")
         self.assertEqual(model_gr.chat_turn.call_count, 3)
         self.assertEqual(ans_gr["answer"], "Sipho Asante-Mensah directed it.")
         self.assertEqual(ans_gr["explanation"], "From Q1.")
-        gc_steps = [s for s in ans_gr["trace"] if s["tool"] == "grounding_check"]
-        self.assertEqual([s["passed"] for s in gc_steps], [False])
+        # The fixture trace is shared across the sub-cases above; the last two belong to case 4.
+        gc_steps = [s for s in ans_gr["trace"] if s["tool"] == "validate_answer"]
+        self.assertEqual([s["passed"] for s in gc_steps][-2:], [False, True])
 
     def test_hipporag_linked_claim_ledger_propagates_to_agent_ledger(self):
         evidence = MagicMock()
@@ -1370,8 +1381,7 @@ class ReActAgentTests(unittest.TestCase):
             _turn(_tool_call("h1", "hipporag_search", {"query": "split time"})),
             _turn(_tool_call("s1", "submit_answer", {
                 "status": "not_in_corpus", "answer": "Unconfirmed.", "explanation": "Unavailable.",
-                "citations": ["D_UA"],
-                "requested_items": [{"item": "Split", "kind": "fact", "established": False, "doc_ids": ["D_UA"]}],
+                "requested_items": [{"item": "Split", "kind": "fact", "established": False, "value": None, "support": ["o1.s"]}],
             })),
         ], evidence=evidence)
         ans = agent.answer("What was the split time?")
@@ -1391,13 +1401,13 @@ class ReActAgentTests(unittest.TestCase):
 
         from round2.react_agent import EvidenceLedger
         ledger = EvidenceLedger()
-        obs_missing, _ = agent._execute_tool_call(
+        obs_missing, _, _ = agent._execute_tool_call(
             "olympic_events", '{"mode":"list","year":2020,"season":"Summer","sport":"wrestling"}', ledger,
         )
         self.assertIn("catalog_note", obs_missing)
         self.assertIn("[2020]", obs_missing["catalog_note"])
 
-        obs_present, _ = agent._execute_tool_call(
+        obs_present, _, _ = agent._execute_tool_call(
             "olympic_events", '{"mode":"list","year":2024,"season":"Summer","sport":"wrestling"}', ledger,
         )
         self.assertNotIn("catalog_note", obs_present)
@@ -1420,13 +1430,11 @@ class ReActAgentTests(unittest.TestCase):
             _turn(_tool_call("c1", "get_claim_ledger", {"doc_ids": ["D_PRE"], "mode": "valid_at", "at": "2029-01-25T00:00:00+00:00"})),
             _turn(_tool_call("s_bad", "submit_answer", {
                 "status": "answered", "answer": "Denmark.", "explanation": "From D_PRE.",
-                "citations": ["D_PRE", "D_POST"],
-                "requested_items": [{"item": "Nationality", "kind": "fact", "established": True, "doc_ids": ["D_PRE", "D_POST"]}],
+                "requested_items": [{"item": "Nationality", "kind": "fact", "established": True, "value": "Denmark", "support": ["o1.1", "D_POST"]}],
             })),
             _turn(_tool_call("s_ok", "submit_answer", {
                 "status": "answered", "answer": "Denmark.", "explanation": "From D_PRE.",
-                "citations": ["D_PRE"],
-                "requested_items": [{"item": "Nationality", "kind": "fact", "established": True, "doc_ids": ["D_PRE"]}],
+                "requested_items": [{"item": "Nationality", "kind": "fact", "established": True, "value": "Denmark", "support": ["o1.1"]}],
             })),
         ], evidence=evidence)
         # Seed D_POST in seen_doc_ids as if an earlier hipporag_search saw it
@@ -1477,10 +1485,10 @@ class ReActAgentTests(unittest.TestCase):
         from round2.react_agent import EvidenceLedger
         agent_t, _ = self._make_agent([], evidence=ev_trunc)
         ledger = EvidenceLedger()
-        obs_h, _ = agent_t._execute_tool_call("hipporag_search", '{"query":"Romankov"}', ledger)
+        obs_h, _, _ = agent_t._execute_tool_call("hipporag_search", '{"query":"Romankov"}', ledger)
         self.assertTrue(obs_h["rows"][0].get("text_truncated"))
         self.assertNotIn("P_TRUNC", ledger.shown_passage_ids)
-        obs_d, _ = agent_t._execute_tool_call("document_passages", '{"doc_id":"D_TRUNC"}', ledger)
+        obs_d, _, _ = agent_t._execute_tool_call("document_passages", '{"doc_id":"D_TRUNC"}', ledger)
         self.assertIn("caused by the Soviet boycott", obs_d["rows"][0].get("text", ""))
         self.assertIn("P_TRUNC", ledger.shown_passage_ids)
 
@@ -1514,7 +1522,215 @@ class ReActAgentTests(unittest.TestCase):
         )
         agent_f, _ = self._make_agent([], structured=st_empty, evidence=ev_lex)
         ledger_f = EvidenceLedger()
-        obs_f, _ = agent_f._execute_tool_call("films", '{"title":"Cocoon"}', ledger_f)
+        obs_f, _, _ = agent_f._execute_tool_call("films", '{"title":"Cocoon"}', ledger_f)
         self.assertIn("indirect_film_mentions", obs_f)
-        self.assertIn("Q487090", ledger_f.seen_doc_ids)
+        self.assertIn("Q487090", ledger_f.registry.docs())
         self.assertTrue(ledger_f.has_evidence)
+
+
+class AgentLoopTuningTests(unittest.TestCase):
+    """v3.7.1: claimed status, answer-JSON repair, identical resubmission, time-policy grounding, fast path."""
+
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.dir = Path(temp.name)
+        self.trace = TraceRecorder("unit-tuning", self.dir / "requests.jsonl", max_graph_calls=10)
+        self.cfg = ModelSettings("m", "https://example.invalid/v1", "k", 15, 10, 10, 0, 30, max_agent_turns=5)
+        self.film = ToolResult(
+            [{"id": "Q1", "doc_id": "Q1", "name": "Film A", "runtime": 120, "release_raw": "2001",
+              "country": "India", "language": "Hindi", "credits": [], "money": [], "references": [{"doc_id": "Q1"}]}],
+            Coverage({}, "film", 1, 1, 1, "fixture"),
+        )
+
+    def _agent(self, turns, *, structured=None, evidence=None, cfg=None):
+        model = Model(cfg or self.cfg, self.trace)
+        model.chat_turn = MagicMock(side_effect=turns)
+        if structured is None:
+            structured = MagicMock()
+            structured.films.return_value = self.film
+        return ReActAgent(None, self.trace, model, structured=structured, evidence=evidence or MagicMock()), model
+
+    @staticmethod
+    def _steps(ans, tool):
+        return [s for s in ans["trace"] if s["tool"] == tool]
+
+    def test_claimed_not_in_corpus_stands_beside_an_established_premise(self):
+        evidence = MagicMock()
+        evidence.hipporag_search.return_value = ToolResult(
+            [{"passage_id": "P1", "doc_id": "D1", "title": "Entry list", "document_kind": "event", "section": "body",
+              "text": "2 registered athletes did not start; the list does not name them.",
+              "references": [{"doc_id": "D1"}]}],
+            Coverage({"query": "q"}, "passage", 1, 1, 1, "ok"),
+            {"vector_seeds": 1, "lexical_seeds": 0, "ppr_candidates": 1, "bridge_entities": []},
+        )
+        agent, model = self._agent([
+            _turn(_tool_call("h1", "hipporag_search", {"query": "registered did not start"})),
+            _turn(_tool_call("s1", "submit_answer", {
+                "status": "not_in_corpus", "answer": "The corpus does not name them.", "explanation": "Unnamed.",
+                "requested_items": [
+                    {"item": "Names of the two non-starters", "kind": "fact", "established": False, "value": None,
+                     "support": ["o1.1"]},
+                    {"item": "Number of non-starters", "kind": "fact", "established": True, "value": "2",
+                     "support": ["o1.1"]},
+                ],
+            })),
+        ], evidence=evidence)
+        ans = agent.answer("Which two athletes registered but did not start?")
+        self.assertEqual((ans["status"], model.chat_turn.call_count), ("not_in_corpus", 2))
+        self.assertEqual(ans["citations"], ["D1"])
+        step, = self._steps(ans, "validate_answer")
+        self.assertEqual((step["claimed_status"], step["derived_status"], step["status"]),
+                         ("not_in_corpus", "partial", "not_in_corpus"))
+        self.assertFalse(self._steps(ans, "submit_rejected"))
+
+    def test_claimed_answer_without_established_asked_item_takes_derived_status(self):
+        evidence = MagicMock()
+        evidence.hipporag_search.return_value = ToolResult([], Coverage({"query": "q"}, "passage", 0, 0, 0, "empty"))
+        agent, _ = self._agent([
+            _turn(_tool_call("f1", "films", {"title": "Film A"})),
+            _turn(_tool_call("h1", "hipporag_search", {"query": "Film A camera"})),
+            _turn(_tool_call("s1", "submit_answer", {
+                "status": "partial", "answer": "Unknown.", "explanation": "No camera.",
+                "requested_items": [{"item": "Camera", "kind": "fact", "established": False, "value": None,
+                                     "support": []}],
+            })),
+        ], evidence=evidence)
+        ans = agent.answer("What camera shot Film A?")
+        self.assertEqual(ans["status"], "not_in_corpus")
+
+    def test_dropped_items_make_the_status_conservative(self):
+        cfg = replace(self.cfg, max_agent_turns=2)
+        agent, _ = self._agent([
+            _turn(_tool_call("f1", "films", {"title": "Film A"})),
+            _turn(_tool_call("s1", "submit_answer", {
+                "status": "not_in_corpus", "answer": "Runtime 120.", "explanation": "Runtime only.",
+                "requested_items": [
+                    {"item": "Runtime", "kind": "fact", "established": True, "value": 120, "support": ["o1.1"]},
+                    {"item": "Camera", "kind": "fact", "established": True, "value": "Arriflex", "support": ["o1.1"]},
+                ],
+            })),
+        ], cfg=cfg)
+        ans = agent.answer("Runtime and camera of Film A?")
+        # derived 'partial' (one item dropped) vs claimed 'not_in_corpus': the more conservative.
+        self.assertEqual(ans["status"], "not_in_corpus")
+        step, = self._steps(ans, "validate_answer")
+        self.assertTrue(step["final"] and step["rebuilt"])
+
+    def test_unparsable_answer_value_is_blanked_and_rebuilt_from_items(self):
+        items = json.dumps([{"item": "Runtime", "kind": "fact", "established": True, "value": 120,
+                             "support": ["o1.1"]}])
+        raw = ('{"status": "answered", "answer": 120 minutes (per the film record), "explanation": "From Q1.", '
+               f'"requested_items": {items}}}')
+        agent, model = self._agent([
+            _turn(_tool_call("f1", "films", {"title": "Film A"})),
+            _turn(ToolCall(id="s1", name="submit_answer", arguments_raw=raw)),
+        ])
+        ans = agent.answer("What is the runtime of Film A?")
+        self.assertEqual((ans["status"], ans["answer"], ans["citations"]), ("answered", "- Runtime: 120", ["Q1"]))
+        self.assertEqual(model.chat_turn.call_count, 2)
+        step, = self._steps(ans, "validate_answer")
+        self.assertTrue(step["answer_unparsed"])
+        self.assertEqual(step["answer_unparsed_span"], "120 minutes (per the film record)")
+
+    def test_unrepairable_submit_json_logs_the_raw_arguments(self):
+        raw = '{"status": "answered", "answer": 120 minutes'
+        ok = {"status": "answered", "answer": "120", "explanation": "From Q1.",
+              "requested_items": [{"item": "Runtime", "kind": "fact", "established": True, "value": 120,
+                                   "support": ["o1.1"]}]}
+        agent, _ = self._agent([
+            _turn(_tool_call("f1", "films", {"title": "Film A"})),
+            _turn(ToolCall(id="s1", name="submit_answer", arguments_raw=raw)),
+            _turn(_tool_call("s2", "submit_answer", ok)),
+        ])
+        ans = agent.answer("What is the runtime of Film A?")
+        self.assertEqual(ans["status"], "answered")
+        rejected, = self._steps(ans, "submit_rejected")
+        self.assertTrue(rejected["reason"].startswith("Invalid JSON for submit_answer"))
+        self.assertEqual(rejected["arguments_head"], raw)
+
+    def test_identical_resubmission_is_the_final_chance(self):
+        bad = _tool_call("s1", "submit_answer", {
+            "status": "answered", "answer": "John Doe directed it.", "explanation": "Bad.",
+            "requested_items": [
+                {"item": "Runtime", "kind": "fact", "established": True, "value": 120, "support": ["o1.1"]},
+                {"item": "Director", "kind": "fact", "established": True, "value": "John Doe", "support": ["o1.1"]},
+            ],
+        })
+        agent, model = self._agent([_turn(_tool_call("f1", "films", {"title": "Film A"})), _turn(bad), _turn(bad)])
+        ans = agent.answer("Runtime and director of Film A?")
+        self.assertEqual(model.chat_turn.call_count, 3)
+        self.assertEqual(ans["status"], "partial")
+        self.assertEqual([s["final"] for s in self._steps(ans, "validate_answer")], [False, True])
+
+    def test_time_policy_needs_its_year_in_the_question_or_the_evidence(self):
+        evidence = MagicMock()
+        evidence.time_policy = None
+        evidence.hipporag_search.return_value = ToolResult(
+            [{"passage_id": "P1", "doc_id": "D1", "title": "Blog", "document_kind": "event", "section": "body",
+              "text": "Posted July 25, 2028: the jury result stands.", "references": [{"doc_id": "D1"}]}],
+            Coverage({"query": "q"}, "passage", 1, 1, 1, "ok"),
+            {"vector_seeds": 1, "lexical_seeds": 0, "ppr_candidates": 1, "bridge_entities": []},
+        )
+        evidence.get_claim_ledger.return_value = ToolResult(
+            [], Coverage({}, "claim", 0, 0, 0, "fixture"),
+            {"mode": "known_by", "at": "2024-07-24T23:59:59+00:00", "verdicts": [], "events": [], "people": [],
+             "documents": []},
+        )
+        agent, _ = self._agent([], evidence=evidence)
+        question = "A blog published on July 24 lists her third. Does that supersede the jury's result?"
+
+        ledger = agent._new_ledger(question)
+        refused = agent._set_policy('{"mode":"known_by","at":"2024-07-24T23:59:59+00:00"}', ledger, [])
+        self.assertIn("names no instant in 2024", refused["error"])
+        self.assertIsNone(ledger.policy)
+        # A dated ledger call runs with its own mode/at but does not become the question's policy,
+        # and its echoed `at` does not ground a later policy.
+        obs, _, _ = agent._execute_tool_call(
+            "get_claim_ledger", json.dumps({"doc_ids": ["D1"], "mode": "known_by", "at": "2024-07-24T23:59:59+00:00"}),
+            ledger)
+        self.assertIsNone(ledger.policy)
+        self.assertIn("no time policy was set", obs["policy_note"])
+        self.assertEqual(evidence.get_claim_ledger.call_args.kwargs.get("mode"), "known_by")
+        self.assertIn("error", agent._set_policy('{"mode":"known_by","at":"2024-07-24T23:59:59+00:00"}', ledger, []))
+        # Once the evidence shows a 2028 date, a 2028 instant is grounded.
+        agent._execute_tool_call("hipporag_search", json.dumps({"query": "blog jury"}), ledger)
+        installed = agent._set_policy('{"mode":"known_by","at":"2028-07-25T06:59:59+00:00"}', ledger, [])
+        self.assertNotIn("error", installed)
+        self.assertEqual(ledger.policy.at[:4], "2028")
+        errors = [s for s in self.trace.steps if s["tool"] == "tool_error" and s.get("error") == "UngroundedInstant"]
+        self.assertEqual([bool(s.get("implicit")) for s in errors], [False, True, False])
+
+        dated = agent._new_ledger("As of July 2, 2028, what was the venue?")
+        self.assertNotIn("error", agent._set_policy('{"mode":"known_by","at":"2028-07-02T00:00:00+00:00"}', dated, []))
+        self.assertIsNotNone(dated.policy)
+
+    def test_fast_path_runs_after_a_failed_first_call(self):
+        film_rows = [
+            {"id": "F1", "doc_id": "D_F1", "name": "Splash", "release_raw": "1984-03-09", "runtime": 111,
+             "country": "US", "language": "en",
+             "credits": [{"person_id": "P_RH", "role": "director", "name": "Ron Howard", "state": "reported",
+                          "references": [{"doc_id": "D_F1"}]}],
+             "money": [], "references": [{"doc_id": "D_F1"}]},
+            {"id": "F2", "doc_id": "D_F2", "name": "Apollo 13", "release_raw": "1995-06-30", "runtime": 140,
+             "country": "US", "language": "en",
+             "credits": [{"person_id": "P_RH", "role": "director", "name": "Ron Howard", "state": "reported",
+                          "references": [{"doc_id": "D_F2"}]}],
+             "money": [], "references": [{"doc_id": "D_F2"}]},
+        ]
+        result = ToolResult(film_rows, Coverage({"name_key": "ron howard", "role": "director"}, "film", 2, 2, 2, "ok"))
+        structured = MagicMock()
+        structured.films.side_effect = lambda **_: self.trace.graph_call(
+            "round2_films", {}, lambda: result, row_count=lambda r: len(r.rows))
+        good = {"person_name": "Ron Howard", "role": "director", "released_to": 1994,
+                "outputs": ["film_filter"], "asks": ["Ron Howard films released by 1994, with years"]}
+        agent, model = self._agent([
+            _turn(_tool_call("bad", "films", {**good, "bogus_argument": 1})),
+            _turn(_tool_call("good", "films", good)),
+        ], structured=structured)
+        ans = agent.answer("Which films directed by Ron Howard were released by 1994?")
+        self.assertEqual(model.chat_turn.call_count, 2)
+        self.assertEqual((ans["status"], ans["answer"]), ("answered", [{"title": "Splash", "year": 1984}]))
+        error, = self._steps(ans, "tool_error")
+        self.assertIn("bogus_argument", error["message"])
+        self.assertEqual(self._steps(ans, "verify_answer")[0]["turns"], 2)

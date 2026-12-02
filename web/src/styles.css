@@ -1539,6 +1539,103 @@ kbd {
   word-break: break-word;
 }
 
+/* v3.7 check steps: validator, rejected submissions, time policy, coverage, graph cache. */
+.trace-row.is-ok .trace-pip {
+  background: var(--ok);
+}
+.trace-row.is-expandable .trace-row-main {
+  cursor: pointer;
+}
+.trace-row.is-expandable .trace-row-main:hover {
+  background: var(--raise);
+}
+.chip-state {
+  gap: 4px;
+  font-size: 10.5px;
+  padding: 0 7px;
+  font-weight: 600;
+}
+.chip-ok {
+  color: var(--ok);
+  border-color: color-mix(in oklab, var(--ok) 40%, transparent);
+  background: color-mix(in oklab, var(--ok) 12%, transparent);
+}
+.chip-warn {
+  color: var(--warn);
+  border-color: color-mix(in oklab, var(--warn) 40%, transparent);
+  background: color-mix(in oklab, var(--warn) 12%, transparent);
+}
+.chip-fail {
+  color: var(--danger);
+  border-color: color-mix(in oklab, var(--danger) 40%, transparent);
+  background: color-mix(in oklab, var(--danger) 12%, transparent);
+}
+.trace-checks {
+  list-style: none;
+  margin: 0 0 4px;
+  padding: 0;
+  display: grid;
+  gap: 3px;
+}
+.trace-checks li {
+  display: grid;
+  grid-template-columns: 16px 1fr;
+  gap: 6px;
+  align-items: baseline;
+  color: var(--soft);
+}
+.trace-check-icon {
+  font-size: 10.5px;
+  font-weight: 700;
+}
+.trace-checks li.is-ok .trace-check-icon {
+  color: var(--ok);
+}
+.trace-checks li.is-bad .trace-check-icon {
+  color: var(--danger);
+}
+.trace-kv {
+  margin: 0;
+  display: grid;
+  gap: 2px;
+}
+.trace-kv-row {
+  display: grid;
+  grid-template-columns: 128px 1fr;
+  gap: 8px;
+}
+.trace-kv dt {
+  color: var(--muted);
+}
+.trace-kv dd {
+  margin: 0;
+  word-break: break-word;
+}
+.answer-flag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--hair-2);
+  background: var(--raise);
+  color: var(--soft);
+  white-space: nowrap;
+}
+.flag-time {
+  color: var(--node-la28);
+  border-color: color-mix(in oklab, var(--node-la28) 35%, transparent);
+}
+.flag-ok {
+  color: var(--ok);
+  border-color: color-mix(in oklab, var(--ok) 35%, transparent);
+}
+.flag-warn {
+  color: var(--warn);
+  border-color: color-mix(in oklab, var(--warn) 35%, transparent);
+}
+
 /* ------------------------------------------------------------------ pages */
 
 .page {

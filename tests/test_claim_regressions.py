@@ -122,15 +122,15 @@ class ClaimRegressions(unittest.TestCase):
                 "status": "not_in_corpus",
                 "answer": "Reserve names are anonymous and unavailable.",
                 "explanation": "The registration record states the two reserve entries are anonymous slots.",
-                "citations": ["jury", "register"],
-                "requested_items": [{"item": "Entrants who scratched", "kind": "fact", "established": False, "doc_ids": ["register"]}],
+                "requested_items": [{"item": "Entrants who scratched", "kind": "fact", "established": False, "value": None, "support": ["o1.s"]}],
             })),
         ])
         ans = ReActAgent(None, self.trace, model, structured=MagicMock(), evidence=evidence).answer(
             "Name the entrants who scratched before the spring meet."
         )
         self.assertEqual(ans["status"], "not_in_corpus")
-        self.assertEqual(ans["citations"], ["jury", "register"])
+        # Only the verdict that states the names are unavailable is cited, not the starter counts.
+        self.assertEqual(ans["citations"], ["register"])
 
     def test_relationship_cannot_be_inferred_from_distinct_athletes_or_ids(self):
         rows = [
@@ -146,7 +146,9 @@ class ClaimRegressions(unittest.TestCase):
         self.assertIsNone(rel["value_text"])
         self.assertEqual(rel["supporting_doc_ids"], ["delegation", "register"])
 
-    def test_partial_claim_resolution_rejects_answered_when_evidence_claim_unsupported(self):
+    def test_optimistic_claimed_status_yields_to_items_without_rejection(self):
+        # v3.7: code no longer rejects a claimed status that differs from the items (no extra turn);
+        # the status is the more conservative of claimed and item-derived.
         rows = [
             claim("register", "entry_count", "26", source_class="official_record"),
             claim("register", "reserve_names", None, source_class="official_record", modality="unavailable"),
@@ -165,20 +167,9 @@ class ClaimRegressions(unittest.TestCase):
                 "status": "answered",
                 "answer": "26 entered.",
                 "explanation": "Entry count is 26, reserve names unavailable.",
-                "citations": ["register"],
                 "requested_items": [
-                    {"item": "Entry count", "kind": "fact", "established": True, "doc_ids": ["register"]},
-                    {"item": "Reserve names", "kind": "fact", "established": False, "doc_ids": ["register"]},
-                ],
-            })),
-            _turn(_tc("s2", "submit_answer", {
-                "status": "partial",
-                "answer": {"entry_count": 26, "reserve_names": None},
-                "explanation": "26 entered; reserve names are unavailable.",
-                "citations": ["register"],
-                "requested_items": [
-                    {"item": "Entry count", "kind": "fact", "established": True, "doc_ids": ["register"]},
-                    {"item": "Reserve names", "kind": "fact", "established": False, "doc_ids": ["register"]},
+                    {"item": "Entry count", "kind": "fact", "established": True, "value": "26", "support": ["o1.1"]},
+                    {"item": "Reserve names", "kind": "fact", "established": False, "value": None, "support": ["o1.2"]},
                 ],
             })),
         ])
@@ -187,7 +178,10 @@ class ClaimRegressions(unittest.TestCase):
         )
         self.assertEqual(ans["status"], "partial")
         self.assertEqual(ans["citations"], ["register"])
-        self.assertEqual(model.chat_turn.call_count, 3)
+        self.assertEqual(model.chat_turn.call_count, 2)
+        step = next(s for s in ans["trace"] if s["tool"] == "validate_answer")
+        self.assertEqual((step["claimed_status"], step["derived_status"], step["status"]),
+                         ("answered", "partial", "partial"))
 
     def test_revision_with_supersedes_and_later_blog_repeats(self):
         draft = claim(

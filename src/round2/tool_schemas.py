@@ -68,8 +68,11 @@ _VALID_DOC_KINDS = sorted(k for k in VALID_DOCUMENT_KINDS if k)
 
 def _direct_view_schema(*methods: str, description: str) -> dict[str, Any]:
     return {
-        "type": "string",
-        "enum": list(dict.fromkeys(view for method in methods for view in DIRECT_VIEWS[method])),
+        "type": "array",
+        "items": {
+            "type": "string",
+            "enum": list(dict.fromkeys(view for method in methods for view in DIRECT_VIEWS[method])),
+        },
         "description": description,
     }
 
@@ -77,25 +80,28 @@ def _direct_view_schema(*methods: str, description: str) -> dict[str, Any]:
 _DIRECT_VIEW_SCHEMAS = {
     "olympic_events": _direct_view_schema(
         "events", "event_counts", "event_extrema", "series_trend",
-        description="mode=trend+metric: series (all editions+min/max extrema); mode=extrema+metric: maximum/minimum; mode=list/counts: list/count/nations/competitors (flat/single without extrema).",
+        description="trend: series (per edition), maximum/minimum (edition+value, ties); extrema: maximum/minimum (event+value, ties); list: event names; count: how many events; nations/competitors: per-event figure.",
     ),
     "olympic_medals": _direct_view_schema(
         "medal_results", "medal_counts",
-        description="mode=results: winners (default gold), repeat_winners (multi-Games same event), athlete_counts; mode=counts: maximum/minimum (top/bottom NOC+ties), count (all NOCs), nations (distinct NOCs).",
+        description="results: winners, repeat_winners, athlete_counts; counts: maximum/minimum (which NOC won most/fewest and how many, ties), nations (how many different NOCs won, which), count (every NOC's tally).",
     ),
     "athlete_results": _direct_view_schema(
         "athlete_results",
-        description="athlete_career: medals+counts in scope.",
+        description="[athlete_career]: medals+counts in scope.",
     ),
     "films": _direct_view_schema(
         "films",
-        description="film_filter: titles+years matching release/gross_under/over_multiple; film_ratio_max: max gross/budget.",
+        description="film_filter: titles+years matching release/gross filters; film_ratio_max: max gross/budget.",
     ),
     "office_succession": _direct_view_schema(
         "office_succession",
-        description="service_duration, predecessors, successors (hops=1..2), or holders (with year).",
+        description="service_duration, predecessors, successors (hops=1..2), holders (with year).",
     ),
 }
+# Required with `outputs` (explained once in the system prompt): every distinct result the question
+# requests, in order, as short phrases; outputs[i] answers asks[i].
+_ASKS_SCHEMA: dict[str, Any] = {"type": "array", "items": {"type": "string"}}
 
 TIGERGRAPH_TOOLS: list[dict[str, Any]] = [
     _tool_def(
@@ -109,7 +115,8 @@ TIGERGRAPH_TOOLS: list[dict[str, Any]] = [
             "by": {"type": "string", "enum": list(EVENT_GROUPS)},
             "metric": {"type": "string", "enum": ["competitors", "nations", "teams"]},
             "unit": {"type": "string"},
-            "direct_view": _DIRECT_VIEW_SCHEMAS["olympic_events"],
+            "outputs": _DIRECT_VIEW_SCHEMAS["olympic_events"],
+            "asks": _ASKS_SCHEMA,
         },
     ),
     _tool_def(
@@ -125,7 +132,8 @@ TIGERGRAPH_TOOLS: list[dict[str, Any]] = [
             "color": {"type": "string", "enum": [*COLORS]},
             "noc": {"type": "string"},
             "min_count": {"type": "integer"},
-            "direct_view": _DIRECT_VIEW_SCHEMAS["olympic_medals"],
+            "outputs": _DIRECT_VIEW_SCHEMAS["olympic_medals"],
+            "asks": _ASKS_SCHEMA,
         },
     ),
     _tool_def(
@@ -138,7 +146,8 @@ TIGERGRAPH_TOOLS: list[dict[str, Any]] = [
             **_EDITION_BASE,
             **_EVENT_FILTER_SCOPE,
             "synthetic": _ID_SCOPE["synthetic"],
-            "direct_view": _DIRECT_VIEW_SCHEMAS["athlete_results"],
+            "outputs": _DIRECT_VIEW_SCHEMAS["athlete_results"],
+            "asks": _ASKS_SCHEMA,
         },
     ),
     _tool_def(
@@ -156,7 +165,8 @@ TIGERGRAPH_TOOLS: list[dict[str, Any]] = [
             "released_to": {"type": "integer"},
             "gross_under_multiple": {"type": "number"},
             "gross_over_multiple": {"type": "number"},
-            "direct_view": _DIRECT_VIEW_SCHEMAS["films"],
+            "outputs": _DIRECT_VIEW_SCHEMAS["films"],
+            "asks": _ASKS_SCHEMA,
         },
     ),
     _tool_def(
@@ -169,7 +179,8 @@ TIGERGRAPH_TOOLS: list[dict[str, Any]] = [
             "office_id": {"type": "string"},
             "hops": {"type": "integer", "enum": [1, 2]},
             "year": {"type": "integer"},
-            "direct_view": _DIRECT_VIEW_SCHEMAS["office_succession"],
+            "outputs": _DIRECT_VIEW_SCHEMAS["office_succession"],
+            "asks": _ASKS_SCHEMA,
         },
     ),
     _tool_def(
@@ -230,34 +241,53 @@ TIGERGRAPH_TOOLS: list[dict[str, Any]] = [
 
 SUBMIT_ANSWER_TOOL: dict[str, Any] = _tool_def(
     "submit_answer",
-    "Submit final answer.",
+    "Submit final answer; each value cites the refs that state it.",
     {
         "status": {"type": "string", "enum": ["answered", "partial", "not_in_corpus"]},
-        "answer": {},
+        "answer": {"description": "text or JSON"},
         "explanation": {"type": "string"},
-        "citations": {"type": "array", "items": {"type": "string"}},
         "requested_items": {
             "type": "array",
             "items": {
                 "type": "object",
                 "properties": {
                     "item": {"type": "string"},
-                    "kind": {"type": "string", "enum": ["fact", "verdict"]},
+                    "kind": {"type": "string", "enum": ["fact", "verdict", "context"]},
                     "established": {"type": "boolean"},
-                    "doc_ids": {"type": "array", "items": {"type": "string"}},
+                    "value": {},
+                    "support": {"type": "array", "items": {"type": "string"}},
+                    "computation": {
+                        "type": "object",
+                        "properties": {
+                            "op": {"type": "string", "enum": ["count", "sum", "min", "max", "mean", "difference", "ratio"]},
+                            "field": {"type": "string"},
+                            "operands": {"type": "array", "items": {"type": "string"}},
+                        },
+                        "required": ["op"],
+                    },
                 },
-                "required": ["item", "kind", "established", "doc_ids"],
-                "additionalProperties": False,
+                "required": ["item", "kind", "established", "value", "support"],
             },
         },
     },
-    required=["status", "answer", "explanation", "citations", "requested_items"],
+    required=["status", "answer", "explanation", "requested_items"],
 )
 
-ALL_TOOLS: list[dict[str, Any]] = [*TIGERGRAPH_TOOLS, SUBMIT_ANSWER_TOOL]
+TIME_POLICY_TOOL: dict[str, Any] = _tool_def(
+    "set_time_policy",
+    "Hide every source not available at an instant.",
+    {
+        "mode": {"type": "string", "enum": ["known_by", "valid_at"]},
+        "at": {"type": "string", "description": "ISO 8601 with UTC offset"},
+    },
+    required=["mode", "at"],
+)
+
+ALL_TOOLS: list[dict[str, Any]] = [*TIGERGRAPH_TOOLS, TIME_POLICY_TOOL, SUBMIT_ANSWER_TOOL]
 TIGERGRAPH_TOOL_NAMES: frozenset[str] = frozenset(t["function"]["name"] for t in TIGERGRAPH_TOOLS)
 _TOOL_ALLOWED_KEYS: dict[str, frozenset[str]] = {
     t["function"]["name"]: frozenset(t["function"]["parameters"]["properties"])
+    | ({"direct_view", "asks"} if "outputs" in t["function"]["parameters"]["properties"] else set())
     for t in TIGERGRAPH_TOOLS
 }
 
@@ -370,7 +400,8 @@ def canonical_tool_call(name: str, raw_args: dict[str, Any]) -> tuple[dict[str, 
                 raise ValueError("noc and min_count are only supported for olympic_medals mode='results'.")
         scope = _build_scope(raw_args)
         color = _check_color(raw_args.get("color", ""))
-        if raw_args.get("direct_view") == "repeat_winners" and not color:
+        declared = raw_args.get("outputs") if isinstance(raw_args.get("outputs"), list) else [raw_args.get("direct_view")]
+        if "repeat_winners" in declared and not color:
             color = "gold"
         tg_args = {
             "mode": mode,
@@ -545,12 +576,27 @@ def canonical_tool_call(name: str, raw_args: dict[str, Any]) -> tuple[dict[str, 
         tg_args = {"doc_id": doc_id.strip()}
         extra = {"offset": offset, "limit": limit}
 
-    direct_view = raw_args.get("direct_view")
-    if direct_view is not None:
-        views = _DIRECT_VIEW_SCHEMAS[name]["enum"]
-        if not isinstance(direct_view, str) or direct_view not in views:
-            raise ValueError(f"direct_view for {name} must be one of {', '.join(views)}.")
-        extra["direct_view"] = direct_view
+    outputs = raw_args.get("outputs")
+    if outputs is None and raw_args.get("direct_view") is not None:
+        outputs = [raw_args["direct_view"]]
+    if outputs is not None:
+        views = _DIRECT_VIEW_SCHEMAS[name]["items"]["enum"]
+        if (
+            not isinstance(outputs, list)
+            or not outputs
+            or any(not isinstance(v, str) or v not in views for v in outputs)
+        ):
+            raise ValueError(f"outputs for {name} must be a nonempty list drawn from {', '.join(views)}.")
+        declared = list(dict.fromkeys(outputs))
+        extra["outputs"] = declared
+        extra["direct_view"] = declared[0]
+    asks = raw_args.get("asks")
+    if isinstance(asks, str):
+        asks = [asks]
+    if asks is not None and asks != []:
+        if not isinstance(asks, list) or any(not isinstance(a, str) or not a.strip() for a in asks):
+            raise ValueError("asks must be a list of short phrases, one per result the question requests.")
+        extra["asks"] = [a.strip() for a in asks]
     return tg_args, extra
 
 
@@ -1156,6 +1202,8 @@ def format_tool_observation(
                 "event_format": r["event_format"],
                 "color": r["color"],
                 "nocs": sorted({rec.get("noc_code", "") for rec in r.get("recipients", ()) if rec.get("noc_code")}),
+                # Same-name athletes are told apart by id (summary.people lists each id once).
+                "person_ids": sorted({rec["person_id"] for rec in r.get("recipients", ()) if rec.get("person_id")}),
                 "doc_ids": _row_docs(r),
             }
             for r in filtered_rows

@@ -278,6 +278,41 @@ def build_graph(documents: list[Any]) -> tuple[dict[str, Any], dict[str, str], d
 # --------------------------------------------------------------------------------------------
 
 
+# Trace steps added in v3.7. The app reads validate_answer items/passed/rebuilt/dropped_*,
+# submit_rejected reason, set/apply_time_policy mode/at/implicit/policy/withheld_docs,
+# coverage_check outputs/asks/gaps/complete/editions_*, graph_cache_hit query/rows. v3.6 runs have
+# none of them; every field is optional in the app.
+V37_STEPS = ("validate_answer", "submit_rejected", "set_time_policy", "apply_time_policy", "coverage_check",
+             "graph_cache_hit")
+V37_LIST_FIELDS = ("items", "answer_problems", "withheld_docs", "excluded_docs", "outputs", "asks", "gaps",
+                   "dropped", "dropped_items", "dropped_sentences", "dropped_explanation_sentences")
+
+
+def trace_steps(trace: Any) -> list[dict[str, Any]]:
+    """Keep every field of every step; default only what the app indexes on (step, tool, tigergraph,
+    ms), and drop null list fields of the v3.7 steps so the app's fallbacks apply."""
+    steps: list[dict[str, Any]] = []
+    for index, step in enumerate(trace if isinstance(trace, list) else (), start=1):
+        if not isinstance(step, dict):
+            continue
+        out = dict(step)
+        out["step"] = step.get("step", index)
+        out["tool"] = str(step.get("tool") or "unknown")
+        out["tigergraph"] = bool(step.get("tigergraph"))
+        out["ms"] = step["ms"] if isinstance(step.get("ms"), (int, float)) else 0
+        if out["tool"] in V37_STEPS:
+            for key in V37_LIST_FIELDS:
+                if key in out and not isinstance(out[key], list):
+                    if out[key] is None:
+                        del out[key]
+                    else:
+                        out[key] = [out[key]]
+            if "items" in out:
+                out["items"] = [item for item in out["items"] if isinstance(item, dict)]
+        steps.append(out)
+    return steps
+
+
 def export_runs(titles: dict[str, str]) -> dict[str, Any]:
     public_q = {r["qid"]: r for r in read_jsonl(RESOURCES / "questions_public.jsonl")}
     hidden_q = {r["qid"]: r for r in read_jsonl(RESOURCES / "questions_hidden.jsonl")}
@@ -298,9 +333,16 @@ def export_runs(titles: dict[str, str]) -> dict[str, Any]:
             continue
         run = json.loads(run_path.read_text()) if run_path.is_file() else {}
         rows = []
+        new_steps: dict[str, int] = defaultdict(int)
         for row in read_jsonl(answers_path):
             q = questions.get(row["qid"], {})
-            out = {**row, "question": q.get("question", "")}
+            trace = trace_steps(row.get("trace"))
+            for step in trace:
+                if step["tool"] in V37_STEPS:
+                    new_steps[step["tool"]] += 1
+            out = {**row, "question": q.get("question", ""), "trace": trace,
+                   "citations": row.get("citations") or [], "input_tokens": row.get("input_tokens") or 0,
+                   "output_tokens": row.get("output_tokens") or 0, "latency_ms": row.get("latency_ms") or 0}
             if split == "public":
                 out["gold"] = {k: q.get(k) for k in ("status", "answer", "note", "gold_doc_ids")}
             elif split == "dev":
@@ -314,6 +356,8 @@ def export_runs(titles: dict[str, str]) -> dict[str, Any]:
                                         "elapsed_ms", "model_calls", "graph_calls", "estimated_cost_usd",
                                         "cache_hit_rate_pct", "statuses", "limits", "pricing_usd_per_m")}
         write(OUT / "runs" / f"{split}.json", {"split": split, "meta": meta, "rows": rows})
+        print(f"  {split}: {len(rows)} answers from {answers_path.relative_to(ROOT)}; v3.7 steps: "
+              + (", ".join(f"{k} {v}" for k, v in sorted(new_steps.items())) or "none"))
         summary[split] = {"questions": len(rows), "meta": meta}
     return summary
 

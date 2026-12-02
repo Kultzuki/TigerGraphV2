@@ -149,6 +149,8 @@ class EvidenceTools:
         self._embedder = embedder
         self._reranker = reranker
         self.local_cfg = local_cfg
+        # (mode, at) of the question's time policy; linked claim ledgers resolve under it.
+        self.time_policy: tuple[str, str] | None = None
 
     def _get_embedder(self) -> Any:
         if self._embedder is None:
@@ -654,9 +656,11 @@ class EvidenceTools:
                 if linked_events:
                     summary["linked_claim_events"] = linked_events
                     if 1 <= len(linked_events) <= 2 and self.trace.graph_calls < max_calls - 2:
+                        policy_mode, policy_at = self.time_policy or ("current", None)
                         ledger_res = self.get_claim_ledger(
                             event_ids=[ev["event_id"] for ev in linked_events],
-                            mode="current",
+                            mode=policy_mode,
+                            at=policy_at,
                         )
                         summary["linked_claim_ledger"] = {
                             "rows": ledger_res.rows,

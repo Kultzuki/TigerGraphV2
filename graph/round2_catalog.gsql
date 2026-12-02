@@ -1,12 +1,15 @@
 CREATE OR REPLACE QUERY round2_catalog() FOR GRAPH $graphname SYNTAX v2 {
     SetAccum<STRING> @@sports;
     SetAccum<STRING> @@disciplines;
-
     editions = SELECT g FROM GamesEdition:g
         ORDER BY g.year ASC, g.season ASC;
     series = SELECT s FROM EventSeries:s
         POST-ACCUM
             IF s.sport != "" THEN @@sports += s.sport END,
             IF s.discipline != "" THEN @@disciplines += s.discipline END;
-    PRINT editions AS rows, @@sports AS sports, @@disciplines AS disciplines;
+    // Publication and validity times of every sourced claim: the metadata a question's time
+    // policy (known_by / valid_at) uses to decide which documents existed at an instant.
+    claims = SELECT c FROM EvidenceClaim:c;
+    PRINT editions AS rows, @@sports AS sports, @@disciplines AS disciplines,
+        claims[claims.doc_id, claims.published_epoch, claims.valid_from_epoch, claims.valid_until_epoch] AS claim_times;
 }

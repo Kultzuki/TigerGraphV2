@@ -49,6 +49,9 @@ class TraceRecorder:
         self.start_ns = perf_counter_ns()
         self.max_graph_calls = max_graph_calls
         self.graph_calls = 0
+        # (query, canonical params) -> (step index, response) for every request already sent this
+        # question, so an identical wire request is served from here instead of hitting TigerGraph.
+        self._request_cache: dict[str, tuple[int, object]] = {}
 
     @contextmanager
     def _step(self, tool: str, tigergraph: bool, **fields) -> Iterator[dict]:
@@ -74,15 +77,27 @@ class TraceRecorder:
     def graph_call(self, query: str, params: dict, fetch: Callable[[], GraphResponse],
                    row_count: Callable[[GraphResponse], int] = len,
                    *, logged_params: dict | None = None) -> GraphResponse:
+        recorded = deepcopy(params if logged_params is None else logged_params)
+        cache_key = json.dumps({"query": query, "params": recorded},
+                               sort_keys=True, ensure_ascii=False, default=str)
+        hit = self._request_cache.get(cache_key)
+        if hit is not None:
+            # Identical request already sent this question. Reuse the earlier response without a new
+            # TigerGraph call; this step is not tigergraph and is not written to the request log.
+            prior_step, response = hit
+            with self._step("graph_cache_hit", False, query=query, params=recorded,
+                            rows=row_count(response), reuses_step=prior_step):
+                pass
+            return deepcopy(response)
         if self.max_graph_calls is not None and self.graph_calls >= self.max_graph_calls:
             with self.stage("graph_call_limit"):
                 raise GraphCallLimit("Question reached ROUND2_MAX_GRAPH_CALLS.")
         self.graph_calls += 1
-        recorded = deepcopy(params if logged_params is None else logged_params)
         with self._step("run_gsql", True, query=query, params=recorded, rows=0,
                         invocation_id=str(uuid4()), timestamp=datetime.now(UTC).isoformat()) as step:
             response = fetch()
             step["rows"] = row_count(response)
+            self._request_cache[cache_key] = (step["step"], response)
             return response
 
     @contextmanager

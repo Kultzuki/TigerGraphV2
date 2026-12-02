@@ -80,8 +80,66 @@ def temporal_applicability(row: dict[str, Any], mode: str, when: int) -> str:
     return "eligible"
 
 
+def _scalar_number(value: str) -> float | None:
+    """The number stated by a scalar numeric value ("28", "1,204 entries", "9.58 s"), else None."""
+    val = value.strip()
+    if not val or _ISO_CLOCK_RE.match(val) or not _NUMERIC_VALUE_RE.fullmatch(val):
+        return None
+    lead = _LEADING_NUMBER_RE.match(val)
+    return float(lead.group(0).replace(",", "")) if lead else None
+
+
+def _event_ids(row: dict[str, Any]) -> list[str]:
+    return sorted({e for e in row.get("event_ids") or () if isinstance(e, str) and e})
+
+
+def _split_by_event(bucket: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    """Split one (topic_key, population_scope) bucket into groups about the same linked event.
+
+    Claims whose event links overlap belong to one group. A claim with no event link joins the bucket's
+    only event group, or, when there are several, the one event group its claim links (supersedes,
+    repeats, ...) point to or come from. Otherwise it cannot be attributed to one event and the
+    unattributed claims resolve as a separate group. Bucket order is preserved within each group.
+    """
+    parent: dict[str, str] = {}
+
+    def find(e: str) -> str:
+        while parent[e] != e:
+            parent[e] = parent[parent[e]]
+            e = parent[e]
+        return e
+
+    for row in bucket:
+        ids = _event_ids(row)
+        for e in ids:
+            parent.setdefault(e, e)
+        for e in ids[1:]:
+            parent[find(e)] = find(ids[0])
+
+    if len({find(e) for e in parent}) <= 1:
+        return [bucket]
+
+    group_of = {row["claim_id"]: find(ids[0]) for row in bucket if (ids := _event_ids(row))}
+    related: dict[str, set[str]] = defaultdict(set)
+    for row in bucket:
+        for link in row.get("links") or ():
+            related[row["claim_id"]].add(link.get("related_id"))
+            related[link.get("related_id")].add(row["claim_id"])
+
+    members: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    unattributed: list[dict[str, Any]] = []
+    for row in bucket:
+        root = group_of.get(row["claim_id"])
+        if root is None:
+            linked_roots = {group_of[c] for c in related[row["claim_id"]] if c in group_of}
+            root = linked_roots.pop() if len(linked_roots) == 1 else None
+        (members[root] if root is not None else unattributed).append(row)
+    groups = sorted(members.values(), key=lambda g: sorted({e for r in g for e in _event_ids(r)}))
+    return [*groups, unattributed] if unattributed else groups
+
+
 def _resolve_group(group_rows: list[dict[str, Any]]) -> dict[str, Any]:
-    """Rule 5: Resolve a single (topic_key, population_scope) group after global Rules 1–4."""
+    """Rule 5: Resolve a single (topic_key, population_scope, linked event) group after global Rules 1–4."""
     topic_key = group_rows[0].get("topic_key", "")
     population_scope = group_rows[0].get("population_scope", "")
     active = [r for r in group_rows if r["disposition"] == "eligible" and r["tier"] > 0]
@@ -134,7 +192,11 @@ def _resolve_group(group_rows: list[dict[str, Any]]) -> dict[str, Any]:
         distinct_values.setdefault(normalized(val), val)
 
     distinct_docs = {r["doc_id"] for r in concrete}
-    if len(distinct_values) == 1 or len(distinct_docs) == 1:
+    # One record may list several co-existing values (tied medalists, several names), but two different
+    # numbers for one scalar topic/scope/event contradict each other even inside a single record.
+    numbers = {_scalar_number(val) for val in distinct_values.values()}
+    scalar_contradiction = len(numbers) > 1 and None not in numbers
+    if len(distinct_values) == 1 or (len(distinct_docs) == 1 and not scalar_contradiction):
         chosen_val = "; ".join(distinct_values.values())
         all_prelim = all(
             r.get("modality") in PRELIMINARY_MODALITIES or r.get("source_class") in PRELIMINARY_SOURCE_CLASSES
@@ -223,13 +285,21 @@ def resolve_ledger(
                     row["disposition"] = "stale_repetition"
                     break
 
-    # Rule 5: Group by (topic_key, normalized(population_scope)) and resolve each group
+    # Rule 5: Group by (topic_key, normalized(population_scope), linked event) and resolve each group
     grouped: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     for row in filtered:
         key = (row.get("topic_key", ""), normalized(row.get("population_scope", "")))
         grouped[key].append(row)
 
-    verdicts = [_resolve_group(grouped[key]) for key in sorted(grouped)]
+    verdicts = []
+    for key in sorted(grouped):
+        groups = _split_by_event(grouped[key])
+        for group in groups:
+            verdict = _resolve_group(group)
+            if len(groups) > 1:
+                # Same topic/scope about different events: name each verdict's events.
+                verdict["event_ids"] = sorted({e for r in group for e in _event_ids(r)})
+            verdicts.append(verdict)
     return filtered, verdicts
 
 
@@ -239,6 +309,7 @@ _ISO_CLOCK_RE = re.compile(r"^(?:\d{4}-\d\d-\d\d(?:[ T]\d\d:\d\d|\b)|\d{1,2}:\d\
 _NUMERIC_VALUE_RE = re.compile(
     r"^[+-]?\d+(?:,\d{3})*(?:\.\d+)?(?:\s*%|\s+\([^)]+\)|\s+[A-Za-z][A-Za-z -]{0,24})?$"
 )
+_LEADING_NUMBER_RE = re.compile(r"[+-]?\d+(?:,\d{3})*(?:\.\d+)?")
 _COUNT_TOPIC_WORDS = frozenset({
     "athlete", "athletes", "badge", "badges", "competitor", "competitors",
     "count", "counts", "entries", "entry", "medal", "medals", "nation", "nations",

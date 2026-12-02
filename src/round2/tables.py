@@ -31,6 +31,16 @@ _RECORD_PREFIX_RE = re.compile(
 _STATUS_MARKERS = frozenset({"DNS", "DNF", "DQ", "DSQ", "NM", "NH", "WD", "Q", "q"})
 _CLOCK_RE = re.compile(r"^(?:(\d+):)?(\d{1,2}):(\d{2}(?:\.\d+)?)$")
 _PLAIN_NUM_RE = re.compile(r"^[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?$")
+# A filter value or a table cell reduced to a single number, tolerating simple rank decorations such
+# as "=1", "T1", "1." or "1st". Used so a numeric column filter matches by value, not as a substring.
+_CELL_NUMBER_RE = re.compile(
+    r"[=~]?\s*t?\s*([+-]?\d+(?:[.,]\d+)?)\s*(?:st|nd|rd|th)?\s*\.?",
+    re.IGNORECASE,
+)
+# Rows tied at a numeric extremum exposed in a summary, and distinct values listed, are capped to keep
+# the observation bounded; the true counts and explicit truncation flags are always reported.
+_TIE_CAP = 30
+_DISTINCT_CAP = 100
 
 
 @dataclass(frozen=True)
@@ -305,6 +315,32 @@ def _row_entity_keys(cells: tuple[str, ...]) -> set[str]:
     return keys
 
 
+def _cell_number(text: str) -> float | None:
+    """Reduce a filter value or cell to a single number, tolerating simple rank decorations."""
+    match = _CELL_NUMBER_RE.fullmatch(text.strip())
+    if not match:
+        return None
+    try:
+        return float(match[1].replace(",", ""))
+    except ValueError:
+        return None
+
+
+def _cell_matches_filter(cell_value: str, filter_value: str) -> bool:
+    """Match one column filter: numeric filters by exact value, text case-insensitively on token boundaries."""
+    wanted = filter_value.strip()
+    if not wanted:
+        return True
+    target = _cell_number(wanted)
+    if target is not None:
+        found = _cell_number(cell_value)
+        return found is not None and abs(found - target) <= 1e-9
+    norm_wanted = normalized(wanted)
+    if not norm_wanted:
+        return False
+    return re.search(r"(?<!\w)" + re.escape(norm_wanted) + r"(?!\w)", normalized(cell_value)) is not None
+
+
 def _row_field_value(row: ParsedRow, col_key: str) -> str:
     norm_target = normalized(col_key)
     for k, v in row.fields.items():
@@ -429,7 +465,7 @@ def inspect_tables_from_passages(
     target_tables = [tables[i] for i in selected_indices] if selected_indices else tables
     norm_contains = normalized(contains) if contains.strip() else ""
     norm_exclude = normalized(exclude_contains) if exclude_contains.strip() else ""
-    norm_col_filters = {k: normalized(v) for k, v in (column_filters or {}).items()}
+    col_filters = column_filters or {}
 
     matched_rows: list[tuple[ParsedTable, ParsedRow]] = []
     per_table_counts: Counter[int] = Counter()
@@ -441,8 +477,9 @@ def inspect_tables_from_passages(
                 continue
             if norm_exclude and norm_exclude in norm_line:
                 continue
-            if norm_col_filters:
-                if any(val not in normalized(_row_field_value(row, col)) for col, val in norm_col_filters.items()):
+            if col_filters:
+                if any(not _cell_matches_filter(_row_field_value(row, col), val)
+                       for col, val in col_filters.items()):
                     continue
             matched_rows.append((tbl, row))
             per_table_counts[tbl.table_index] += 1
@@ -472,6 +509,14 @@ def inspect_tables_from_passages(
         if parsed_nums:
             min_v = min(item[0] for item in parsed_nums)
             max_v = max(item[0] for item in parsed_nums)
+            min_rows_all = [
+                {"table_index": t.table_index, "row_index": r.row_index, "cells": list(r.cells)}
+                for v, t, r in parsed_nums if v == min_v
+            ]
+            max_rows_all = [
+                {"table_index": t.table_index, "row_index": r.row_index, "cells": list(r.cells)}
+                for v, t, r in parsed_nums if v == max_v
+            ]
             numeric_summary = {
                 "column": numeric_column,
                 "count": len(parsed_nums),
@@ -479,14 +524,12 @@ def inspect_tables_from_passages(
                 "min": min_v,
                 "max": max_v,
                 "sum": round(sum(item[0] for item in parsed_nums), 6),
-                "min_rows": [
-                    {"table_index": t.table_index, "row_index": r.row_index, "cells": list(r.cells)}
-                    for v, t, r in parsed_nums if v == min_v
-                ][:10],
-                "max_rows": [
-                    {"table_index": t.table_index, "row_index": r.row_index, "cells": list(r.cells)}
-                    for v, t, r in parsed_nums if v == max_v
-                ][:10],
+                "min_count": len(min_rows_all),
+                "max_count": len(max_rows_all),
+                "min_rows": min_rows_all[:_TIE_CAP],
+                "max_rows": max_rows_all[:_TIE_CAP],
+                "min_rows_truncated": len(min_rows_all) > _TIE_CAP,
+                "max_rows_truncated": len(max_rows_all) > _TIE_CAP,
             }
         else:
             numeric_summary = {
@@ -523,6 +566,12 @@ def inspect_tables_from_passages(
         for tbl, row in page_rows
     ]
 
+    page_truncated = offset + len(out_rows) < len(matched_rows)
+    distinct_truncated = bool(deduplicate_by.strip() and len(distinct_values) > _DISTINCT_CAP)
+    caps_truncated = distinct_truncated or bool(
+        numeric_summary
+        and (numeric_summary.get("max_rows_truncated") or numeric_summary.get("min_rows_truncated"))
+    )
     coverage = Coverage(
         scope,
         "table_row",
@@ -530,8 +579,8 @@ def inspect_tables_from_passages(
         len(matched_rows),
         len(out_rows),
         "Filtered and aggregated table rows from TigerGraph document passages with verbatim offsets.",
-        truncated=offset + len(out_rows) < len(matched_rows),
-        next_offset=offset + len(out_rows) if offset + len(out_rows) < len(matched_rows) else None,
+        truncated=page_truncated or caps_truncated,
+        next_offset=offset + len(out_rows) if page_truncated else None,
     )
     total_selected_rows = sum(len(t.rows) for t in target_tables)
     summary = {
@@ -547,7 +596,8 @@ def inspect_tables_from_passages(
     }
     if deduplicate_by.strip():
         summary["distinct_count"] = len(distinct_values)
-        summary["distinct_values"] = distinct_values[:100]
+        summary["distinct_values"] = distinct_values[:_DISTINCT_CAP]
+        summary["distinct_values_truncated"] = distinct_truncated
     if numeric_summary is not None:
         summary["numeric_summary"] = numeric_summary
     return ToolResult(out_rows, coverage, summary)

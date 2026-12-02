@@ -34,10 +34,25 @@ class AgentTests(unittest.TestCase):
         self.assertIn("error", self.trace.steps[0])
 
     def test_graph_limit_precedes_next_page_and_log(self):
-        self.trace.graph_call("query", {}, lambda: [])
+        # Real pagination issues distinct page_offset per page; the second page must hit the budget
+        # before it is fetched or logged.
+        self.trace.graph_call("query", {"page_offset": 0}, lambda: [])
         with self.assertRaises(GraphCallLimit):
-            self.trace.graph_call("query", {}, lambda: self.fail("budget bypassed"))
+            self.trace.graph_call("query", {"page_offset": 1}, lambda: self.fail("budget bypassed"))
         self.assertEqual(len(self.trace.request_log.read_text().splitlines()), 1)
+
+    def test_identical_request_is_deduped_off_budget_and_off_the_log(self):
+        # An identical (query, params) request within one question reuses the earlier response: no new
+        # TigerGraph call, no budget spent, and nothing added to the request log.
+        first = self.trace.graph_call("query", {"page_offset": 0}, lambda: ["row"])
+        reused = self.trace.graph_call("query", {"page_offset": 0}, lambda: self.fail("cache bypassed"))
+        self.assertEqual(reused, first)
+        self.assertEqual(self.trace.graph_calls, 1)
+        self.assertEqual(len(self.trace.request_log.read_text().splitlines()), 1)
+        hit = self.trace.steps[-1]
+        self.assertEqual(hit["tool"], "graph_cache_hit")
+        self.assertFalse(hit["tigergraph"])
+        self.assertEqual(hit["reuses_step"], self.trace.steps[0]["step"])
 
     def test_failed_question_preserves_previous_answers_and_never_exposes_gold(self):
         source = self.directory / "questions"

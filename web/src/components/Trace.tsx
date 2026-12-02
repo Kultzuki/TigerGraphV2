@@ -1,11 +1,32 @@
 // The answer's trace: a waterfall of every step's time, then the steps grouped under the agent
-// turn that issued them. TigerGraph steps expand to show the installed query's parameters.
-import { useMemo, useState } from "react";
-import { compactArgs, int, isLLM, seconds, shortJSON, stepTitle } from "../lib/format";
+// turn that issued them. TigerGraph steps expand to show the installed query's parameters; the
+// validator, coverage and time-policy steps expand to show their item checks and withheld docs.
+
+import { useMemo, useState, type ReactNode } from "react";
+import {
+  compactArgs,
+  droppedItems,
+  droppedSentences,
+  int,
+  isLLM,
+  seconds,
+  shortJSON,
+  stepState,
+  stepSummary,
+  stepTitle,
+  validationItems,
+} from "../lib/format";
 import type { TraceStep } from "../lib/types";
 
 type Lane = "llm" | "graph" | "local";
-const laneOf = (s: TraceStep): Lane => (isLLM(s) ? "llm" : s.tigergraph ? "graph" : "local");
+
+// A cache hit is a reused response, not a TigerGraph request, so it sits in the local lane.
+const laneOf = (s: TraceStep): Lane => (isLLM(s) ? "llm" : s.tigergraph && s.tool !== "graph_cache_hit" ? "graph" : "local");
+
+const STATE_ICON = { ok: "✓", warn: "!", fail: "✕" } as const;
+const STATE_LABEL = { ok: "passed", warn: "gaps", fail: "failed" } as const;
+
+const listOf = (value: unknown): string[] => (Array.isArray(value) ? value.map((v) => (typeof v === "string" ? v : JSON.stringify(v))) : []);
 
 function Waterfall({ steps, total }: { steps: TraceStep[]; total: number }) {
   const sum = Math.max(1, steps.reduce((n, s) => n + s.ms, 0));
@@ -37,7 +58,39 @@ function Waterfall({ steps, total }: { steps: TraceStep[]; total: number }) {
   );
 }
 
+function StateChip({ step }: { step: TraceStep }) {
+  const state = stepState(step);
+  if (!state) return null;
+  const label =
+    step.tool === "validate_answer" && state === "warn"
+      ? "rebuilt"
+      : step.tool === "submit_rejected"
+        ? "rejected"
+        : step.tool === "set_time_policy" || step.tool === "apply_time_policy"
+          ? "applied"
+          : step.tool === "graph_cache_hit"
+            ? "cached"
+            : STATE_LABEL[state];
+  return (
+    <span className={`chip chip-state chip-${state}`}>
+      <span aria-hidden>{STATE_ICON[state]}</span> {label}
+    </span>
+  );
+}
+
 function Detail({ step }: { step: TraceStep }) {
+  const summary = stepSummary(step);
+  if (summary !== null) {
+    const tone = stepState(step);
+    return (
+      <>
+        <StateChip step={step} />
+        <span className={tone === "fail" || tone === "warn" ? "warn-text" : "dim"} title={step.tool === "submit_rejected" ? String(step.reason ?? "") : undefined}>
+          {shortJSON(summary, 240)}
+        </span>
+      </>
+    );
+  }
   switch (step.tool) {
     case "select_tool":
       return (
@@ -75,8 +128,6 @@ function Detail({ step }: { step: TraceStep }) {
           rejected {[...(step.ungrounded_numbers ?? []), ...(step.ungrounded_names ?? [])].join(", ")}
         </span>
       );
-    case "submit_rejected":
-      return <span className="warn-text">{shortJSON(step.reason, 220)}</span>;
     case "verified_fact":
       return (
         <span className="dim">
@@ -88,6 +139,7 @@ function Detail({ step }: { step: TraceStep }) {
       return (
         <span className="dim">
           {String(step.status ?? "")} · {String(step.citations ?? 0)} citations · {String(step.turns ?? "")} turns
+          {typeof step.time_policy === "string" && step.time_policy ? ` · ${step.time_policy}` : ""}
         </span>
       );
     case "tool_error":
@@ -97,12 +149,98 @@ function Detail({ step }: { step: TraceStep }) {
   }
 }
 
+// Expanded body for the check steps, or null when there is nothing beyond the summary line.
+function checkBody(step: TraceStep): ReactNode | null {
+  if (step.tool === "validate_answer") {
+    const items = validationItems(step);
+    const sentences = droppedSentences(step);
+    const dropped = droppedItems(step);
+    if (!items.length && !sentences.length && !dropped.length) return null;
+    return (
+      <>
+        {items.length > 0 && (
+          <ul className="trace-checks">
+            {items.map((item, i) => (
+              <li key={i} className={item.ok ? "is-ok" : "is-bad"}>
+                <span className="trace-check-icon" aria-hidden>{item.ok ? "✓" : "✕"}</span>
+                <span>
+                  {item.item || `item ${i + 1}`}
+                  {item.kind && item.kind !== "fact" && <span className="dim"> · {item.kind}</span>}
+                  {item.reasons.length > 0 && <span className="warn-text"> · {item.reasons.join("; ")}</span>}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+        {dropped.length > 0 && <div className="warn-text">Dropped from the answer: {dropped.join("; ")}</div>}
+        {sentences.length > 0 && (
+          <div className="warn-text">
+            Dropped from the explanation:
+            <ul className="trace-checks">
+              {sentences.map((s, i) => (
+                <li key={i} className="is-bad">
+                  <span className="trace-check-icon" aria-hidden>✕</span>
+                  <span>{s}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </>
+    );
+  }
+  if (step.tool === "submit_rejected") {
+    return step.reason ? <pre>{String(step.reason)}</pre> : null;
+  }
+  if (step.tool === "coverage_check") {
+    const rows: [string, string[]][] = [
+      ["declared outputs", listOf(step.outputs)],
+      ["asks", listOf(step.asks)],
+      ["gaps", listOf(step.gaps)],
+      ["editions requested", listOf(step.editions_requested)],
+      ["editions covered", listOf(step.editions_covered)],
+      ["editions missing", listOf(step.editions_missing)],
+      ["editions unresolved", listOf(step.editions_unresolved)],
+    ];
+    if (step.tool_name) rows.unshift(["tool", [String(step.tool_name)]]);
+    if (typeof step.matched === "number")
+      rows.push(["rows", [`matched ${int(step.matched)} / scanned ${int(step.scanned)}${step.truncated ? " · truncated" : ""}`]]);
+    const shown = rows.filter(([, v]) => v.length);
+    if (!shown.length) return null;
+    return (
+      <dl className="trace-kv">
+        {shown.map(([k, v]) => (
+          <div key={k} className="trace-kv-row">
+            <dt>{k}</dt>
+            <dd className={k === "gaps" || k.includes("missing") || k.includes("unresolved") ? "warn-text" : undefined}>{v.join(", ")}</dd>
+          </div>
+        ))}
+      </dl>
+    );
+  }
+  if (step.tool === "set_time_policy" || step.tool === "apply_time_policy") {
+    const docs = listOf(step.withheld_docs ?? step.excluded_docs ?? step.excluded_doc_ids);
+    if (!docs.length) return null;
+    return (
+      <div>
+        <span className="dim">withheld </span>
+        <span className="mono">{docs.join(", ")}</span>
+      </div>
+    );
+  }
+  return null;
+}
+
 function Row({ step }: { step: TraceStep }) {
   const [open, setOpen] = useState(false);
   const lane = laneOf(step);
-  const expandable = lane === "graph" && step.params;
+  const graphParams = lane === "graph" && !!step.params;
+  const check = graphParams ? null : checkBody(step);
+  const expandable = graphParams || check !== null;
+  const state = stepState(step);
+  const rowState = state === "fail" || state === "warn" || step.tool === "tool_error" ? " is-warn" : state === "ok" ? " is-ok" : "";
   return (
-    <li className={`trace-row lane-${lane}${step.tool === "submit_rejected" || step.tool === "tool_error" ? " is-warn" : ""}`}>
+    <li className={`trace-row lane-${lane}${rowState}${expandable ? " is-expandable" : ""}`}>
       <button type="button" className="trace-row-main" onClick={() => expandable && setOpen(!open)} aria-expanded={expandable ? open : undefined}>
         <span className="trace-num">{step.step}</span>
         <span className="trace-pip" />
@@ -112,7 +250,7 @@ function Row({ step }: { step: TraceStep }) {
         </span>
         <span className="trace-ms">{step.ms ? seconds(step.ms) : ""}</span>
       </button>
-      {open && expandable && (
+      {open && graphParams && (
         <div className="trace-params">
           <div className="trace-params-head">
             <span>params</span>
@@ -122,6 +260,7 @@ function Row({ step }: { step: TraceStep }) {
           {step.invocation_id && <div className="dim mono">invocation {step.invocation_id}</div>}
         </div>
       )}
+      {open && check !== null && <div className="trace-params">{check}</div>}
     </li>
   );
 }
@@ -136,6 +275,7 @@ export function Trace({ steps, latency }: { steps: TraceStep[]; latency: number 
     }
     return out;
   }, [steps]);
+
   return (
     <div className="trace">
       <Waterfall steps={steps} total={latency} />

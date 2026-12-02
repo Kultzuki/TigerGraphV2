@@ -56,9 +56,184 @@ export interface TraceSummary {
   rejections: number;
   verifiedFacts: number;
   factCitations: Set<string>;
+  timePolicy: TimePolicy | null;
+  validations: number;
+  validatorDrops: string[];
+  coverage: { passed: boolean; outputs: string[] } | null;
+  graphCacheHits: number;
+}
+
+export interface TimePolicy {
+  mode: string;
+  at: string;
+  implicit: boolean;
 }
 
 export const isLLM = (s: TraceStep) => typeof s.input_tokens === "number";
+
+// ---- v3.7 step helpers. Every field is optional: older runs lack these steps entirely and newer
+// ones may add fields, so each reader falls back instead of assuming a shape.
+
+const strings = (value: unknown): string[] =>
+  Array.isArray(value)
+    ? value
+        .map((v) => (typeof v === "string" ? v : v && typeof v === "object" && "item" in v ? String((v as { item: unknown }).item) : String(v)))
+        .filter(Boolean)
+    : [];
+
+const firstList = (step: TraceStep, keys: string[]): string[] | null => {
+  for (const key of keys) if (Array.isArray(step[key])) return strings(step[key]);
+  return null;
+};
+
+const countOf = (step: TraceStep, listKeys: string[], numberKeys: string[]): number | null => {
+  const list = firstList(step, listKeys);
+  if (list) return list.length;
+  for (const key of numberKeys) if (typeof step[key] === "number") return step[key] as number;
+  return null;
+};
+
+export interface ValidationItem {
+  item: string;
+  kind?: string;
+  ok: boolean;
+  reasons: string[];
+}
+
+export function validationItems(step: TraceStep): ValidationItem[] {
+  if (!Array.isArray(step.items)) return [];
+  return (step.items as unknown[]).filter((i): i is Record<string, unknown> => !!i && typeof i === "object").map((i) => ({
+    item: String(i.item ?? ""),
+    kind: typeof i.kind === "string" ? i.kind : undefined,
+    ok: i.ok === true,
+    reasons: strings(i.reasons),
+  }));
+}
+
+/** Items the validator removed from an accepted answer (explicit list, else the failing items of a rebuild). */
+export function droppedItems(step: TraceStep): string[] {
+  const explicit = firstList(step, ["dropped_items", "dropped"]);
+  if (explicit) return explicit;
+  return step.rebuilt === true ? validationItems(step).filter((i) => !i.ok).map((i) => i.item) : [];
+}
+
+/** Explanation sentences the validator removed (field names vary across builds). */
+export function droppedSentences(step: TraceStep): string[] {
+  return firstList(step, ["dropped_sentences", "dropped_explanation_sentences", "dropped_explanation"]) ?? [];
+}
+
+export function timePolicyOf(step: TraceStep): TimePolicy | null {
+  // verify_answer carries the policy as "known_by 2028-07-25T06:59:59+00:00"; set_time_policy as fields.
+  if (typeof step.time_policy === "string" && step.time_policy.trim()) {
+    const [mode = "", at = ""] = step.time_policy.trim().split(/\s+/, 2);
+    return { mode, at, implicit: /implicit/.test(step.time_policy) || step.implicit === true };
+  }
+  const nested = step.time_policy && typeof step.time_policy === "object" ? (step.time_policy as Record<string, unknown>) : null;
+  const mode = step.mode ?? nested?.mode;
+  if (typeof mode !== "string" || !mode) return null;
+  return { mode, at: String(step.at ?? nested?.at ?? ""), implicit: step.implicit === true || nested?.implicit === true };
+}
+
+export function coveragePassed(step: TraceStep): boolean {
+  if (typeof step.passed === "boolean") return step.passed;
+  if (typeof step.complete === "boolean") return step.complete;
+  return strings(step.gaps).length === 0;
+}
+
+/** "2028-07-25T06:59:59+00:00" -> "2028-07-25 06:59 UTC"; midnight keeps the date only. */
+export function instant(iso: string): string {
+  const m = /^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2})(?::\d{2}(?:\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/.exec(iso.trim());
+  if (!m) return iso;
+  const [, date, time, zone] = m;
+  if (!time || time === "00:00") return date!;
+  return `${date} ${time} ${!zone || zone === "Z" || zone === "+00:00" ? "UTC" : zone}`;
+}
+
+export const policyLabel = (p: TimePolicy) => `${p.mode}${p.at ? ` ${instant(p.at)}` : ""}${p.implicit ? " (implicit)" : ""}`;
+
+/** Pass/fail state of a check step, or null for steps that are not checks. */
+export function stepState(step: TraceStep): "ok" | "warn" | "fail" | null {
+  switch (step.tool) {
+    case "validate_answer":
+      if (step.passed === true) return "ok";
+      return step.rebuilt === true ? "warn" : "fail";
+    case "submit_rejected":
+    case "tool_error":
+      return "fail";
+    case "coverage_check":
+      return coveragePassed(step) ? "ok" : "warn";
+    case "grounding_check":
+    case "direct_projection":
+      return typeof step.passed === "boolean" ? (step.passed ? "ok" : "warn") : null;
+    case "set_time_policy":
+    case "apply_time_policy":
+    case "graph_cache_hit":
+      return "ok";
+    default:
+      return null;
+  }
+}
+
+/** One-line summary for the v3.7 steps; null for steps the trace renders its own way. */
+export function stepSummary(step: TraceStep): string | null {
+  switch (step.tool) {
+    case "validate_answer": {
+      const items = validationItems(step);
+      const ok = items.filter((i) => i.ok).length;
+      const count = items.length ? `${ok}/${items.length} items supported` : "no items";
+      const dropped = droppedItems(step);
+      const sentences = droppedSentences(step);
+      const parts: string[] = [];
+      if (step.passed === true) parts.push(`Answer validated — ${count}`);
+      else if (step.rebuilt === true) parts.push(`Answer rebuilt — ${count}`);
+      else parts.push(`Validation failed — ${count}`);
+      if (dropped.length) parts.push(`dropped ${dropped.join("; ")}`);
+      if (sentences.length) parts.push(`dropped ${sentences.length} explanation sentence${sentences.length === 1 ? "" : "s"}`);
+      if (typeof step.claimed_status === "string" && step.claimed_status !== step.status)
+        parts.push(`claimed ${step.claimed_status}, items support ${String(step.status ?? "?")}`);
+      const problems = strings(step.answer_problems);
+      if (problems.length) parts.push(problems.join("; "));
+      if (step.passed !== true && !dropped.length) {
+        const failing = items.find((i) => !i.ok);
+        if (failing) parts.push(`${failing.item}: ${failing.reasons[0] ?? "not supported"}`);
+      }
+      return parts.join(" · ");
+    }
+    case "submit_rejected": {
+      const reason = String(step.reason ?? "").trim();
+      if (!reason) return "Rejected";
+      const bullets = reason.split("\n").filter((l) => l.trim().startsWith("- ")).map((l) => l.trim().slice(2));
+      return `Rejected — ${bullets.length ? bullets.join("; ") : reason.split("\n")[0]}`;
+    }
+    case "set_time_policy": {
+      const policy = timePolicyOf(step);
+      const withheld = countOf(step, ["withheld_docs", "excluded_docs", "excluded_doc_ids"], ["withheld", "excluded", "excluded_count"]);
+      return `Time policy: ${policy ? policyLabel(policy) : "set"}${withheld ? ` · ${withheld} doc${withheld === 1 ? "" : "s"} withheld` : ""}`;
+    }
+    case "apply_time_policy": {
+      const withheld = countOf(step, ["withheld_docs", "excluded_docs", "excluded_doc_ids"], ["withheld", "excluded", "excluded_count"]);
+      const parsed = typeof step.policy === "string" ? timePolicyOf({ ...step, time_policy: step.policy }) : timePolicyOf(step);
+      const policy = parsed ? policyLabel(parsed) : typeof step.policy === "string" ? step.policy : "";
+      const target = step.tool_name ? ` to ${step.tool_name}` : "";
+      return `Policy applied${target}: ${withheld === null ? "evidence filtered" : `${withheld} doc${withheld === 1 ? "" : "s"} withheld`}${policy ? ` (${policy})` : ""}`;
+    }
+    case "coverage_check": {
+      const outputs = strings(step.outputs);
+      const asks = strings(step.asks);
+      const gaps = strings(step.gaps);
+      const missing = strings(step.editions_missing);
+      const declared = [...outputs, ...asks.filter((a) => !outputs.includes(a))].join(", ");
+      if (coveragePassed(step)) return `Coverage check passed${declared ? `: ${declared}` : ""}`;
+      return `Coverage gaps: ${gaps.join(", ") || "incomplete"}${missing.length ? ` (missing ${missing.join(", ")})` : ""}${declared ? ` · declared ${declared}` : ""}`;
+    }
+    case "graph_cache_hit": {
+      const query = step.query ?? step.tool_name;
+      return `Reused earlier TigerGraph response${query ? ` · ${query}` : ""}${typeof step.rows === "number" ? ` · ${int(step.rows)} rows` : ""}`;
+    }
+    default:
+      return null;
+  }
+}
 
 export function summarize(row: AnswerLine): TraceSummary {
   const out: TraceSummary = {
@@ -76,13 +251,18 @@ export function summarize(row: AnswerLine): TraceSummary {
     rejections: 0,
     verifiedFacts: 0,
     factCitations: new Set(),
+    timePolicy: null,
+    validations: 0,
+    validatorDrops: [],
+    coverage: null,
+    graphCacheHits: 0,
   };
   for (const step of row.trace) {
     if (isLLM(step)) {
       out.llmCalls += 1;
       out.llmMs += step.ms;
       out.cacheHitTokens += Number(step.cache_hit_tokens ?? 0);
-    } else if (step.tigergraph) {
+    } else if (step.tigergraph && step.tool !== "graph_cache_hit") {
       out.graphQueries += 1;
       out.graphMs += step.ms;
     } else {
@@ -95,6 +275,19 @@ export function summarize(row: AnswerLine): TraceSummary {
       if (!step.passed) out.groundingPassed = false;
     }
     if (step.tool === "submit_rejected") out.rejections += 1;
+    if (step.tool === "set_time_policy") out.timePolicy = timePolicyOf(step) ?? out.timePolicy;
+    if (step.tool === "verify_answer" && !out.timePolicy) out.timePolicy = timePolicyOf(step);
+    if (step.tool === "validate_answer") {
+      out.validations += 1;
+      for (const item of [...droppedItems(step), ...droppedSentences(step)])
+        if (!out.validatorDrops.includes(item)) out.validatorDrops.push(item);
+    }
+    if (step.tool === "coverage_check") {
+      const passed = coveragePassed(step);
+      const outputs = [...strings(step.outputs), ...strings(step.asks)];
+      out.coverage = { passed: (out.coverage?.passed ?? true) && passed, outputs: [...new Set([...(out.coverage?.outputs ?? []), ...outputs])] };
+    }
+    if (step.tool === "graph_cache_hit") out.graphCacheHits += 1;
     if (step.tool === "verified_fact") {
       out.verifiedFacts += 1;
       if (Array.isArray(step.citations)) for (const doc of step.citations) out.factCitations.add(doc);
@@ -120,6 +313,11 @@ export function stepTitle(step: TraceStep): string {
     direct_projection: "Direct view",
     grounding_check: "Grounding gate",
     submit_rejected: "Submission rejected",
+    validate_answer: "Validator",
+    set_time_policy: "Time policy",
+    apply_time_policy: "Time filter",
+    coverage_check: "Coverage check",
+    graph_cache_hit: "Graph cache",
     verified_fact: "Verified fact",
     verify_answer: "Answer verified",
     embed_query: "Embed query",
