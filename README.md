@@ -1,4 +1,4 @@
-# Round 2 TigerGraph Agentic GraphRAG (V3.4)
+# Round 2 TigerGraph Agentic GraphRAG (V3.5)
 
 ## Architecture Overview
 
@@ -13,7 +13,7 @@ corpus.jsonl
    Local Docker TigerGraph 4.2.6 (Round2V3)
          │
          ▼
-question ──► V3.4 Native Tool-Calling ReActAgent (9 TigerGraph tools + submit_answer = 10-tool surface)
+question ──► V3.5 Native Tool-Calling ReActAgent (9 TigerGraph tools + submit_answer = 10-tool surface)
                ├── 1-Turn direct_view Fast Path (events, medals, athletes, films, officeholders)
                ├── Enriched HippoRAG 2 Hybrid PPR + EventSeries.emb HNSW + Adaptive Qwen3-Reranker-0.6B
                ├── Bi-Temporal Claim Ledger (current / known_by / valid_at over 5 lineage edges)
@@ -21,7 +21,7 @@ question ──► V3.4 Native Tool-Calling ReActAgent (9 TigerGraph tools + sub
                └── Zero-Token Grounding Gate & EvidenceLedger ──► cited 9-field answer + 1-to-1 trace
 ```
 
-### Key V3.4 Components
+### Key V3.5 Components
 
 1. **Structured Knowledge Graph (`src/round2/dataset.py`, `graph/corpus_schema.gsql`, `graph/round2_*.gsql`)**
    - Parses Olympic articles, games editions, event series, podium medal awards/claims/recipients, athletes, films (credits, budgets, grosses, exact ratios), and officeholder terms (`OfficeTerm` with predecessors, successors, year filtering, and merged service durations).
@@ -82,7 +82,7 @@ Locked runtime model configuration: `deepseek-flash` (`ROUND2_THINKING=false`, `
 ./scripts/check.sh
 
 # Automated Round 2 submission bundle verifier (9-key schema, 1-to-1 request logs, metrics recomputation, --tag)
-uv run --locked --cache-dir .uv-cache python evaluation/check_submission.py outputs/submission-round2-v3.4 --tag round2-submission-v3.4
+uv run --locked --cache-dir .uv-cache python evaluation/check_submission.py outputs/submission-round2-v3.5 --tag round2-submission-v3.5
 
 # Live phase validations against Round2V3
 uv run --locked --cache-dir .uv-cache python tests/validate_phase1.py --live
@@ -90,7 +90,7 @@ uv run --locked --cache-dir .uv-cache python tests/validate_phase2.py --live
 uv run --locked --cache-dir .uv-cache python tests/validate_phase3_agent.py --live
 
 # 55-question out-of-sample adversarial dev generalization benchmark
-uv run --locked --cache-dir .uv-cache python evaluation/dev_eval.py --out-dir outputs/v34-dev55
+uv run --locked --cache-dir .uv-cache python evaluation/dev_eval.py --out-dir outputs/v35-dev55
 ```
 
 - **Rule 4 Enforcement (`tests/test_boundaries.py`)**: statically verifies zero question IDs, zero benchmark filenames, zero `evaluation` imports, zero regexes on `question` wording in runtime sources, 100% `.env.example` coverage, and zero overlap between `tests/fixtures/dev_generalization.jsonl` and `questions_public.jsonl`.
@@ -104,15 +104,18 @@ uv run --locked --cache-dir .uv-cache python evaluation/dev_eval.py --out-dir ou
 
 | Benchmark | Questions | Status / Strict Acc | Citation Recall | Retrieval Recall | Avg / p50 / p95 Latency | Avg Tokens/Q | Est. Cost |
 |---|---:|---:|---:|---:|---:|---:|---:|
+| **V3.5 Public 50 (`round2-submission-v3.5`)** | 50 | **92.0%** (46/50 strict, **50/50 status**, **98.50% fact-F1**) | 98.96% | 98.96% | 4.51s / 4.37s / 10.50s | 16,341 | `$0.0511` |
+| **V3.5 Hidden 50 (`round2-submission-v3.5`)** | 50 | blind (`null`, 50/50 TG) | — | — | 5.68s / 4.80s / 13.31s | 22,079 | `$0.1181` |
+| **V3.5 Adversarial Dev (`outputs/v35-dev55`)** | 55 | **98.18%** (54/55 status) | 96.57% | **100.0%** (52/52) | 9.69s / 6.03s / 30.71s | 22,571 | `$0.1292` |
 | **V3.4 Adversarial Dev (`outputs/v34-dev55`)** | 55 | **100.0%** (55/55 status) | **100.0%** (118/118) | **100.0%** (52/52) | 5.05s / 4.94s / 10.31s | 22,870 | `$0.0795` |
 | **V3.4 Public 50 (`round2-submission-v3.4`)** | 50 | **90.0%** (45/50 strict, 49/50 status) | 97.92% | 100.0% | 4.99s / 5.14s / 10.79s | 18,693 | `$0.0931` |
 | **V3.4 Hidden 50 (`round2-submission-v3.4`)** | 50 | blind (`null`, 50/50 TG) | — | — | 5.78s / 5.23s / 12.08s | 22,392 | `$0.1180` |
 | **V3.1 Public 50 (`submission-round2-v3.1`)** | 50 | **96.0%** (48/50 strict) | 96.25% | 100.0% | 9.17s / 7.24s / 22.06s | 28,540 | `$0.1260` |
 | **V3.1 Hidden 50 (`submission-round2-v3.1`)** | 50 | blind (`null`, 50/50 TG) | — | — | 14.70s / 11.72s / 39.73s | 32,948 | `$0.1709` |
 
-**V3.4 submission notes** (tag `round2-submission-v3.4` @ `22e3a54`, both runs share `source_sha256` `c55b86ed…`):
+**V3.5 submission notes** (tag `round2-submission-v3.5` @ `d7ad5a9`, both runs share `source_sha256` `55946fe3…`):
 
-- `check_submission.py --tag round2-submission-v3.4`: `"ok": true`, 0 errors. Public + Hidden cost `$0.2111` total; cache hit rate 78.95% / 77.34%.
-- Public 50 misses: `r2-pub-005` (film view omits requested years), `r2-pub-013` / `r2-pub-015` (source-verified team golds outside the key), `r2-pub-022` / `r2-pub-024` (retrieval missed the decisive passage).
-- Full 50/50 public repeatability (`evaluation/reproduce.py`): status 48/50, TG query sequence 35/50, citations 44/50 (mean Jaccard 0.93), answer text 15/50.
-- Known limitations: temporal-cutoff questions may answer from the auto-attached `current` claim ledger without a `known_by` call; table aggregation may span adjacent rounds (e.g. Round 1 + Repechage).
+- `check_submission.py --tag round2-submission-v3.5`: `"ok": true`, 0 errors. Public + Hidden cost `$0.1692` total (`$0.0511` + `$0.1181`, 20% cheaper than V3.4); cache hit rate `92.32%` / `76.39%`; `2.62` / `3.24` LLM calls/Q; `2.78` / `3.94` TG queries/Q.
+- V3.5 improvements over V3.4: fixed truncated-passage dedup suppression (`r2-pub-022`, `r2-pub-024`), added `films(title=...)` lexical fallback (`r2-pub-030`), added release-year film view (`r2-pub-005`) and `competitors` direct view, and tightened cutoff/table/fact prompt rules — raising Public 50 status accuracy to `50/50` (`100%`).
+- Matched Public 50 misses (4/50): `r2-pub-013` / `r2-pub-015` (corpus-verified team gold medals outside the individual-only key, `supported_extras=1`), `r2-pub-023` (stated Lyles `9.784` and 5 ms margin, omitted Thompson's `9.789`), `r2-pub-047` (LLM sampling variance; missed registration snapshot/certificate on this run).
+- Full 50/50 public repeatability on V3.5 (`outputs/v35-pub50/repeatability/scorecard.json`, pre-freeze benchmark `48/50` strict / `99.58%` fact-F1 / `100%` citations): status `50/50`, citations `47/50` (mean Jaccard `0.9783`), TG query sequence `34/50`, answer text `17/50`.
