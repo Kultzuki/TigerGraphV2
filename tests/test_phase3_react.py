@@ -546,7 +546,7 @@ class ToolSchemasAndFormattersTests(unittest.TestCase):
                 view_tools[definition["name"]] = params["properties"]["direct_view"]["enum"]
         self.assertEqual(set(view_tools), structured_tools)
         self.assertEqual({view for views in view_tools.values() for view in views}, {
-            "list", "count", "maximum", "minimum", "nations", "series", "winners", "repeat_winners",
+            "list", "count", "maximum", "minimum", "nations", "competitors", "series", "winners", "repeat_winners",
             "athlete_counts", "athlete_career", "film_filter", "film_ratio_max",
             "service_duration", "predecessors", "successors", "holders",
         })
@@ -1248,7 +1248,7 @@ class ReActAgentTests(unittest.TestCase):
         self.assertEqual(manifest["agent"], "v3_react")
         direct = rows[1]
         self.assertEqual((direct["status"], direct["answer"], direct["citations"]),
-                         ("answered", "Swades", ["Q1759650"]))
+                         ("answered", [{"title": "Swades", "year": 2004}], ["Q1759650"]))
         self.assertEqual((direct["input_tokens"], direct["output_tokens"]), (50, 15))
         self.assertEqual(sum(step["tigergraph"] for step in direct["trace"]), 1)
         projection, = [step for step in direct["trace"] if step["tool"] == "direct_projection"]
@@ -1447,3 +1447,74 @@ class ReActAgentTests(unittest.TestCase):
         obs2 = format_tool_observation("hipporag_search", p_res, already_shown_passage_ids={"P1"})
         self.assertNotIn("text", obs2["rows"][0])
         self.assertTrue(obs2["rows"][0]["already_shown"])
+
+        # 3. Truncated hipporag_search passages are NOT added to shown_passage_ids, so document_passages returns full text
+        long_body = ("A" * 600) + " caused by the Soviet boycott " + ("B" * 600)
+        trunc_row = {
+            "passage_id": "P_TRUNC", "doc_id": "D_TRUNC", "title": "1988 Foil", "document_kind": "event",
+            "section": "body", "text": long_body, "scores": {"rerank": 0.95},
+            "retrieval_sources": ["vector"], "references": [{"doc_id": "D_TRUNC"}],
+        }
+        other_rows = [
+            {
+                "passage_id": f"P_O{i}", "doc_id": f"D_O{i}", "title": f"Doc {i}", "document_kind": "event",
+                "section": "body", "text": "X" * 1500, "scores": {"rerank": 0.5},
+                "retrieval_sources": ["vector"], "references": [{"doc_id": f"D_O{i}"}],
+            }
+            for i in range(6)
+        ]
+        ev_trunc = MagicMock()
+        ev_trunc.hipporag_search.return_value = ToolResult(
+            [trunc_row, *other_rows],
+            Coverage({"query": "Romankov"}, "passage", 7, 7, 7, "ok"),
+            {"vector_seeds": 7, "lexical_seeds": 0, "ppr_candidates": 7, "bridge_entities": []},
+        )
+        ev_trunc.document_passages.return_value = ToolResult(
+            [trunc_row],
+            Coverage({"doc_id": "D_TRUNC"}, "passage", 1, 1, 1, "ok"),
+            {"doc_id": "D_TRUNC"},
+        )
+        from round2.react_agent import EvidenceLedger
+        agent_t, _ = self._make_agent([], evidence=ev_trunc)
+        ledger = EvidenceLedger()
+        obs_h, _ = agent_t._execute_tool_call("hipporag_search", '{"query":"Romankov"}', ledger)
+        self.assertTrue(obs_h["rows"][0].get("text_truncated"))
+        self.assertNotIn("P_TRUNC", ledger.shown_passage_ids)
+        obs_d, _ = agent_t._execute_tool_call("document_passages", '{"doc_id":"D_TRUNC"}', ledger)
+        self.assertIn("caused by the Soviet boycott", obs_d["rows"][0].get("text", ""))
+        self.assertIn("P_TRUNC", ledger.shown_passage_ids)
+
+        # 4. direct_view="film_filter" with release window returns titles+years and cites only matching films
+        film_rows = [
+            {"id": "F1", "doc_id": "D_F1", "name": "Splash", "release_raw": "1984-03-09", "runtime": 111,
+             "country": "US", "language": "en", "credits": [{"person_id": "P_RH", "role": "director", "name": "Ron Howard", "state": "reported", "references": [{"doc_id": "D_F1"}]}],
+             "money": [], "references": [{"doc_id": "D_F1"}]},
+            {"id": "F2", "doc_id": "D_F2", "name": "Apollo 13", "release_raw": "1995-06-30", "runtime": 140,
+             "country": "US", "language": "en", "credits": [{"person_id": "P_RH", "role": "director", "name": "Ron Howard", "state": "reported", "references": [{"doc_id": "D_F2"}]}],
+             "money": [], "references": [{"doc_id": "D_F2"}]},
+        ]
+        f_cov = Coverage({"name_key": "ron howard", "role": "director"}, "film", 2, 2, 2, "ok")
+        choice = try_direct_projection("films", ToolResult(film_rows, f_cov), filters={"direct_view": "film_filter", "released_to": 1994})
+        self.assertIsNotNone(choice)
+        self.assertEqual(choice.value, [{"title": "Splash", "year": 1984}])
+        self.assertEqual(choice.citations, ("D_F1",))
+
+        # 5. films(title=...) 0-row miss auto-attaches lexical indirect_film_mentions fallback
+        st_empty = MagicMock()
+        st_empty.films.return_value = ToolResult([], Coverage({"title": "Cocoon"}, "film", 0, 0, 0, "none"), {})
+        ev_lex = MagicMock()
+        ev_lex.search_passages.return_value = ToolResult(
+            [{
+                "passage_id": "P_COC", "doc_id": "Q487090", "title": "Daniel P. Hanley", "document_kind": "person",
+                "section": "body", "text": "Films directed by Ron Howard: Cocoon (1985).",
+                "scores": {}, "retrieval_sources": ["lexical"], "references": [{"doc_id": "Q487090"}],
+            }],
+            Coverage({"query": "Cocoon"}, "passage", 1, 1, 1, "ok"),
+            {"lexical_seeds": 1},
+        )
+        agent_f, _ = self._make_agent([], structured=st_empty, evidence=ev_lex)
+        ledger_f = EvidenceLedger()
+        obs_f, _ = agent_f._execute_tool_call("films", '{"title":"Cocoon"}', ledger_f)
+        self.assertIn("indirect_film_mentions", obs_f)
+        self.assertIn("Q487090", ledger_f.seen_doc_ids)
+        self.assertTrue(ledger_f.has_evidence)

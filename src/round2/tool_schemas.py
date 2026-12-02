@@ -75,11 +75,11 @@ def _direct_view_schema(*methods: str, description: str) -> dict[str, Any]:
 _DIRECT_VIEW_SCHEMAS = {
     "olympic_events": _direct_view_schema(
         "events", "event_counts", "event_extrema", "series_trend",
-        description="mode=trend+metric: series (all editions+min/max extrema); mode=extrema+metric: maximum/minimum; mode=list/counts: list/count/nations (flat list without extrema).",
+        description="mode=trend+metric: series (all editions+min/max extrema); mode=extrema+metric: maximum/minimum; mode=list/counts: list/count/nations/competitors (flat/single without extrema).",
     ),
     "olympic_medals": _direct_view_schema(
         "medal_results", "medal_counts",
-        description="results: winners (default gold), repeat_winners (multi-Games same event), athlete_counts; counts: NOCs.",
+        description="mode=results: winners (default gold), repeat_winners (multi-Games same event), athlete_counts; mode=counts: maximum/minimum (top/bottom NOC+ties), count (all NOCs), nations (distinct NOCs).",
     ),
     "athlete_results": _direct_view_schema(
         "athlete_results",
@@ -87,7 +87,7 @@ _DIRECT_VIEW_SCHEMAS = {
     ),
     "films": _direct_view_schema(
         "films",
-        description="film_filter: titles matching release/gross_under/over_multiple; film_ratio_max: max gross/budget.",
+        description="film_filter: titles+years matching release/gross_under/over_multiple; film_ratio_max: max gross/budget.",
     ),
     "office_succession": _direct_view_schema(
         "office_succession",

@@ -29,13 +29,13 @@ SYSTEM_PROMPT = """Grounded QA agent backed exclusively by TigerGraph. Corpus is
 Tools:
 - Turn 1 `direct_view`: if one view (`list`, `count`, `maximum`, `minimum`, `nations`, `series`, `winners`, `repeat_winners`, `athlete_counts`, `athlete_career`, `film_filter`, `film_ratio_max`, `service_duration`, `predecessors`, `successors`, `holders`) answers all asked items, call THAT tool alone with `direct_view` (never pair with another tool; incomplete views fall through to turn 2).
 - `olympic_events`: `extrema` compares a metric; `trend` tracks a series+extrema (`metric` only on these). `relative_edition` needs `year`+`season`. `athlete_results`: filter individual only if asked. `office_succession`: `hops=2` for 2-hop chains.
-- `hipporag_search`: start prose/schedule/dispute/LA28 lookups here (omit `document_kind` initially so articles and `source_record` search together; `limit<=8`). For current Qs with `linked_claim_ledger`, answer directly without `document_passages` on covered docs unless a detail is missing.
+- `hipporag_search`: start prose/schedule/dispute/LA28 lookups here (omit `document_kind` initially so articles and `source_record` search together; `limit<=8`). For current Qs with `linked_claim_ledger`, answer directly without `document_passages` on covered docs unless a detail is missing; for cutoff/as-of Qs, ALWAYS call `get_claim_ledger` (`linked_claim_ledger` is `current` only).
 - `get_claim_ledger`: NEVER call without `event_ids`, `person_ids`, or `doc_ids`. Use `known_by`/`valid_at`+ISO-8601 `at` for cutoffs (restrict answer/citations to records visible at `at`). Read `resolution_notes` first; trust `authoritative` over `superseded`/`stale_repetition`/`provisional`/`non_establishing`/`unconfirmed_or_unavailable`; recency!=authority; absence/unconfirmed never proves a negative; anonymous/reserve labels!=names; never conflate scopes.
-- `inspect_tables`: `mode="overview"` first if indices unknown (`rows_overlapping_earlier_tables` near 0 marks opening rounds). Filter/aggregate directly and report `matched_row_count`/`distinct_count`/`numeric_summary`. `document_passages`: read in source order.
+- `inspect_tables`: `mode="overview"` first if indices unknown (`rows_overlapping_earlier_tables` near 0 marks opening rounds). Count ONLY tables of the asked round (never pool later rounds). Filter/aggregate directly and report `matched_row_count`/`distinct_count`/`numeric_summary`. `document_passages`: read in source order.
 
 Rules:
 - Never submit `not_in_corpus` after one narrow structured miss: run ONE broad `hipporag_search` (omit `document_kind`, `limit<=8`); if still absent or `low_confidence_hits=true`, submit `not_in_corpus`/`partial` immediately.
-- `status`: `answered` (all asked parts established; lists complete), `partial` (>=1 established, >=1 missing/unavailable), `not_in_corpus` (none established, even if unavailability/anonymity is stated; `citations=[]` or cite unavailability doc). When a `kind="fact"` item asks for a value/name and the corpus confirms it is absent/unconfirmed/unavailable/unrecovered/anonymous, set `established=false` and `status="not_in_corpus"` (cite the unavailability doc); only yes/no or explanatory `kind="verdict"` questions are `established=true` -> `answered`.
+- `status`: `answered` (all asked parts established; lists complete), `partial` (>=1 established, >=1 missing/unavailable), `not_in_corpus` (none established, even if unavailability/anonymity is stated; `citations=[]` or cite unavailability doc). When a `kind="fact"` item asks for a value/name/duration the corpus confirms is absent/unconfirmed/unavailable/anonymous, set `established=false` (`partial` if another asked item is established, else `not_in_corpus`; cite the unavailability doc); only yes/no or explanatory `kind="verdict"` items are `established=true`.
 - `requested_items`: each distinct asked fact/list/verdict (no unasked context); `status` must match `requested_items`.
 - `citations`: exact `doc_id`s from tools; for comparisons, extrema, or conflicts (unless cutoff restricts), cite all relevant docs (including the linked event doc when corroborated by a claim ledger)."""
 
@@ -243,7 +243,12 @@ class ReActAgent:
         )
         if tc_name in {"hipporag_search", "document_passages"}:
             for row in obs.get("rows") or ():
-                if isinstance(row, dict) and row.get("text") and isinstance(row.get("passage_id"), str):
+                if (
+                    isinstance(row, dict)
+                    and row.get("text")
+                    and not row.get("text_truncated")
+                    and isinstance(row.get("passage_id"), str)
+                ):
                     ledger.shown_passage_ids.add(row["passage_id"])
         self._maybe_add_catalog_note(tc_name, raw_args, result, obs)
         if (
@@ -273,6 +278,52 @@ class ReActAgent:
             if suggested:
                 obs["suggested_event_series"] = suggested
                 obs["hint"] = "No exact event_name match; retry with one of these corpus series_id values if relevant."
+        if (
+            tc_name == "films"
+            and not result.rows
+            and isinstance(raw_args.get("title"), str)
+            and raw_args["title"].strip()
+            and self.trace.graph_calls < cfg.max_graph_calls - 2
+        ):
+            try:
+                lex_res = self.evidence.search_passages(
+                    raw_args["title"].strip(),
+                    match="all",
+                    limit=5,
+                    rank="diverse",
+                )
+            except (GraphError, ValueError, RuntimeError):
+                lex_res = None
+            if lex_res is not None and lex_res.rows:
+                lex_docs = extract_doc_ids("hipporag_search", lex_res)
+                ledger.seen_doc_ids.update(lex_docs)
+                ledger.has_evidence = True
+                with self.trace.stage(
+                    "inspect_coverage",
+                    tool_name="hipporag_search",
+                    matched=lex_res.coverage.matched,
+                    scanned=lex_res.coverage.scanned,
+                    truncated=lex_res.coverage.truncated,
+                    gaps=[],
+                    evidence_doc_ids=sorted(lex_docs),
+                ):
+                    pass
+                lex_obs = format_tool_observation(
+                    "hipporag_search",
+                    lex_res,
+                    extra_filters={"lexical_only": True},
+                    already_shown_passage_ids=ledger.shown_passage_ids,
+                )
+                for row in lex_obs.get("rows") or ():
+                    if (
+                        isinstance(row, dict)
+                        and row.get("text")
+                        and not row.get("text_truncated")
+                        and isinstance(row.get("passage_id"), str)
+                    ):
+                        ledger.shown_passage_ids.add(row["passage_id"])
+                obs["indirect_film_mentions"] = lex_obs.get("rows") or []
+                obs["hint"] = "No dedicated Film article for this title; inspect these corpus passages mentioning it."
         ledger.observation_texts.append(json.dumps(obs, ensure_ascii=False, separators=(",", ":")))
         return obs, None
 

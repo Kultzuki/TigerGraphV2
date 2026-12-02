@@ -297,7 +297,7 @@ class Model:
             [{"type": "function", "function": {"name": name, "strict": True, "parameters": schema}}],
         )
         payload = {
-            "model": cfg.model, "temperature": 0, "max_tokens": 4096 if cfg.thinking else 2048,
+            "model": cfg.model, "temperature": 0, "max_tokens": 8192 if cfg.thinking else 2048,
             **_provider_extra_params(cfg),
             "messages": [{"role": "system", "content": instructions}, {"role": "user", "content": prompt}],
             "tools": tools,
@@ -369,7 +369,7 @@ class Model:
         payload: dict[str, Any] = {
             "model": cfg.model,
             "temperature": cfg.temperature,
-            "max_tokens": max_tokens or (4096 if cfg.thinking else 2048),
+            "max_tokens": max_tokens or (8192 if cfg.thinking else 2048),
             **_provider_extra_params(cfg),
             "messages": messages,
         }

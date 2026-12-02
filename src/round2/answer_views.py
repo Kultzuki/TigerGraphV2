@@ -11,7 +11,7 @@ from .values import APPROX_MONEY
 
 
 DIRECT_VIEWS = {
-    "events": {"list": "list", "count": "count", "nations": "nations"},
+    "events": {"list": "list", "count": "count", "nations": "nations", "competitors": "competitors"},
     "event_counts": {"count": "groups", "maximum": "maximum", "minimum": "minimum"},
     "event_extrema": {"maximum": "maximum", "minimum": "minimum"},
     "series_trend": {"series": "series", "maximum": "maximum", "minimum": "minimum"},
@@ -481,12 +481,11 @@ def film_views(result, filters, *, direct=False):
     over = filters.get("gross_over")
     has_release_filter = bool(filters.keys() & {"released_from", "released_to"})
     if under is None and over is None:
-        if has_release_filter:
-            matched_titles = [r["name"] for r in rows]
-            if matched_titles:
-                val = matched_titles[0] if len(matched_titles) == 1 else sorted(matched_titles)
-                yield ("film_filter", "Films matching the requested release window",
-                       val, result.rows, dates_known)
+        if has_release_filter and filtered:
+            ordered = sorted(filtered, key=lambda item: (item[1], item[0]["name"]))
+            val = [{"title": r["name"], "year": year} for r, year in ordered]
+            yield ("film_filter", "Films matching the requested release window with release years",
+                   val, [r for r, _ in ordered] if direct else result.rows, dates_known)
         return
     matches, unknown = [], []
     for row in rows:
