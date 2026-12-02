@@ -88,7 +88,7 @@ const COMMANDS: [string, string][] = [
   ["Answer a question file", "./run.sh questions_public.jsonl answers_public.jsonl > public.run.json"],
   ["Ask one question", './ask.sh "Which nation won the most fencing golds at the 2024 Summer Olympics?"'],
   ["Serve this app with the live agent", "./serve.sh"],
-  ["Check the submission bundle", "uv run --locked python evaluation/check_submission.py submission/round2 --tag round2-submission-v3.6"],
+  ["Check the submission bundle", "uv run --locked python evaluation/check_submission.py submission/round2 --tag round2-submission-v3.7"],
 ];
 
 export function DocsPage({ site }: { site: Site }) {

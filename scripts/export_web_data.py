@@ -33,9 +33,9 @@ OUT = ROOT / "web" / "public" / "data"
 SUBMISSION = ROOT / "submission" / "round2"
 RESOURCES = ROOT / "hackathon-resources-round2"
 DEV_FIXTURE = ROOT / "tests" / "fixtures" / "dev_generalization.jsonl"
-DEV_RUN = ROOT / "outputs" / "v36d-dev55"
+DEV_RUN = ROOT / "outputs" / "v37f-dev55"
 REPO_URL = "https://github.com/Kultzuki/TigerGraphV2"
-TAG = "round2-submission-v3.6"
+TAG = "round2-submission-v3.7"
 GOLDEN = math.pi * (3 - math.sqrt(5))
 
 NODE_KINDS = ["event", "la28", "series", "film", "person", "source", "claim", "other"]

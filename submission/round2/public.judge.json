@@ -55,11 +55,11 @@
    "precision": 1.0,
    "facts": [
     {
-     "fact": "Valentina Vezzali won Women's foil in 2000, 2004, and 2008",
+     "fact": "Valentina Vezzali — Women's foil — 2000, 2004, 2008",
      "present": true
     },
     {
-     "fact": "Áron Szilágyi won Men's sabre in 2012 and 2016",
+     "fact": "Áron Szilágyi — Men's sabre — 2012, 2016",
      "present": true
     }
    ],
@@ -183,7 +183,7 @@
    "precision": 1.0,
    "facts": [
     {
-     "fact": "Nation: JPN",
+     "fact": "Nation: JPN (Japan)",
      "present": true
     },
     {
@@ -205,11 +205,11 @@
    "precision": 1.0,
    "facts": [
     {
-     "fact": "Nation dominating judo by gold medals: JPN (Japan)",
+     "fact": "Nation: JPN (Japan)",
      "present": true
     },
     {
-     "fact": "Gold medals won: 9",
+     "fact": "Gold medals: 9",
      "present": true
     }
    ],
@@ -227,39 +227,39 @@
    "precision": 1.0,
    "facts": [
     {
-     "fact": "Count: 8 countries",
+     "fact": "Count of different countries that won canoeing gold at Paris 2024 is 8.",
      "present": true
     },
     {
-     "fact": "AUS",
+     "fact": "Nation AUS won canoeing gold.",
      "present": true
     },
     {
-     "fact": "CAN",
+     "fact": "Nation CAN won canoeing gold.",
      "present": true
     },
     {
-     "fact": "CHN",
+     "fact": "Nation CHN won canoeing gold.",
      "present": true
     },
     {
-     "fact": "CZE",
+     "fact": "Nation CZE won canoeing gold.",
      "present": true
     },
     {
-     "fact": "FRA",
+     "fact": "Nation FRA won canoeing gold.",
      "present": true
     },
     {
-     "fact": "GER",
+     "fact": "Nation GER won canoeing gold.",
      "present": true
     },
     {
-     "fact": "ITA",
+     "fact": "Nation ITA won canoeing gold.",
      "present": true
     },
     {
-     "fact": "NZL",
+     "fact": "Nation NZL won canoeing gold.",
      "present": true
     }
    ],
@@ -309,11 +309,11 @@
      "present": true
     },
     {
-     "fact": "Most nations: 2004",
+     "fact": "Edition with the most nations: 2004",
      "present": true
     },
     {
-     "fact": "Fewest nations: 1988",
+     "fact": "Edition with the fewest nations: 1988",
      "present": true
     }
    ],
@@ -413,11 +413,11 @@
      "present": true
     },
     {
-     "fact": "Maximum edition: 2024",
+     "fact": "Maximum edition is 2024",
      "present": true
     },
     {
-     "fact": "Minimum edition: 1996",
+     "fact": "Minimum edition is 1996",
      "present": true
     }
    ],
@@ -467,11 +467,11 @@
      "present": true
     },
     {
-     "fact": "Highest: 2012",
+     "fact": "Highest is 2012",
      "present": true
     },
     {
-     "fact": "Lowest: 1988",
+     "fact": "Lowest is 1988",
      "present": true
     }
    ],
@@ -519,7 +519,7 @@
    ],
    "extra_wrong": 1,
    "extra_items": [
-    "2024 Women's artistic team all-around — Gold (not in the published list)"
+    "2024 Women's artistic team all-around — gold"
    ]
   },
   {
@@ -533,19 +533,19 @@
    "precision": 1.0,
    "facts": [
     {
-     "fact": "2004 — Women's freestyle 63 kg — gold",
+     "fact": "2004 gold in Women's freestyle 63 kg",
      "present": true
     },
     {
-     "fact": "2008 — Women's freestyle 63 kg — gold",
+     "fact": "2008 gold in Women's freestyle 63 kg",
      "present": true
     },
     {
-     "fact": "2012 — Women's freestyle 63 kg — gold",
+     "fact": "2012 gold in Women's freestyle 63 kg",
      "present": true
     },
     {
-     "fact": "2016 — Women's freestyle 58 kg — gold",
+     "fact": "2016 gold in Women's freestyle 58 kg",
      "present": true
     }
    ],
@@ -577,7 +577,7 @@
    ],
    "extra_wrong": 1,
    "extra_items": [
-    "2020 Tokyo — Mixed team — Gold"
+    "2020 — Mixed team — gold"
    ]
   },
   {
@@ -673,7 +673,7 @@
      "present": true
     },
     {
-     "fact": "Angus King succeeded John R. McKernan Jr. in that office",
+     "fact": "Angus King had himself succeeded John R. McKernan Jr. in that office",
      "present": true
     }
    ],
@@ -743,7 +743,7 @@
    "precision": 1.0,
    "facts": [
     {
-     "fact": "Romankov did not compete in the 1984 Olympic men's foil because of the (Soviet) boycott.",
+     "fact": "Romankov did not compete in 1984 because of the (Soviet) boycott.",
      "present": true
     }
    ],
@@ -761,15 +761,7 @@
    "precision": 1.0,
    "facts": [
     {
-     "fact": "Lyles crossed the line 5 milliseconds sooner",
-     "present": true
-    },
-    {
-     "fact": "Lyles's time was 9.784",
-     "present": true
-    },
-    {
-     "fact": "Thompson's time was 9.789",
+     "fact": "Lyles crossed the line 5 milliseconds sooner (9.784 vs 9.789).",
      "present": true
     }
    ],
@@ -813,7 +805,7 @@
    "precision": 1.0,
    "facts": [
     {
-     "fact": "The event with the fewest participating nations was the men's decathlon.",
+     "fact": "The event with the fewest participating nations was the Men's decathlon.",
      "present": true
     },
     {
@@ -835,7 +827,7 @@
    "precision": 1.0,
    "facts": [
     {
-     "fact": "The cycling event with the most nations was the men's individual road race.",
+     "fact": "The cycling event at the 2024 Summer Olympics with the most nations was the Men's individual road race.",
      "present": true
     },
     {
@@ -857,11 +849,11 @@
    "precision": 1.0,
    "facts": [
     {
-     "fact": "Event: Mixed 10 metre air pistol team",
+     "fact": "The shooting event at the 2024 Summer Olympics with the fewest nations was the Mixed 10 metre air pistol team.",
      "present": true
     },
     {
-     "fact": "Nations: 12",
+     "fact": "That event had 12 nations.",
      "present": true
     }
    ],
@@ -899,7 +891,7 @@
      "present": true
     },
     {
-     "fact": "2008: not in corpus",
+     "fact": "2008 is not in the corpus",
      "present": true
     }
    ],
@@ -969,11 +961,11 @@
    "precision": 1.0,
    "facts": [
     {
-     "fact": "NED won the most rowing golds at the 2024 Summer Olympics.",
+     "fact": "Nation: NED (Netherlands)",
      "present": true
     },
     {
-     "fact": "NED won 4 golds.",
+     "fact": "Gold count: 4",
      "present": true
     }
    ],
@@ -1093,7 +1085,7 @@
    "precision": 1.0,
    "facts": [
     {
-     "fact": "Aurélien Bouchardy appeared in the bronze position on the provisional screen",
+     "fact": "Aurélien Bouchardy appeared in bronze position on the provisional screen",
      "present": true
     },
     {
@@ -1119,7 +1111,7 @@
      "present": true
     },
     {
-     "fact": "Effective 23 July 2028 at 22:15 PDT",
+     "fact": "Result effective 23 July 2028 at 22:15 PDT",
      "present": true
     }
    ],
@@ -1155,6 +1147,10 @@
     {
      "fact": "The jury decision confirmed Sipho Asante-Mensah third.",
      "present": true
+    },
+    {
+     "fact": "Publication recency alone does not determine authority.",
+     "present": true
     }
    ],
    "extra_wrong": 0,
@@ -1171,11 +1167,11 @@
    "precision": 1.0,
    "facts": [
     {
-     "fact": "Originally planned: Long Beach Arena",
+     "fact": "Originally planned venue: Long Beach Arena",
      "present": true
     },
     {
-     "fact": "Actually held: Carson Velodrome",
+     "fact": "Actual venue: Carson Velodrome",
      "present": true
     }
    ],
@@ -1279,15 +1275,15 @@
    "precision": 1.0,
    "facts": [
     {
-     "fact": "The newsletter confused 42 advance registered entry slots with 40 confirmed competitors.",
+     "fact": "The newsletter confused 42 advance registered entry slots with 40 confirmed competitors",
      "present": true
     },
     {
-     "fact": "The signed certificate says 40.",
+     "fact": "The signed certificate says 40",
      "present": true
     },
     {
-     "fact": "The event article says 40.",
+     "fact": "The event article says 40",
      "present": true
     }
    ],
@@ -1317,7 +1313,7 @@
      "present": true
     },
     {
-     "fact": "official_duration: null (no official duration recorded)",
+     "fact": "official_duration: null (no official duration)",
      "present": true
     }
    ],
@@ -1343,15 +1339,11 @@
    "precision": 1.0,
    "facts": [
     {
-     "fact": "No — absence of a central operations-log entry does not prove no equipment pause happened.",
+     "fact": "No — absence of a central operations-log entry does not prove that no equipment pause happened.",
      "present": true
     },
     {
-     "fact": "It means no verified entry exists.",
-     "present": true
-    },
-    {
-     "fact": "The event may or may not have had a pause (neither confirmed nor ruled out).",
+     "fact": "It means no verified entry exists; the event may or may not have had a pause.",
      "present": true
     },
     {
