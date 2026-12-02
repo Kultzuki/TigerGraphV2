@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+from bisect import bisect_left
 from collections import Counter, defaultdict
 from collections.abc import Sequence
 from datetime import date
@@ -698,16 +700,27 @@ def query_excerpt(text: str, terms: Sequence[str], limit: int) -> tuple[str, boo
     if len(folded) != len(text):
         folded = text
 
-    first_hit: int | None = None
+    # Center on the window that covers the most query terms, weighting each term by how rarely it
+    # occurs in this passage: a name mentioned once beats a word the whole article repeats. The
+    # earliest window wins ties, so passages whose lead already matches keep their opening.
+    positions: dict[str, list[int]] = {}
     for tok in distinctive:
-        idx = folded.find(tok)
-        if idx != -1 and (first_hit is None or idx < first_hit):
-            first_hit = idx
-
-    if first_hit is not None:
-        start = max(0, min(first_hit - limit // 4, len(text) - limit))
-    else:
-        start = 0
+        hits = [m.start() for m in re.finditer(re.escape(tok), folded)]
+        if hits:
+            positions[tok] = hits
+    start = 0
+    if positions:
+        candidates = sorted({max(0, min(pos - limit // 4, len(text) - limit))
+                             for hits in positions.values() for pos in hits})
+        best_score = -1.0
+        for candidate in candidates:
+            score = 0.0
+            for tok, hits in positions.items():
+                i = bisect_left(hits, candidate)
+                if i < len(hits) and hits[i] + len(tok) <= candidate + limit:
+                    score += 1.0 / len(hits)
+            if score > best_score + 1e-9:
+                best_score, start = score, candidate
     end = min(len(text), start + limit)
     prefix = "…" if start > 0 else ""
     suffix = "…" if end < len(text) else ""

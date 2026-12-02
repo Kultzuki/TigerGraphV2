@@ -33,8 +33,12 @@ def metrics(rows, manifest):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for argument in ("corpus", "public_gold", "public_run", "hidden_run", "adjudication"):
+    for argument in ("corpus", "public_gold", "public_run", "hidden_run"):
         parser.add_argument(argument, type=Path)
+    parser.add_argument("adjudication", type=Path, nargs="?",
+                        help="Manual adjudication JSONL (optional when --judge is given).")
+    parser.add_argument("--judge", type=Path,
+                        help="Score file from evaluation/judge_public.py; its accuracy replaces manual adjudication.")
     parser.add_argument("--public-cost-usd", type=float, required=True)
     parser.add_argument("--hidden-cost-usd", type=float, required=True)
     parser.add_argument("--tag", help="Verify both runs against this local Git tag.")
@@ -52,7 +56,17 @@ def main():
             gold = read_gold(args.public_gold)
             require([(r["qid"], r["question"]) for r in gold] == [(r["qid"], r["question"]) for r in inputs],
                     "Public inputs differ from the published questions.")
-            report = score(gold, {row["qid"]: row for row in rows}, {}, [manifest], read_jsonl(args.adjudication))
+            if args.judge:
+                judged = json.loads(args.judge.read_text(encoding="utf-8"))
+                require(sorted(r["qid"] for r in judged["rows"]) == sorted(r["qid"] for r in rows)
+                        and all(r["status"] == {a["qid"]: a["status"] for a in rows}[r["qid"]]
+                                for r in judged["rows"]),
+                        "The judge score file belongs to a different public answer file.")
+                report = judged
+            else:
+                require(args.adjudication is not None, "Give an adjudication file or --judge.")
+                report = score(gold, {row["qid"]: row for row in rows}, {}, [manifest],
+                               read_jsonl(args.adjudication))
             results[label].update(accuracy_pct=report["accuracy_pct"], accuracy_method=report["accuracy_method"])
     for key in ("source_sha256", "graph", "model", "provider", "thinking", "seed", "followups", "passage_rank", "limits"):
         require(manifests[0][key] == manifests[1][key], f"Different {key} across the two runs.")
