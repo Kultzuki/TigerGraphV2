@@ -176,40 +176,121 @@ so the trace and the request log still match one to one. The decisions above app
 `coverage_check`, `direct_projection`, `set_time_policy`, `apply_time_policy` (sources hidden from
 an observation), `validate_answer` and `submit_rejected` steps.
 
-## Reproduce
+## Judges' setup and reproduction
 
-Needs Docker (or a TigerGraph Savanna workspace) and [uv](https://docs.astral.sh/uv/).
+The submitted public and hidden runs used DeepSeek `deepseek-flash`. The answer files,
+metrics and query logs are in [`submission/round2/`](submission/round2/) at bundle commit
+`f6d7d86`. The runtime tag `round2-submission-v3.7` resolves to `eabda97`, the source commit
+recorded in both run manifests. Use that tag for live runs and the bundle directory for
+the submitted answers.
+
+### 1. Check out the submitted runtime
+
+You need Git, [uv](https://docs.astral.sh/uv/), Python 3.11–3.13, and either Docker with
+Compose running or a TigerGraph Savanna workspace. The first setup needs internet access
+for the pinned packages, container image if applicable, the local Qwen model weights,
+and the DeepSeek API. The local web build is already committed.
 
 ```sh
-cp .env.example .env                       # add ROUND2_MODEL_API_KEY (DeepSeek)
-./build.sh hackathon-resources-round2/corpus.jsonl    # starts the pinned TG 4.2.6 container, ~5 min
-./run.sh questions_public.jsonl answers_public.jsonl > public.run.json
-./run.sh questions_hidden.jsonl answers_hidden.jsonl > hidden.run.json
+git clone https://github.com/Kultzuki/TigerGraphV2.git
+cd TigerGraphV2
+bundle_root="$(pwd)"
+git worktree add --detach ../TigerGraphV2-v3.7 round2-submission-v3.7
+cd ../TigerGraphV2-v3.7
+cp .env.example .env
+```
+
+Use your GitHub account with access to the private repository. From the organizers'
+`hackathon-resources-round2` folder, copy `corpus.jsonl`, `questions_public.jsonl`, and
+`questions_hidden.jsonl` into `hackathon-resources-round2/` in the tagged checkout.
+Git tracks the brief; the organizers distribute the three JSONL inputs separately.
+
+### 2. Configure your own credentials and build the graph
+
+In the tagged checkout's `.env`, fill in `ROUND2_MODEL_API_KEY` with your own DeepSeek key
+that can call `deepseek-flash`. Check that these values match the recorded runs.
+The submitted runs used `diverse` passage ranking.
+
+```dotenv
+ROUND2_MODEL_URL=https://api.deepseek.com/v1/chat/completions
+ROUND2_MODEL=deepseek-flash
+ROUND2_MODEL_API_KEY=
+ROUND2_THINKING=false
+ROUND2_SEED=2028
+ROUND2_TEMPERATURE=0
+ROUND2_FOLLOWUPS=true
+ROUND2_PASSAGE_RANK=diverse
+```
+
+Keep the remaining model limits from `.env.example`. Store credentials in your local
+`.env`. Environment variables already exported in the shell take precedence over that file.
+
+- **Local Docker.** Keep the example TigerGraph settings. Start Docker before running
+  the build. `build.sh` starts the pinned TigerGraph 4.2.6 container and uses localhost
+  ports `9000` and `14240`. The default graph is `Round2V3`.
+- **Savanna.** Set `TG_HOST` to your workspace's HTTPS origin and `TG_GRAPH` to a
+  dedicated graph. Clear `TG_GSQL_PORT` and `TG_RESTPP_PORT` to use the cloud defaults.
+  Set `TG_API_TOKEN` or `TG_SECRET`, or supply the workspace credentials through
+  `TG_USERNAME` and `TG_PASSWORD`. Use credentials with permission to load the graph
+  and install the queries. When using a token or secret, clear the example Docker
+  username and password.
+
+```sh
+./build.sh hackathon-resources-round2/corpus.jsonl
+```
+
+The build loads the full corpus, installs the queries, and verifies the graph. It prints
+the path to the generated `graph_counts.json`. The tagged build reuses the committed
+claim and embedding caches for the published corpus.
+
+### 3. Test a new question and reproduce submitted answers
+
+Run these commands from the tagged checkout in the same shell as step 1.
+
+```sh
 ./ask.sh "Which nation won the most fencing golds at the 2024 Summer Olympics, and how many?"
-./serve.sh                                 # web app + live agent at http://127.0.0.1:8710
+./serve.sh
 ```
 
-The web app ([`web/`](web/README.md)) draws the graph as a star map, answers live, replays every
-recorded run with its trace, re-runs a submitted question and diffs it, and scrubs the LA 2028
-claim ledger through time. Its trace view labels the validation, time policy, coverage and cache
-steps, and the answer card shows badges for a time policy, validator drops and fast-path
-coverage. `web/dist` is committed, so `./serve.sh` needs no Node toolchain;
-`ROUND2_LEGACY_CONSOLE=1 ./serve.sh` opens the older single-page console.
+The local live console is at [http://127.0.0.1:8710](http://127.0.0.1:8710/).
+It uses your server-side `.env` to query TigerGraph and DeepSeek. The hosted
+[Meridian demo](https://kultzuki.github.io/TigerGraphV2/) runs recorded public and dev
+replays without credentials.
 
-Each run writes its TigerGraph request log next to the answer file. Settings are fixed in
-`.env.example`: `deepseek-flash`, temperature 0, seed 2028, thinking off. Dependencies are
-locked in `uv.lock` and every script runs `uv run --locked`.
-
-Checks:
+In another terminal, reproduce a sample or use `--qids` with the selected comma-separated
+question IDs in place of `--sample 5`. Preserve or set `bundle_root` to the absolute path
+of the original clone from step 1.
 
 ```sh
-./scripts/check.sh                                        # lock check + 166 offline tests
-uv run --locked python scripts/verify_build_cache.py      # build caches cover the corpus
-uv run --locked python evaluation/check_submission.py submission/round2 --tag round2-submission-v3.7
-uv run --locked python evaluation/judge_public.py hackathon-resources-round2/questions_public.jsonl submission/round2/answers_public.jsonl
-uv run --locked python evaluation/reproduce.py submission/round2/answers_public.jsonl hackathon-resources-round2/questions_public.jsonl --sample 5
-python3 evaluation/repeatability.py first_answers.jsonl second_answers.jsonl   # diff two runs
+uv run --locked python evaluation/reproduce.py \
+  "$bundle_root/submission/round2/answers_public.jsonl" \
+  hackathon-resources-round2/questions_public.jsonl --sample 5
+
+uv run --locked python evaluation/reproduce.py \
+  "$bundle_root/submission/round2/answers_hidden.jsonl" \
+  hackathon-resources-round2/questions_hidden.jsonl --sample 5
 ```
+
+The script writes a scorecard under `outputs/reproduce/` with comparisons for answer
+text, status, citations, and ordered TigerGraph query names and parameters. Prose
+wording can vary across API calls.
+
+To rerun both complete sets and validate the original bundle:
+
+```sh
+mkdir -p outputs/judging
+./run.sh hackathon-resources-round2/questions_public.jsonl outputs/judging/answers_public.jsonl \
+  > outputs/judging/public.run.json
+./run.sh hackathon-resources-round2/questions_hidden.jsonl outputs/judging/answers_hidden.jsonl \
+  > outputs/judging/hidden.run.json
+
+uv run --locked python evaluation/check_submission.py "$bundle_root/submission/round2" \
+  --tag round2-submission-v3.7
+```
+
+Each run manifest points to its TigerGraph request log. Dependencies are pinned in
+`uv.lock`. Use `./scripts/check.sh` for the offline test suite and
+`uv run --locked python scripts/verify_build_cache.py` to check cache coverage.
 
 ## Submission
 
