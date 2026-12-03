@@ -10,6 +10,7 @@ from shutil import copyfile
 from subprocess import TimeoutExpired, run
 from tempfile import mkdtemp
 from time import perf_counter_ns
+from urllib.parse import urlsplit
 
 from .config import ROOT
 from .graph import connect
@@ -62,6 +63,8 @@ def run_questions(settings, questions: Path, answers: Path):
             "source_commit": source_commit(),
             "questions_file": str(questions.resolve()), "graph": settings.graph,
             "model": cfg.model, "seed": cfg.seed, "provider": "chat_completions",
+            "model_host": urlsplit(cfg.url).hostname, "temperature": cfg.temperature,
+            "reasoning_effort": cfg.reasoning_effort or None, "thinking_param": cfg.thinking_param,
             "agent": "v3_react",
             "thinking": cfg.thinking, "followups": cfg.followups,
             "passage_rank": cfg.passage_rank,

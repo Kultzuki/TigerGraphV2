@@ -17,6 +17,10 @@ from .trace import TraceRecorder
 
 DEEPSEEK_MODEL_URL = "https://api.deepseek.com/v1/chat/completions"
 DEEPSEEK_MODEL = "deepseek-flash"
+# ROUND2_THINKING_PARAM values: "thinking" sends {"thinking": {"type": "enabled"|"disabled"}} (DeepSeek
+# API form), "chat_template_kwargs" sends {"chat_template_kwargs": {"thinking": bool}} (vLLM/SGLang),
+# "reasoning_effort" sends Gemini's effort level, "none" sends nothing.
+THINKING_PARAMS = ("auto", "thinking", "chat_template_kwargs", "reasoning_effort", "none")
 
 
 class AgentError(RuntimeError):
@@ -58,6 +62,8 @@ class ModelSettings:
     cache_hit_price_per_m: float = 0.006
     output_price_per_m: float = 1.20
     reasoning_effort: str = ""
+    # Request field that carries the thinking switch; "auto" picks it from the host and model.
+    thinking_param: str = "auto"
 
     @classmethod
     def load(cls):
@@ -114,6 +120,9 @@ class ModelSettings:
             raise ConfigurationError(
                 "ROUND2_REASONING_EFFORT must be one of: none, minimal, low, medium, high, xhigh."
             )
+        thinking_param = (env.get("ROUND2_THINKING_PARAM") or "auto").strip().lower()
+        if thinking_param not in THINKING_PARAMS:
+            raise ConfigurationError(f"ROUND2_THINKING_PARAM must be one of: {', '.join(THINKING_PARAMS)}.")
         return cls(model, url, key, integer("ROUND2_MAX_MODEL_CALLS", 20, 1),
                    integer("ROUND2_MAX_TOOL_CALLS", 20, 1), integer("ROUND2_MAX_GRAPH_CALLS", 40, 1),
                    integer("ROUND2_RETRIES", 3, 0), integer("ROUND2_MODEL_TIMEOUT", 60, 1),
@@ -123,7 +132,7 @@ class ModelSettings:
                    floating("ROUND2_INPUT_PRICE_PER_M", "0.30", 0.0, 1000.0),
                    floating("ROUND2_CACHE_HIT_PRICE_PER_M", "0.006", 0.0, 1000.0),
                    floating("ROUND2_OUTPUT_PRICE_PER_M", "1.20", 0.0, 1000.0),
-                   reasoning_effort)
+                   reasoning_effort, thinking_param)
 
 
 @dataclass(frozen=True)
@@ -221,15 +230,30 @@ def _gemini_reasoning_effort(cfg: ModelSettings, model_name: str) -> str | None:
     return "low"
 
 
-def _provider_extra_params(cfg: ModelSettings, model_name: str | None = None) -> dict[str, Any]:
+def _thinking_param(cfg: ModelSettings, model: str) -> str:
+    """The request field that switches thinking: the configured one, else the host's or model's own."""
+    if cfg.thinking_param != "auto":
+        return cfg.thinking_param
     host = urlsplit(cfg.url).hostname or ""
-    model = (model_name or cfg.model).strip()
     if host == "api.deepseek.com":
-        return {"thinking": {"type": "enabled" if cfg.thinking else "disabled"}}
+        return "thinking"
     if host == "generativelanguage.googleapis.com":
+        return "reasoning_effort"
+    if "deepseek" in model.lower():
+        return "chat_template_kwargs"
+    return "none"
+
+
+def _provider_extra_params(cfg: ModelSettings, model_name: str | None = None) -> dict[str, Any]:
+    model = (model_name or cfg.model).strip()
+    style = _thinking_param(cfg, model)
+    if style == "thinking":
+        # DeepSeek API form; OpenAI-compatible routers serving DeepSeek models can accept it too.
+        return {"thinking": {"type": "enabled" if cfg.thinking else "disabled"}}
+    if style == "reasoning_effort":
         effort = _gemini_reasoning_effort(cfg, model)
         return {"reasoning_effort": effort} if effort else {}
-    if "deepseek" in model.lower():
+    if style == "chat_template_kwargs":
         return {"chat_template_kwargs": {"thinking": cfg.thinking}}
     return {}
 

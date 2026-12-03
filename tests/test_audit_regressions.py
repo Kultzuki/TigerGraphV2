@@ -1,3 +1,4 @@
+import os
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -10,7 +11,8 @@ from round2.corpus import Document
 from round2.dataset import Dataset, lead_participation
 from round2.evidence_tools import EvidenceTools
 from round2.events import table_podium
-from round2.model import Model, ModelSettings, obj, text
+from round2.config import ConfigurationError
+from round2.model import Model, ModelSettings, _provider_extra_params, obj, text
 from round2.passages import build_index, search_index
 from round2.tool_results import Coverage, Gap, ToolResult
 from round2.tool_schemas import canonical_tool_call, dispatch_tool, format_tool_observation
@@ -236,3 +238,23 @@ class AuditRegressions(unittest.TestCase):
         payload = post.call_args.kwargs["json"]
         self.assertEqual((payload["chat_template_kwargs"], payload["seed"]), ({"thinking": False}, 42))
         self.assertEqual(self.trace.steps[0]["reasoning_tokens"], 0)
+
+    def test_thinking_param_setting_selects_the_request_field(self):
+        router = replace(self.cfg, model="deepseek/deepseek-v4.1-flash-1017-free",
+                         url="https://api.tokenrouter.com/v1/chat/completions")
+        # auto keeps the host/model rule: a DeepSeek model on another host gets chat_template_kwargs.
+        self.assertEqual(_provider_extra_params(router), {"chat_template_kwargs": {"thinking": False}})
+        self.assertEqual(_provider_extra_params(replace(router, thinking_param="thinking")),
+                         {"thinking": {"type": "disabled"}})
+        self.assertEqual(_provider_extra_params(replace(router, thinking_param="thinking", thinking=True)),
+                         {"thinking": {"type": "enabled"}})
+        self.assertEqual(_provider_extra_params(replace(router, thinking_param="none")), {})
+        official = replace(self.cfg, url="https://api.deepseek.com/v1/chat/completions")
+        self.assertEqual(_provider_extra_params(official), {"thinking": {"type": "disabled"}})
+        with patch.dict(os.environ, {"ROUND2_MODEL_URL": router.url, "ROUND2_MODEL": router.model,
+                                     "ROUND2_THINKING_PARAM": "thinking"}):
+            self.assertEqual(ModelSettings.load().thinking_param, "thinking")
+        with patch.dict(os.environ, {"ROUND2_MODEL_URL": router.url, "ROUND2_MODEL": router.model,
+                                     "ROUND2_THINKING_PARAM": "bogus"}):
+            with self.assertRaises(ConfigurationError):
+                ModelSettings.load()
