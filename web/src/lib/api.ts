@@ -25,7 +25,7 @@ async function getJSON<T>(path: string): Promise<T> {
 
 function once<T>(path: string): Promise<T> {
   if (!cache.has(path)) {
-    const pending = getJSON<T>(path).catch((error: unknown) => {
+    const pending = getJSON<T>(import.meta.env.BASE_URL + path).catch((error: unknown) => {
       cache.delete(path);
       throw error;
     });
@@ -34,10 +34,10 @@ function once<T>(path: string): Promise<T> {
   return cache.get(path) as Promise<T>;
 }
 
-export const loadSite = () => once<Site>("/data/site.json");
-export const loadGraph = () => once<GraphData>("/data/graph.json");
-export const loadClaims = () => once<ClaimsData>("/data/claims.json");
-export const loadRun = (split: Split) => once<RunFile>(`/data/runs/${split}.json`);
+export const loadSite = () => once<Site>("data/site.json");
+export const loadGraph = () => once<GraphData>("data/graph.json");
+export const loadClaims = () => once<ClaimsData>("data/claims.json");
+export const loadRun = (split: Split) => once<RunFile>(`data/runs/${split}.json`);
 
 async function api<T>(path: string, init?: RequestInit, timeoutMs = 180_000): Promise<T> {
   const controller = new AbortController();

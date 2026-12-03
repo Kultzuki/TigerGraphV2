@@ -1062,7 +1062,8 @@ class ReActAgentTests(unittest.TestCase):
         agent, _ = self._make_agent(turns, structured=structured, evidence=evidence)
         ans = agent.answer("Some question?")
         self.assertEqual(ans["status"], "not_in_corpus")
-        self.assertEqual(ans["answer"], "Not found.")
+        # The answer is rendered from the validated items, not the model's free text.
+        self.assertEqual(ans["answer"], "The corpus does not establish what is asked: Event.")
 
         structured.events.side_effect = GraphError("TG down")
         turns2 = [_turn(_tool_call("g1", "olympic_events", {"year": 2024}))]
@@ -1084,7 +1085,7 @@ class ReActAgentTests(unittest.TestCase):
         agent, model = self._make_agent(turns, structured=structured, cfg=cfg)
         ans = agent.answer("Missing event?")
         self.assertEqual(ans["status"], "not_in_corpus")
-        self.assertEqual(ans["answer"], "Empty.")
+        self.assertEqual(ans["answer"], "The corpus does not establish what is asked: Event.")
         # Second turn must force submit_answer tool_choice
         self.assertEqual(model.chat_turn.call_args_list[1].kwargs["tool_choice"], {"type": "function", "function": {"name": "submit_answer"}})
 
@@ -1182,11 +1183,27 @@ class ReActAgentTests(unittest.TestCase):
         q_file.write_text("".join(json.dumps(q) + "\n" for q in questions), encoding="utf-8")
 
         corpus = {"Q1759650": "Swades film text"}
+        review_inputs = []
 
         def fake_post(url, timeout, allow_redirects, headers, **request):
             msgs = request["json"]["messages"]
             resp = MagicMock(status_code=200)
-            if len(msgs) == 2:
+            tool_names = [t["function"]["name"] for t in request["json"].get("tools", [])]
+            if tool_names == ["review_projection"]:
+                # The independent coverage review sees the original question and the computed result.
+                review_inputs.append(json.loads(msgs[1]["content"]))
+                resp.json.return_value = {
+                    "usage": {"prompt_tokens": 30, "prompt_cache_hit_tokens": 20, "completion_tokens": 10},
+                    "choices": [{"finish_reason": "tool_calls", "message": {
+                        "role": "assistant", "content": "",
+                        "tool_calls": [{"id": "r1", "type": "function", "function": {
+                            "name": "review_projection", "arguments": json.dumps({"requirements": [
+                                {"request": "films titled Swades released from 2000 with years",
+                                 "output": "film_filter"}]}),
+                        }}],
+                    }}],
+                }
+            elif len(msgs) == 2:
                 arguments = {"title": "Swades"}
                 if msgs[1]["content"] == questions[1]["question"]:
                     arguments["released_from"] = 2000
@@ -1255,7 +1272,14 @@ class ReActAgentTests(unittest.TestCase):
         direct = rows[1]
         self.assertEqual((direct["status"], direct["answer"], direct["citations"]),
                          ("answered", [{"title": "Swades", "year": 2004}], ["Q1759650"]))
-        self.assertEqual((direct["input_tokens"], direct["output_tokens"]), (50, 15))
+        # The review call is counted in the question's usage and trace.
+        self.assertEqual((direct["input_tokens"], direct["output_tokens"]), (80, 25))
+        review, = review_inputs
+        self.assertEqual(review["question"], questions[1]["question"])
+        self.assertEqual(review["candidates"][0]["value"], [{"title": "Swades", "year": 2004}])
+        self.assertNotIn("asks", review)
+        self.assertEqual([s["tool"] for s in direct["trace"] if "input_tokens" in s],
+                         ["agent_turn_1", "review_projection"])
         self.assertEqual(sum(step["tigergraph"] for step in direct["trace"]), 1)
         projection, = [step for step in direct["trace"] if step["tool"] == "direct_projection"]
         self.assertTrue(projection["passed"])
@@ -1265,10 +1289,10 @@ class ReActAgentTests(unittest.TestCase):
         self.assertEqual(fact["support"], ["o1.1"])
         coverage_check, = [step for step in direct["trace"] if step["tool"] == "coverage_check"]
         self.assertTrue(coverage_check["complete"])
-        self.assertEqual(manifest["model_calls"], 3)
-        self.assertEqual(manifest["cache_hit_tokens"], 100)
-        self.assertEqual(manifest["cache_miss_tokens"], 80)
-        self.assertAlmostEqual(manifest["cache_hit_rate_pct"], 55.56, places=2)
+        self.assertEqual(manifest["model_calls"], 4)
+        self.assertEqual(manifest["cache_hit_tokens"], 120)
+        self.assertEqual(manifest["cache_miss_tokens"], 90)
+        self.assertAlmostEqual(manifest["cache_hit_rate_pct"], 57.14, places=2)
         self.assertGreater(manifest["estimated_cost_usd"], 0.0)
 
     def test_phase4_status_derivation_absence_check_grounding_and_typography(self):
@@ -1353,8 +1377,9 @@ class ReActAgentTests(unittest.TestCase):
         ], structured=structured)
         ans_gr = agent_gr.answer("Who directed Film A?")
         self.assertEqual(model_gr.chat_turn.call_count, 3)
-        self.assertEqual(ans_gr["answer"], "Sipho Asante-Mensah directed it.")
-        self.assertEqual(ans_gr["explanation"], "From Q1.")
+        # The single validated value is the answer; the model's free text cannot add to it.
+        self.assertEqual(ans_gr["answer"], "Sipho Asante-Mensah")
+        self.assertEqual(ans_gr["explanation"], "From Q1. Director: stated by Q1.")
         # The fixture trace is shared across the sub-cases above; the last two belong to case 4.
         gc_steps = [s for s in ans_gr["trace"] if s["tool"] == "validate_answer"]
         self.assertEqual([s["passed"] for s in gc_steps][-2:], [False, True])
@@ -1627,7 +1652,7 @@ class AgentLoopTuningTests(unittest.TestCase):
             _turn(ToolCall(id="s1", name="submit_answer", arguments_raw=raw)),
         ])
         ans = agent.answer("What is the runtime of Film A?")
-        self.assertEqual((ans["status"], ans["answer"], ans["citations"]), ("answered", "- Runtime: 120", ["Q1"]))
+        self.assertEqual((ans["status"], ans["answer"], ans["citations"]), ("answered", 120, ["Q1"]))
         self.assertEqual(model.chat_turn.call_count, 2)
         step, = self._steps(ans, "validate_answer")
         self.assertTrue(step["answer_unparsed"])
@@ -1684,14 +1709,14 @@ class AgentLoopTuningTests(unittest.TestCase):
         refused = agent._set_policy('{"mode":"known_by","at":"2024-07-24T23:59:59+00:00"}', ledger, [])
         self.assertIn("names no instant in 2024", refused["error"])
         self.assertIsNone(ledger.policy)
-        # A dated ledger call runs with its own mode/at but does not become the question's policy,
-        # and its echoed `at` does not ground a later policy.
+        # A dated ledger call with an ungrounded instant is refused before it runs, sets no policy,
+        # and leaves nothing that could ground a later policy.
         obs, _, _ = agent._execute_tool_call(
             "get_claim_ledger", json.dumps({"doc_ids": ["D1"], "mode": "known_by", "at": "2024-07-24T23:59:59+00:00"}),
             ledger)
         self.assertIsNone(ledger.policy)
-        self.assertIn("no time policy was set", obs["policy_note"])
-        self.assertEqual(evidence.get_claim_ledger.call_args.kwargs.get("mode"), "known_by")
+        self.assertIn("2024", obs["error"])
+        evidence.get_claim_ledger.assert_not_called()
         self.assertIn("error", agent._set_policy('{"mode":"known_by","at":"2024-07-24T23:59:59+00:00"}', ledger, []))
         # Once the evidence shows a 2028 date, a 2028 instant is grounded.
         agent._execute_tool_call("hipporag_search", json.dumps({"query": "blog jury"}), ledger)
@@ -1728,8 +1753,11 @@ class AgentLoopTuningTests(unittest.TestCase):
             _turn(_tool_call("bad", "films", {**good, "bogus_argument": 1})),
             _turn(_tool_call("good", "films", good)),
         ], structured=structured)
+        model.ask = MagicMock(return_value={"requirements": [
+            {"request": "films directed by Ron Howard released by 1994", "output": "film_filter"}]})
         ans = agent.answer("Which films directed by Ron Howard were released by 1994?")
         self.assertEqual(model.chat_turn.call_count, 2)
+        self.assertEqual(model.ask.call_count, 1)
         self.assertEqual((ans["status"], ans["answer"]), ("answered", [{"title": "Splash", "year": 1984}]))
         error, = self._steps(ans, "tool_error")
         self.assertIn("bogus_argument", error["message"])

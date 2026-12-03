@@ -404,7 +404,8 @@ class StructuredTools:
             max_pages = max(1, self.trace.max_graph_calls - self.trace.graph_calls - GRAPH_SCAN_MARGIN)
         rows = []
         for payload in pages(self.conn, self.trace, EVENTS, scope.params(), page_size=page_size,
-                             offset=offset, adaptive=offset is None, max_pages=max_pages):
+                             offset=offset, adaptive=offset is None, max_pages=max_pages,
+                             stop_at_budget=offset is None):
             rows.extend(_event_rows(payload))
         scanned = len(rows)
         matched = payload["matched"]
@@ -427,7 +428,8 @@ class StructuredTools:
                 for group, members in sorted(rows_by(events.rows, by).items())]
         coverage = replace(events.coverage, scope={**events.coverage.scope, "group_by": by}, returned=len(rows))
         return ToolResult(rows, coverage, {**events.summary,
-                                          "extrema": extrema(rows, key="group", value="count", established=True)})
+                                          "extrema": extrema(rows, key="group", value="count",
+                                                             established=not events.coverage.truncated)})
 
     def series_trend(self, scope: EventScope, *, metric: Literal["competitors", "nations", "teams"],
                      unit: str = "", page_size: int = DEFAULT_PAGE_SIZE) -> ToolResult:
@@ -450,7 +452,8 @@ class StructuredTools:
             groups = rows_by((row for row in members if row["state"] == "reported"), "unit")
             if len(groups) > 1:
                 gaps.append(Gap(series_id, metric, "mixed_units", row_references(members)))
-            established = len(groups) == 1 and not events.coverage.gaps and all(row["state"] == "reported" for row in members)
+            established = (len(groups) == 1 and not events.coverage.gaps and not events.coverage.truncated
+                           and all(row["state"] == "reported" for row in members))
             summaries.append({"series_id": series_id, "extrema_by_unit": {
                 key: extrema(group, key="id", value="value", established=established)
                 for key, group in sorted(groups.items())
@@ -478,8 +481,13 @@ class StructuredTools:
             gaps.append(Gap("events", metric, "mixed_units", row_references(measured)))
         coverage = replace(events.coverage, scope={**events.coverage.scope, "metric": metric, "unit": unit},
                            gaps=gap_order(gaps))
+        # Events whose infobox does not report a nation count are not part of the compared population:
+        # the bound is established over the reporting events, labeled "reported rows only" in the
+        # observation, and the fast path still declines it (coverage has gaps). A truncated scan or any
+        # other gap (unparsed, conflicting, mixed units) establishes nothing.
         reported_only = metric == "nations" and all(g.reason == "missing" for g in gaps)
-        bounds = extrema(measured, key="id", value="value", established=comparable and (not gaps or reported_only))
+        bounds = extrema(measured, key="id", value="value",
+                         established=comparable and (not gaps or reported_only) and not events.coverage.truncated)
         return ToolResult(rows, coverage, {**events.summary, "extrema": bounds, "reported": len(measured),
                                           "omitted": len(rows) - len(measured)})
 

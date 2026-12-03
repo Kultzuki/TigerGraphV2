@@ -6,6 +6,8 @@ import { Spinner } from "./Bits";
 interface Props {
   groups: { label: string; items: Example[] }[];
   live: boolean;
+  /** null while the /api health check is still pending. */
+  checking?: boolean;
   source: "live" | "recorded";
   onSource: (s: "live" | "recorded") => void;
   busy: boolean;
@@ -15,11 +17,11 @@ interface Props {
   question: string;
   onQuestion: (q: string) => void;
   onAsk: (q: string) => void;
+  onRecording: (example: Example) => void;
 }
 
-const STAGES = ["Planning the lookup", "Querying TigerGraph", "Reading evidence", "Validating the answer"];
 
-export function AskPanel({ groups, live, source, onSource, busy, elapsed, error, suggestions, question, onQuestion, onAsk }: Props) {
+export function AskPanel({ groups, live, checking, source, onSource, busy, elapsed, error, suggestions, question, onQuestion, onAsk, onRecording }: Props) {
   const [group, setGroup] = useState(0);
   const box = useRef<HTMLTextAreaElement | null>(null);
   const current = groups[group]?.items ?? [];
@@ -33,12 +35,11 @@ export function AskPanel({ groups, live, source, onSource, busy, elapsed, error,
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
-  const stage = STAGES[Math.min(STAGES.length - 1, Math.floor(elapsed / 1600))];
   return (
     <section className="panel ask-panel" aria-label="Ask the graph">
       <div className="panel-head">
-        <h2>Ask the graph</h2>
-        <span className="kbd-hint">
+        <h2>{source === "live" ? "Ask the graph" : "Browse recordings"}</h2>
+        <span className="kbd-hint" aria-label="Press Command or Control and Enter to submit" title="⌘/Ctrl + Enter submits; / focuses the box">
           <kbd>⌘</kbd>
           <kbd>↵</kbd>
         </span>
@@ -54,8 +55,9 @@ export function AskPanel({ groups, live, source, onSource, busy, elapsed, error,
           ref={box}
           value={question}
           rows={3}
+          aria-label={source === "live" ? "Question for the live agent" : "Search recorded questions"}
           maxLength={600}
-          placeholder={live && source === "live" ? "Ask anything about the corpus…" : "Pick a recorded question below, or type one"}
+          placeholder={live && source === "live" ? "Ask anything about the corpus…" : "Search public and dev questions…"}
           onChange={(e) => onQuestion(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
@@ -66,34 +68,54 @@ export function AskPanel({ groups, live, source, onSource, busy, elapsed, error,
         />
         <div className="ask-row">
           <div className="seg seg-sm" role="radiogroup" aria-label="Answer source">
-            <button type="button" className={source === "live" ? "is-on" : ""} disabled={!live} onClick={() => onSource("live")} title={live ? "Run the agent now" : "Start ./serve.sh to ask live"}>
-              <span className={`live-dot${live ? " is-live" : ""}`} /> Live
+            <button
+              type="button"
+              role="radio"
+              aria-checked={source === "live"}
+              className={source === "live" ? "is-on" : ""}
+              disabled={!live}
+              onClick={() => onSource("live")}
+              title={live ? "Run the agent now" : "Start ./serve.sh to ask live"}
+            >
+              <span className={`live-dot${live ? " is-live" : ""}`} aria-hidden /> Live
             </button>
-            <button type="button" className={source === "recorded" ? "is-on" : ""} onClick={() => onSource("recorded")}>
+            <button type="button" role="radio" aria-checked={source === "recorded"} className={source === "recorded" ? "is-on" : ""} onClick={() => onSource("recorded")}>
               Recorded
             </button>
           </div>
           <button type="submit" className="btn btn-primary" disabled={busy || !question.trim()}>
-            {busy ? <Spinner /> : "Ask"}
+            {busy ? <Spinner label="Asking" /> : source === "live" ? "Ask" : "Search"}
             {!busy && <span aria-hidden> →</span>}
           </button>
         </div>
       </form>
+      {!live && !checking && (
+        <p className="ask-note">
+          <span className="ask-note-tag">Replay only</span> No live agent is reachable from this page, so answers are replayed from the recorded public and
+          dev runs. Run <code>./serve.sh</code> locally to ask new questions on TigerGraph.
+        </p>
+      )}
       {busy && (
         <div className="ask-progress" aria-live="polite">
           <span className="progress-bar">
             <span />
           </span>
-          <span>{stage}…</span>
+          <span>Waiting for the live answer…</span>
           <span className="mono dim">{(elapsed / 1000).toFixed(1)} s</span>
         </div>
       )}
-      {error && <div className="ask-error">{error}</div>}
+      {error && (
+        <div className="ask-error" role="alert">
+          {error}
+        </div>
+      )}
       {suggestions.length > 0 && (
         <div className="suggestions">
-          <div className="dim">Closest recorded questions</div>
+          <div className="dim">
+            {suggestions.length} matching recording{suggestions.length === 1 ? "" : "s"} · open one to replay it
+          </div>
           {suggestions.map((s) => (
-            <button key={`${s.split}:${s.qid}`} type="button" className="example" onClick={() => onAsk(s.question)}>
+            <button key={`${s.split}:${s.qid}`} type="button" className="example" onClick={() => onRecording(s)}>
               <span className="example-split">{s.split}</span>
               <span className="example-text">{s.question}</span>
             </button>
@@ -101,7 +123,7 @@ export function AskPanel({ groups, live, source, onSource, busy, elapsed, error,
         </div>
       )}
       <div className="examples">
-        <div className="tab-wrap" role="tablist">
+        <div className="tab-wrap" role="tablist" aria-label="Example question groups">
           {groups.map((g, i) => (
             <button key={g.label} type="button" role="tab" aria-selected={i === group} className={`tab-chip${i === group ? " is-on" : ""}`} onClick={() => setGroup(i)}>
               {g.label}
@@ -120,7 +142,8 @@ export function AskPanel({ groups, live, source, onSource, busy, elapsed, error,
               className="example"
               onClick={() => {
                 onQuestion(ex.question);
-                onAsk(ex.question);
+                if (source === "live") onAsk(ex.question);
+                else onRecording(ex);
               }}
               title={ex.question}
             >

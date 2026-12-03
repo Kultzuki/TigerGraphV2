@@ -9,9 +9,8 @@ import { AnswerCard } from "../components/AnswerCard";
 import { Check, Spinner, Stat, StatusBadge } from "../components/Bits";
 
 const SPLITS: { id: Split; label: string; note: string }[] = [
-  { id: "public", label: "Public 50", note: "published answers · scored by our judge" },
-  { id: "hidden", label: "Hidden 50", note: "submitted · scored by the organisers" },
-  { id: "dev", label: "Dev 55", note: "our own unseen questions" },
+  { id: "public", label: "Public", note: "published answers · scored by our judge" },
+  { id: "dev", label: "Dev", note: "written from the corpus · no public overlap" },
 ];
 const STATUS_ORDER: Status[] = ["answered", "partial", "not_in_corpus"];
 
@@ -71,6 +70,7 @@ type SortKey = "qid" | "status" | "score" | "latency" | "tokens" | "llm" | "tg";
 interface Props {
   site: Site;
   runs: Partial<Record<Split, RunFile>>;
+  runErrors?: Partial<Record<Split, string>>;
   loadRun: (s: Split) => void;
   live: boolean;
   titleOf: (doc: string) => string;
@@ -79,7 +79,7 @@ interface Props {
   onOpen: (o: { split: Split; qid: string } | null) => void;
 }
 
-export function ResultsPage({ site, runs, loadRun, live, titleOf, onCitation, open, onOpen }: Props) {
+export function ResultsPage({ site, runs, runErrors, loadRun, live, titleOf, onCitation, open, onOpen }: Props) {
   const [split, setSplit] = useState<Split>(open?.split ?? "public");
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState<Status | "all">("all");
@@ -95,13 +95,14 @@ export function ResultsPage({ site, runs, loadRun, live, titleOf, onCitation, op
   const stats = useMemo(() => {
     const counts = { answered: 0, partial: 0, not_in_corpus: 0 } as Record<Status, number>;
     let tokens = 0;
-    let cost = 0;
+    let cost: number | null = 0;
     let judged = 0;
     let score = 0;
     for (const r of rows) {
       counts[r.status] += 1;
       tokens += r.input_tokens + r.output_tokens;
-      cost += costOf(r, run?.meta);
+      const c = costOf(r, run?.meta);
+      cost = cost === null || c === null ? null : cost + c;
       if (r.judge) {
         judged += 1;
         score += r.judge.score;
@@ -158,17 +159,25 @@ export function ResultsPage({ site, runs, loadRun, live, titleOf, onCitation, op
           <h1>Results</h1>
           <p className="lede">Every number here is recomputed from the answer files that were submitted. Open a question to see its full trace, or re-run it live.</p>
         </div>
-        <div className="seg seg-lg" role="tablist">
+        <div className="seg seg-lg" role="tablist" aria-label="Question set">
           {SPLITS.map((s) => (
             <button key={s.id} type="button" role="tab" aria-selected={split === s.id} className={split === s.id ? "is-on" : ""} onClick={() => setSplit(s.id)}>
-              {s.label}
+              {s.label} {site.runs[s.id] ?? runs[s.id]?.rows.length ?? ""}
               <small>{s.note}</small>
             </button>
           ))}
         </div>
       </div>
 
-      {!run ? (
+      {!run && runErrors?.[split] ? (
+        <div className="panel center-pad" role="alert">
+          <h3>Could not load the {split} run</h3>
+          <p className="dim">{runErrors[split]}</p>
+          <button type="button" className="btn" onClick={() => loadRun(split)}>
+            Try again
+          </button>
+        </div>
+      ) : !run ? (
         <div className="panel center-pad">
           <Spinner label="Loading recorded run…" />
         </div>
@@ -181,18 +190,18 @@ export function ResultsPage({ site, runs, loadRun, live, titleOf, onCitation, op
             <div className="panel summary-card stats-grid">
               <Stat
                 label="Accuracy"
-                value={split === "hidden" ? "—" : stats.accuracy !== null ? stats.accuracy.toFixed(1) : "—"}
-                unit={split === "hidden" ? "" : "%"}
+                value={stats.accuracy !== null ? stats.accuracy.toFixed(1) : "—"}
+                unit="%"
                 tone="accent"
-                hint={split === "hidden" ? "scored by the organisers" : site.accuracy_method}
+                hint={site.accuracy_method}
               />
-              <Stat label="Status vs key" value={split === "hidden" ? "—" : `${stats.statusOk}`} unit={split === "hidden" ? "" : `/${rows.length}`} />
+              <Stat label="Status vs key" value={`${stats.statusOk}`} unit={`/${rows.length}`} />
               <Stat label="Tokens / q" value={int(metrics?.tokens_per_question_avg ?? stats.tokens)} />
               <Stat label="LLM calls / q" value={(metrics?.llm_calls_per_question_avg ?? rows.reduce((n, r) => n + summarize(r).llmCalls, 0) / Math.max(1, rows.length)).toFixed(2)} />
               <Stat label="TigerGraph / q" value={(metrics?.tigergraph_queries_per_question_avg ?? rows.reduce((n, r) => n + summarize(r).graphQueries, 0) / Math.max(1, rows.length)).toFixed(2)} />
               <Stat label="Latency p50" value={seconds(metrics?.latency_ms_p50 ?? percentile(stats.latency, 0.5))} />
               <Stat label="Latency p95" value={seconds(metrics?.latency_ms_p95 ?? percentile(stats.latency, 0.95))} />
-              <Stat label="Cost" value={usd(metrics?.cost_usd_total ?? stats.cost)} tone="warm" />
+              <Stat label="Cost" value={usd(metrics?.cost_usd_total ?? (split === "dev" ? site.dev?.cost_usd_total : undefined) ?? stats.cost)} tone="warm" hint="Estimated from the run's token prices" />
             </div>
             <div className="panel summary-card charts">
               <Bars rows={rows} value={(r) => r.latency_ms} format={seconds} label="Latency per question" />
@@ -202,15 +211,17 @@ export function ResultsPage({ site, runs, loadRun, live, titleOf, onCitation, op
 
           <section className="panel table-panel">
             <div className="table-tools">
-              <input type="search" placeholder="Filter by id or question…" value={query} onChange={(e) => setQuery(e.target.value)} />
-              <div className="seg seg-sm">
+              <input type="search" aria-label="Filter questions by id or text" placeholder="Filter by id or question…" value={query} onChange={(e) => setQuery(e.target.value)} />
+              <div className="seg seg-sm" role="group" aria-label="Filter by status">
                 {(["all", ...STATUS_ORDER] as const).map((s) => (
-                  <button key={s} type="button" className={status === s ? "is-on" : ""} onClick={() => setStatus(s)}>
+                  <button key={s} type="button" aria-pressed={status === s} className={status === s ? "is-on" : ""} onClick={() => setStatus(s)}>
                     {s === "all" ? "All" : STATUS_LABEL[s]}
                   </button>
                 ))}
               </div>
-              <span className="dim">{view.length} questions</span>
+              <span className="dim" aria-live="polite">
+                {view.length} question{view.length === 1 ? "" : "s"}
+              </span>
             </div>
             <div className="table-scroll">
               <table className="runs-table">
@@ -219,7 +230,7 @@ export function ResultsPage({ site, runs, loadRun, live, titleOf, onCitation, op
                     {head("qid", "Id")}
                     <th>Question</th>
                     {head("status", "Status")}
-                    {split !== "hidden" && head("score", "Score")}
+                    {head("score", "Score")}
                     {head("latency", "Latency")}
                     {head("tokens", "Tokens")}
                     {head("llm", "LLM")}
@@ -227,18 +238,29 @@ export function ResultsPage({ site, runs, loadRun, live, titleOf, onCitation, op
                   </tr>
                 </thead>
                 <tbody>
+                  {view.length === 0 && (
+                    <tr>
+                      <td colSpan={8} className="dim empty-row">
+                        No questions match this filter.
+                      </td>
+                    </tr>
+                  )}
                   {view.map((r) => {
                     const s = summarize(r);
                     const mismatch = r.gold?.status && r.gold.status !== r.status;
                     return (
                       <tr key={r.qid} className={selected?.qid === r.qid ? "is-on" : ""} onClick={() => onOpen({ split, qid: r.qid })}>
-                        <td className="mono dim">{r.qid}</td>
+                        <td className="mono dim">
+                          <button type="button" className="row-open" onClick={(e) => { e.stopPropagation(); onOpen({ split, qid: r.qid }); }} aria-label={`Open ${r.qid}: ${r.question ?? ""}`}>
+                            {r.qid}
+                          </button>
+                        </td>
                         <td className="q-cell">{r.question}</td>
                         <td>
                           <StatusBadge status={r.status} size="sm" />
                           {mismatch && <span className="warn-text small"> key: {STATUS_LABEL[r.gold!.status!]}</span>}
                         </td>
-                        {split !== "hidden" && <td className="num">{r.judge ? <ScorePill score={r.judge.score} /> : "—"}</td>}
+                        <td className="num">{r.judge ? <ScorePill score={r.judge.score} /> : "—"}</td>
                         <td className="num">{seconds(r.latency_ms)}</td>
                         <td className="num">{int(r.input_tokens + r.output_tokens)}</td>
                         <td className="num">{s.llmCalls}</td>
@@ -259,6 +281,7 @@ export function ResultsPage({ site, runs, loadRun, live, titleOf, onCitation, op
             row={selected}
             meta={run.meta}
             source="recorded"
+            split={split}
             titleOf={titleOf}
             onCitation={onCitation}
             actions={<Reproduce row={selected} live={live} />}
@@ -283,9 +306,9 @@ function Drawer({ children, onClose }: { children: React.ReactNode; onClose: () 
   }, [onClose]);
   return (
     <div className="drawer-wrap">
-      <button type="button" className="drawer-scrim" aria-label="Close" onClick={onClose} />
+      <button type="button" className="drawer-scrim" aria-label="Close answer detail" tabIndex={-1} onClick={onClose} />
       <aside className="drawer" aria-label="Answer detail">
-        <button type="button" className="close" onClick={onClose} aria-label="Close">
+        <button type="button" className="close" onClick={onClose} aria-label="Close answer detail" autoFocus>
           ×
         </button>
         {children}

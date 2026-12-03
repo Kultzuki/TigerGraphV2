@@ -3,6 +3,82 @@
 Each submission tag names the code that produced its answer files. Numbers are from the runs
 recorded under `outputs/` at the time (public accuracy is our own measurement).
 
+## V3.8 (uncommitted; tag pending)
+
+Model switch and answer-rendering release: the runtime model is Google Gemini 4 Neon, code
+renders the answer from the validated items, and the fast path needs an independent review. The
+graph data is unchanged (the committed claim cache is reused with no model call).
+Results: see "Results (v3.8, Gemini 4 Neon)" in `README.md`.
+
+- **Model.** DeepSeek (`deepseek-flash`, out of credit) replaced by `gemini-4-neon` through
+  Google's OpenAI-compatible endpoint, thinking on at medium effort:
+  - `.env.example`: `ROUND2_MODEL_URL=https://generativelanguage.googleapis.com/v1beta/openai/chat/completions`,
+    `ROUND2_THINKING=true`, `ROUND2_REASONING_EFFORT=medium` (with thinking off the code rejects any
+    reasoning tokens), `ROUND2_MODEL_TIMEOUT=180`, temperature 0; the DeepSeek URL stays as a
+    commented alternative;
+  - `ROUND2_BUILD_MODEL=deepseek-flash` is the claim-extraction cache key, so `./build.sh` reuses
+    `data/round2/claim-cache` with no model call (`scripts/verify_build_cache.py` prints "OK: build
+    caches cover the corpus; no model call needed."); left at the runtime model, the cache misses
+    and the graph would change;
+  - `ROUND2_SEED` is not sent to Gemini (the code omits it for that host);
+  - prices at Google standard tier: $3.00 input, $0.15 cached input, $15.00 output per million
+    tokens, output including thinking;
+  - token accounting: Gemini reports thinking only in `total_tokens`, so `_record_usage` in
+    `model.py` adds `total - prompt - completion` to output tokens and records it as
+    `reasoning_tokens`. Budgets are unchanged (7 turns, 20 model calls, 20 tool calls, 40 graph
+    queries).
+- **Answer validation and grounding** (`evidence_refs.py`, `grounding.py`, `react_agent.py`):
+  - every fact is checked against its own cited rows: numbers, multi-word names, proper words and
+    now ordinary content words, so a number-free invented claim ("was disqualified") is rejected;
+  - subject binding splits coordinated clauses, so a number must be stated about the same named
+    subject and values swapped between two people are rejected; computations
+    (count/sum/min/max/mean/difference/ratio) are re-run by code;
+  - numbers in the question, document ids, offsets and other locator fields no longer ground
+    anything;
+  - a value whose own supporting claim or verdict is typed unavailable or unconfirmed (modality or
+    resolved state) cannot be submitted as established; on the final attempt it is reported as not
+    established.
+- **Code-rendered answers.** The answer is rendered from the validated asked items (one
+  `item: value` line each; a single item keeps its native value shape, lists stay lists); asked
+  items that are not established are stated as missing, so partial answers say what is missing.
+  The model's answer text is recorded (`answer_text_ignored`), not emitted. The explanation keeps
+  only the model's sentences that the cited evidence states, then code adds the documents each
+  item came from and the time policy used. Citations are the union of per-fact documents; context
+  items are validated but neither rendered nor cited. This replaces the v3.7 rule that dropped
+  explanation sentences with unstated numbers (small counts 0–10 exempt).
+- **Time.**
+  - Publication time vs effective time (`claim_resolution.py`): a notice already published at the
+    policy instant that takes effect later resolves as `announced_future` while the value in force
+    still stands, under `known_by` and `valid_at`; resolution notes say so;
+  - a time-policy instant must be grounded by the question text literally or by typed evidence
+    (publication/validity times of the shown sources, full calendar dates in rows); a row that only
+    contains the year's digits no longer authorizes it. An ungrounded dated ledger call is refused
+    before it runs (v3.7 ran it for that call only);
+  - citations hidden by the time policy are removed from every fact.
+- **Fast-path coverage review.** The turn-1 fast path also requires an independent model call
+  (`review_projection`) that sees the original question and the computed results, not the
+  planner's `asks`, and maps every requested result to an output. If anything is missing the agent
+  continues ReAct with the rows already fetched (no repeated graph query). The review is counted in
+  tokens and recorded in the `direct_projection` trace step.
+- **Recovery and aggregation:**
+  - an empty `hipporag_search` restricted by `document_kind` or `doc_ids` is repeated once over the
+    whole corpus before absence can be accepted (trace step `broaden_search`);
+  - event scans that would exceed the graph budget stop with the pages read and are reported
+    truncated with `next_offset` (trace step `graph_budget_partial`); extrema and trend bounds are
+    not established when the scan is truncated or values are missing
+    (`extrema_population: "reported rows only"`);
+  - tables: tied rows beyond the summary cap get an exact-filter continuation; rows cut from an
+    observation get a continuation offset; the table overview reports `rows_with_leading_integer`
+    and `leading_integer_range`; header misalignment no longer mislabels columns;
+  - medal summaries keep every athlete tied with the last one shown.
+- **Web app and console.** The public browsing API and the static site serve public and dev runs
+  only; hidden-set answers stay in the submission bundle (`discover_submissions` defaults to
+  `include_hidden=False`; `web/public/data/runs/hidden.json` removed). The static site uses
+  relative URLs and works under a project subpath. New per-fact view in the answer card.
+- **Tests:** 192 offline tests (`.venv/bin/python -m unittest discover -s tests`), including the
+  new `tests/test_acceptance_v38.py`.
+- **New trace steps:** `broaden_search`, `graph_budget_partial`; `review_projection` model call.
+
 ## V3.7 (`round2-submission-v3.7`)
 
 Answer-validation release: code checks every value the agent submits against the rows it cites,

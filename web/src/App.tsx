@@ -3,12 +3,12 @@
 // tab away. Recorded runs replay anywhere; with ./serve.sh running every question goes live.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { askLive, checkHealth, loadClaims, loadGraph, loadRun, loadSite } from "./lib/api";
-import { normalizeQuestion, similarity, summarize } from "./lib/format";
+import { summarize } from "./lib/format";
 import type { AnswerLine, ClaimsData, Example, GraphData, Health, RunFile, RunMeta, Site, Split } from "./lib/types";
 import { Constellation, type ConstellationHandle, type Highlight, type Insets } from "./graph/Constellation";
 import { AnswerCard } from "./components/AnswerCard";
 import { AskPanel } from "./components/AskPanel";
-import { Spinner } from "./components/Bits";
+import { AnswerSkeleton, Spinner } from "./components/Bits";
 import { Legend, MetricsStrip, NodeCard, PAGES, TopBar, type Page } from "./components/Chrome";
 import { DocsPage } from "./pages/Docs";
 import { ExplorePage } from "./pages/Explore";
@@ -16,12 +16,13 @@ import { LedgerPage } from "./pages/Ledger";
 import { ResultsPage } from "./pages/Results";
 
 const PARAMS = new URLSearchParams(window.location.search);
-const SPLITS: Split[] = ["public", "hidden", "dev"];
+const SPLITS: Split[] = ["public", "dev"];
 
 interface Shown {
   row: AnswerLine;
   source: "live" | "recorded";
   meta?: RunMeta;
+  split?: Split;
 }
 
 function useWide() {
@@ -41,6 +42,7 @@ export function App() {
   const [claims, setClaims] = useState<ClaimsData | null>(null);
   const [runs, setRuns] = useState<Partial<Record<Split, RunFile>>>({});
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [runErrors, setRunErrors] = useState<Partial<Record<Split, string>>>({});
   const [health, setHealth] = useState<Health | null>(null);
   const [page, setPageState] = useState<Page>(() => PAGES.find((p) => p.id === PARAMS.get("tab"))?.id ?? "ask");
   const [theme, setTheme] = useState(() => PARAMS.get("theme") ?? localStorage.getItem("meridian-theme") ?? "meridian");
@@ -51,6 +53,8 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
   const [suggestions, setSuggestions] = useState<Example[]>([]);
   const [shown, setShown] = useState<Shown | null>(null);
+  // A ?q= link waits for the recorded runs (or the live agent) before it can show an answer.
+  const [pendingLink, setPendingLink] = useState(() => !!PARAMS.get("q"));
   const [extraHighlight, setExtraHighlight] = useState<Highlight | null>(null);
   const [selected, setSelected] = useState<number | null>(null);
   const [openResult, setOpenResult] = useState<{ split: Split; qid: string } | null>(null);
@@ -78,8 +82,11 @@ export function App() {
 
   const fetchRun = useCallback((split: Split) => {
     loadRun(split)
-      .then((r) => setRuns((prev) => (prev[split] ? prev : { ...prev, [split]: r })))
-      .catch(() => undefined);
+      .then((r) => {
+        setRuns((prev) => (prev[split] ? prev : { ...prev, [split]: r }));
+        setRunErrors((prev) => ({ ...prev, [split]: undefined }));
+      })
+      .catch((e: unknown) => setRunErrors((prev) => ({ ...prev, [split]: e instanceof Error ? e.message : String(e) })));
   }, []);
   // Recorded runs load in the background: they back replay, node cards and the results page.
   useEffect(() => {
@@ -109,13 +116,10 @@ export function App() {
   const titleOf = useCallback((doc: string) => docTitle.get(doc) ?? doc, [docTitle]);
 
   const recorded = useMemo(() => {
-    const byQuestion = new Map<string, { split: Split; row: AnswerLine }>();
     const byDoc = new Map<string, { qid: string; split: Split; question: string }[]>();
     for (const split of SPLITS) {
       for (const row of runs[split]?.rows ?? []) {
         if (!row.question) continue;
-        const key = normalizeQuestion(row.question);
-        if (!byQuestion.has(key)) byQuestion.set(key, { split, row });
         for (const doc of row.citations) {
           const list = byDoc.get(doc) ?? [];
           list.push({ qid: row.qid, split, question: row.question });
@@ -123,15 +127,27 @@ export function App() {
         }
       }
     }
-    return { byQuestion, byDoc };
+    return { byDoc };
   }, [runs]);
 
   const show = useCallback((next: Shown) => {
     setShown(next);
     setSelected(null);
     const docs = next.row.citations.length ? next.row.citations : [...summarize(next.row).retrieved];
-    window.setTimeout(() => graphRef.current?.focusDocs(docs), 60);
+    window.setTimeout(() => {
+      graphRef.current?.focusDocs(docs);
+      // In the stacked (narrow) layout the answer sits below the question plate.
+      if (!window.matchMedia("(min-width: 1100px)").matches) document.querySelector(".ask-right")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }, 60);
   }, []);
+  const showRecording = useCallback(
+    (split: Split, qid: string) => {
+      const row = runs[split]?.rows.find((r) => r.qid === qid);
+      if (row) show({ row, source: "recorded", meta: runs[split]?.meta, split });
+      return !!row;
+    },
+    [runs, show],
+  );
 
   const ask = useCallback(
     async (q: string) => {
@@ -157,32 +173,36 @@ export function App() {
         }
         return;
       }
-      const hit = recorded.byQuestion.get(normalizeQuestion(q));
-      if (hit) {
-        show({ row: hit.row, source: "recorded", meta: runs[hit.split]?.meta });
-        return;
-      }
-      const all = SPLITS.flatMap((split) => (runs[split]?.rows ?? []).map((r) => ({ split, qid: r.qid, question: r.question ?? "" })));
-      const ranked = all
-        .map((e) => ({ e, s: similarity(q, e.question) }))
-        .filter((x) => x.s > 0.12)
-        .sort((a, b) => b.s - a.s)
-        .slice(0, 3)
-        .map((x) => x.e);
-      setSuggestions(ranked);
-      setError(live ? "Not a recorded question. Switch to Live to ask the agent." : "Not a recorded question. Start ./serve.sh to ask the agent live.");
+      setShown(null);
+      const needle = q.trim().toLocaleLowerCase();
+      const terms = needle.split(/\s+/).filter(Boolean);
+      const matches = SPLITS.flatMap((split) => (runs[split]?.rows ?? [])
+        .filter((row) => terms.every((term) => (row.question ?? "").toLocaleLowerCase().includes(term)))
+        .map((row) => ({ split, qid: row.qid, question: row.question ?? "" })));
+      // A recorded question typed (or linked) in full replays straight away.
+      const exact = matches.find((m) => m.question.trim().toLocaleLowerCase() === needle);
+      if (exact && showRecording(exact.split, exact.qid)) return;
+      setSuggestions(matches.slice(0, 8));
+      if (!matches.length)
+        setError(
+          SPLITS.some((sp) => !runs[sp])
+            ? "The recorded runs are still loading or failed to load."
+            : `No public or dev recording matches “${q.trim()}”.${live ? "" : " New questions need the live agent (./serve.sh)."}`,
+        );
     },
-    [source, live, recorded, runs, show],
+    [source, live, runs, show, showRecording],
   );
 
   // A ?q= link answers on load once the recorded runs (or the live agent) are ready.
   const asked = useRef(false);
   useEffect(() => {
     if (asked.current || !PARAMS.get("q") || health === null) return;
-    if (!live && !runs.public) return;
+    // Wait for every recorded run (or its load error): a dev question must not miss dev.json.
+    if (!live && !SPLITS.every((sp) => runs[sp] || runErrors[sp])) return;
     asked.current = true;
+    setPendingLink(false);
     void ask(PARAMS.get("q") ?? "");
-  }, [health, live, runs, ask]);
+  }, [health, live, runs, runErrors, ask]);
 
   const highlight: Highlight | null = useMemo(() => {
     if (extraHighlight) return extraHighlight;
@@ -196,13 +216,12 @@ export function App() {
   }, [page, wide, shown]);
 
   const openFromNode = (qid: string, split: string) => {
-    const row = runs[split as Split]?.rows.find((r) => r.qid === qid);
-    if (row) show({ row, source: "recorded", meta: runs[split as Split]?.meta });
+    showRecording(split as Split, qid);
     setPage("ask");
   };
 
   const citationFromPage = (doc: string, row?: AnswerLine, split?: Split) => {
-    if (row && split) setShown({ row, source: "recorded", meta: runs[split]?.meta });
+    if (row && split) setShown({ row, source: "recorded", meta: runs[split]?.meta, split });
     setOpenResult(null);
     setPage("ask");
     window.setTimeout(() => graphRef.current?.focusDoc(doc), 120);
@@ -249,11 +268,18 @@ export function App() {
             <AskPanel
               groups={site.examples}
               live={live}
+              checking={health === null}
               source={source}
               onSource={setSource}
               busy={busy}
               elapsed={elapsed}
               error={error}
+              onRecording={(ex) => {
+                setQuestion(ex.question);
+                setSuggestions([]);
+                if (showRecording(ex.split, ex.qid)) setError(null);
+                else setError(runErrors[ex.split] ? `Could not load the ${ex.split} run: ${runErrors[ex.split]}` : "The recorded runs are still loading…");
+              }}
               suggestions={suggestions}
               question={question}
               onQuestion={setQuestion}
@@ -274,10 +300,15 @@ export function App() {
               <button type="button" className="close floating" onClick={() => setShown(null)} aria-label="Close answer">
                 ×
               </button>
-              <AnswerCard row={shown.row} meta={shown.meta} source={shown.source} titleOf={titleOf} onCitation={(doc) => graphRef.current?.focusDoc(doc)} />
+              <AnswerCard row={shown.row} meta={shown.meta} source={shown.source} split={shown.split} titleOf={titleOf} onCitation={(doc) => graphRef.current?.focusDoc(doc)} />
             </div>
           )}
-          {graph && !shown && wide && (
+          {!shown && (busy || pendingLink) && (
+            <div className="ask-right" aria-busy="true">
+              <AnswerSkeleton label={busy ? "Waiting for the live answer…" : "Loading the recorded runs…"} />
+            </div>
+          )}
+          {graph && !shown && !busy && !pendingLink && wide && (
             <div className="hero-copy">
               <div className="eyebrow">Agentic GraphRAG on TigerGraph</div>
               <h1>Every answer, traced to its sources.</h1>
@@ -296,6 +327,7 @@ export function App() {
         <ResultsPage
           site={site}
           runs={runs}
+          runErrors={runErrors}
           loadRun={fetchRun}
           live={live}
           titleOf={titleOf}
@@ -328,7 +360,7 @@ export function App() {
           onCitation={(doc) => citationFromPage(doc)}
         />
       )}
-      {page === "docs" && site && <DocsPage site={site} />}
+      {page === "docs" && site && <DocsPage site={site} graph={graph} meta={runs.public?.meta ?? runs.dev?.meta} />}
 
       <footer className="footer">
         {site && (

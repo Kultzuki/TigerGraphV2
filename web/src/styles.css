@@ -19,7 +19,7 @@
   --text: #e9eef7;
   --soft: #c3cbda;
   --muted: #8a94a8;
-  --dim: #677189;
+  --dim: #7c86a0;
   --accent: #5ee6d0;
   --accent-ink: #032a25;
   --accent-soft: rgba(94, 230, 208, 0.14);
@@ -77,7 +77,7 @@
   --text: #f1ecfb;
   --soft: #d1c7e6;
   --muted: #9a8fb3;
-  --dim: #73698c;
+  --dim: #8a80a6;
   --accent: #c4a6ff;
   --accent-ink: #1d0f3a;
   --accent-soft: rgba(196, 166, 255, 0.15);
@@ -109,13 +109,13 @@
   --text: #141a26;
   --soft: #313b4e;
   --muted: #5d6677;
-  --dim: #858c99;
+  --dim: #646b7a;
   --accent: #0e7c6b;
   --accent-ink: #ffffff;
   --accent-soft: rgba(14, 124, 107, 0.12);
-  --warm: #b86b00;
-  --ok: #138a55;
-  --warn: #b86b00;
+  --warm: #975800;
+  --ok: #0f7a4a;
+  --warn: #975800;
   --danger: #c22c43;
   --shadow: 0 24px 50px -28px rgba(40, 30, 10, 0.35);
   --node-summer: #2f5fc4;
@@ -131,8 +131,8 @@
   --star-core: none;
   --graph-blend: source-over;
   --graph-plate: rgba(255, 253, 248, 0.92);
-  --st-answered: #138a55;
-  --st-partial: #b86b00;
+  --st-answered: #0f7a4a;
+  --st-partial: #975800;
   --st-nic: #6a4fc9;
   --d-authoritative: #138a55;
   --d-superseded: #c8452f;
@@ -669,6 +669,13 @@ textarea:focus {
   border-color: color-mix(in oklab, var(--accent) 60%, transparent);
   background: var(--raise-2);
 }
+input[type="search"]:focus-visible,
+input[type="text"]:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
 select option {
   background: var(--panel-strong);
 }
@@ -1144,7 +1151,8 @@ kbd {
 .metric {
   display: grid;
   gap: 1px;
-  padding: 6px 14px;
+  padding: 6px 12px;
+  scroll-snap-align: start;
   border-right: 1px solid var(--hair);
   min-width: max-content;
 }
@@ -1240,7 +1248,7 @@ kbd {
   align-self: flex-start;
 }
 .answer-main,
-.answer-card .trace,
+.answer-card .trace-panel,
 .checks {
   padding: 12px 18px 18px;
   overflow-y: auto;
@@ -1303,15 +1311,37 @@ kbd {
   border-bottom: 1px solid var(--hair);
   vertical-align: top;
 }
-.answer-record dl {
+.answer-record,
+.answer-items {
   display: grid;
-  gap: 4px;
-  margin: 0 0 8px;
+  gap: 6px;
+  margin: 0;
 }
-.answer-record dl > div {
+.answer-record > div,
+.answer-items > div {
   display: grid;
-  grid-template-columns: 130px 1fr;
+  grid-template-columns: minmax(90px, 30%) minmax(0, 1fr);
   gap: 10px;
+  min-width: 0;
+}
+.answer-record > div.is-block {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+}
+.answer-record dd,
+.answer-items dd {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.answer-items dt {
+  color: var(--muted);
+}
+.answer-items dd {
+  margin: 0;
+}
+.answer-record .answer-record {
+  gap: 2px;
+  font-size: 0.95em;
 }
 .answer-record dt {
   color: var(--muted);
@@ -1361,9 +1391,13 @@ kbd {
 }
 .citation-title {
   font-size: 12.5px;
-  white-space: nowrap;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  -webkit-box-orient: vertical;
   overflow: hidden;
-  text-overflow: ellipsis;
 }
 .checks-foot {
   margin-top: 10px;
@@ -1790,8 +1824,20 @@ kbd {
 }
 .runs-table {
   width: 100%;
+  min-width: 760px;
   border-collapse: collapse;
   font-size: 13px;
+}
+.row-open {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+}
+.empty-row {
+  text-align: center;
+  padding: 24px 8px;
 }
 .runs-table th {
   text-align: left;
@@ -1831,6 +1877,7 @@ kbd {
 }
 .q-cell {
   max-width: 560px;
+  min-width: 260px;
   color: var(--soft);
 }
 .num {
@@ -1901,7 +1948,7 @@ kbd {
   max-height: none;
 }
 .drawer .answer-main,
-.drawer .trace,
+.drawer .trace-panel,
 .drawer .checks {
   overflow: visible;
 }
@@ -2694,6 +2741,625 @@ kbd {
   }
 }
 
+/* ------------------------------------------------------------------ answer sections */
+.answer-section + .answer-section {
+  margin-top: 18px;
+}
+.section-label,
+.citations-head h4 {
+  margin: 0 0 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  color: var(--muted);
+  font-family: var(--font-sans);
+}
+.citations-head {
+  gap: 10px;
+  align-items: baseline;
+}
+.citations-head h4 {
+  margin: 0;
+}
+.citations-head .dim {
+  text-transform: none;
+  letter-spacing: 0;
+  font-weight: 500;
+}
+.answer-list {
+  margin: 4px 0;
+  padding-left: 18px;
+}
+.answer-explanation {
+  margin-top: 0;
+}
+.answer-explanation p + p {
+  margin-top: 6px;
+}
+.answer-table td {
+  overflow-wrap: anywhere;
+  min-width: 60px;
+}
+/* where the answer came from, and what its status means */
+.source-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  border: 1px solid var(--hair-2);
+}
+.source-recorded {
+  border-style: dashed;
+  color: var(--soft);
+}
+.source-live {
+  border-color: color-mix(in oklab, var(--ok) 50%, transparent);
+  background: color-mix(in oklab, var(--ok) 12%, transparent);
+  font-weight: 600;
+}
+.status-note {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  padding: 7px 10px;
+  border-radius: 10px;
+  border-left: 3px solid currentColor;
+  background: var(--raise);
+}
+.note-partial {
+  color: var(--st-partial);
+}
+.note-not_in_corpus {
+  color: var(--st-nic);
+}
+.flag-bad {
+  color: var(--danger);
+  border-color: color-mix(in oklab, var(--danger) 40%, transparent);
+}
+/* Facts and their sources */
+.fact-list {
+  display: grid;
+  gap: 8px;
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.fact {
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--hair);
+  border-left: 3px solid var(--hair-2);
+  background: var(--raise);
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+.fact-supported {
+  border-left-color: var(--ok);
+}
+.fact-not_established {
+  border-left-color: var(--warn);
+  border-left-style: dashed;
+}
+.fact-failed {
+  border-color: color-mix(in oklab, var(--danger) 45%, transparent);
+  border-left-color: var(--danger);
+}
+.fact-head {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  flex-wrap: wrap;
+  font-size: 12px;
+  min-width: 0;
+}
+.fact-state {
+  flex: none;
+  font-size: 10.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid currentColor;
+}
+.state-supported {
+  color: var(--ok);
+  background: color-mix(in oklab, var(--ok) 10%, transparent);
+}
+.state-not_established {
+  color: var(--warn);
+  background: color-mix(in oklab, var(--warn) 10%, transparent);
+}
+.state-failed {
+  color: var(--danger);
+  background: color-mix(in oklab, var(--danger) 10%, transparent);
+}
+.state-context {
+  color: var(--muted);
+}
+.fact-kind {
+  font-size: 10.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+.fact-request {
+  color: var(--muted);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.fact-value {
+  font-size: 13px;
+  color: var(--text);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.fact-sources {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  font-size: 11px;
+  min-width: 0;
+}
+.fact-sources-label {
+  color: var(--muted);
+  font-size: 10.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+.fact-doc,
+.fact-trace {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  max-width: 100%;
+  min-width: 0;
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--hair-2);
+  background: transparent;
+  color: var(--accent);
+  text-align: left;
+}
+.fact-doc:hover,
+.fact-trace:hover {
+  background: var(--accent-soft);
+  color: var(--text);
+}
+.fact-doc-title {
+  color: var(--soft);
+  min-width: 0;
+  max-width: 26ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fact-trace {
+  color: var(--soft);
+}
+.fact-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  font-size: 11px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.fact-reason {
+  font-size: 11.5px;
+  color: var(--soft);
+  overflow-wrap: anywhere;
+}
+.trace-row.is-focused {
+  outline: 1px solid color-mix(in oklab, var(--accent) 60%, transparent);
+  border-radius: 8px;
+}
+/* replay-only note on the ask plate */
+.ask-note {
+  margin: 10px 0 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+.ask-note-tag {
+  display: inline-block;
+  margin-right: 4px;
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 1px dashed var(--hair-2);
+  color: var(--soft);
+  font-size: 11px;
+}
+.health-short {
+  display: none;
+}
+.pipeline-panel {
+  overflow-x: auto;
+}
+.pipeline-panel .pipeline {
+  min-width: 640px;
+}
+.resolution-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.resolution-grid .step-card h3 {
+  margin-top: 0;
+}
+.trace-detail,
+.trace-params,
+.trace-kv dd {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 1100px) {
+  .topbar .health {
+    display: inline-flex;
+    padding: 5px 9px;
+  }
+  .health-long {
+    display: none;
+  }
+  .health-short {
+    display: inline;
+  }
+  .resolution-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 640px) {
+  .topbar {
+    gap: 6px;
+    padding: 0 8px;
+  }
+  .nav {
+    padding: 3px;
+    min-width: 0;
+  }
+  .nav button {
+    padding: 6px 8px;
+    font-size: 13px;
+  }
+  .topbar-right {
+    gap: 6px;
+  }
+  .answer-head-row {
+    gap: 6px;
+  }
+  .qid {
+    margin-left: 0;
+  }
+  .citation {
+    grid-template-columns: 1fr;
+    gap: 2px;
+  }
+  .steps-grid,
+  .stats-grid,
+  .resolution-grid {
+    grid-template-columns: 1fr;
+  }
+  .answer-record > div,
+  .answer-items > div {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+  .fact-doc-title {
+    max-width: 18ch;
+  }
+  .answer-card > .seg {
+    margin: 0 12px 4px;
+  }
+  .answer-head,
+  .answer-main,
+  .answer-card .trace-panel,
+  .checks {
+    padding-left: 12px;
+    padding-right: 12px;
+  }
+  .answer-metrics {
+    padding: 0 12px 10px;
+  }
+}
+/* ------------------------------------------------------------------ evidence polish */
+/* Answer items the evidence does not establish, and explanation rows written by code. */
+.answer-items > div.is-missing dt {
+  color: var(--muted);
+}
+.answer-items > div.is-missing dd {
+  color: var(--soft);
+}
+.missing-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-right: 6px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px dashed currentColor;
+  color: var(--warn);
+  font-size: 10.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+  vertical-align: 1px;
+}
+.explain-items {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 5px;
+}
+.answer-explanation p + .explain-items,
+.answer-explanation .explain-items + p {
+  margin-top: 8px;
+}
+.explain-item {
+  display: grid;
+  grid-template-columns: minmax(90px, 34%) minmax(0, 1fr);
+  gap: 10px;
+  min-width: 0;
+}
+.explain-label {
+  color: var(--text);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.explain-how {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.explain-item.is-policy .explain-label {
+  color: var(--node-la28);
+}
+[data-theme="daylight"] .explain-item.is-policy .explain-label,
+[data-theme="daylight"] .flag-time,
+[data-theme="daylight"] .policy-head b {
+  color: var(--warm);
+}
+.doc-link {
+  display: inline-block;
+  margin: 1px 2px;
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 1px solid var(--hair-2);
+  background: transparent;
+  color: var(--accent);
+  font-size: 11px;
+  line-height: 1.6;
+}
+.doc-link:hover {
+  background: var(--accent-soft);
+  color: var(--text);
+}
+/* The question's time policy, under the status. */
+.policy-note {
+  display: grid;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in oklab, var(--node-la28) 35%, transparent);
+  background: color-mix(in oklab, var(--node-la28) 7%, transparent);
+  font-size: 12.5px;
+  min-width: 0;
+}
+.policy-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  color: var(--node-la28);
+}
+.policy-head b {
+  font-weight: 600;
+}
+.policy-head .fact-trace {
+  margin-left: auto;
+}
+.policy-docs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  font-size: 11px;
+  min-width: 0;
+}
+/* Claim-resolution verdicts, when the trace carries them. */
+.verdict-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+.verdict-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  align-items: baseline;
+  padding: 7px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--hair);
+  background: var(--raise);
+  font-size: 12.5px;
+  min-width: 0;
+}
+.verdict-state {
+  font-size: 10.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid currentColor;
+  color: var(--soft);
+}
+.vstate-authoritative {
+  color: var(--d-authoritative);
+}
+.vstate-conflicting {
+  color: var(--d-conflicting);
+}
+.vstate-unconfirmed_or_unavailable {
+  color: var(--d-unconfirmed);
+}
+.vstate-announced_future,
+.vstate-provisional {
+  color: var(--d-provisional);
+}
+.verdict-topic,
+.verdict-value {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.verdict-value {
+  color: var(--text);
+}
+/* Loading placeholder for an answer. */
+.skeleton-card {
+  padding: 18px;
+  display: grid;
+  gap: 12px;
+  align-content: start;
+}
+.skeleton-line {
+  display: block;
+  height: 10px;
+  border-radius: 6px;
+  background: linear-gradient(90deg, var(--raise), var(--raise-2), var(--raise));
+  background-size: 200% 100%;
+  animation: shimmer 1.4s ease-in-out infinite;
+}
+@keyframes shimmer {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: -100% 0;
+  }
+}
+.trace-panel:focus-visible,
+.answer-main:focus-visible,
+.checks:focus-visible,
+.trace-row-main:focus-visible,
+.example:focus-visible,
+.citation:focus-visible {
+  outline-offset: -2px;
+}
+.waterfall-legend {
+  flex-wrap: wrap;
+}
+/* Commands wrap so the copy button stays in view at any width. */
+.code-line code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.copy-btn {
+  flex: none;
+}
+@media (min-width: 1101px) {
+  .steps-grid.decide-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+/* Stacked layout: panels sit over the graph, so they are opaque enough to read. */
+@media (max-width: 1100px) {
+  .answer-card,
+  .ask-panel,
+  .node-card {
+    background: var(--panel-strong);
+  }
+  .close.floating {
+    top: 8px;
+    right: 8px;
+  }
+  /* The stacked column scrolls; its children keep their height (the metrics strip collapsed). */
+  .ask-layout > * {
+    flex: none;
+  }
+}
+@media (min-width: 641px) and (max-width: 1100px) {
+  .theme-pick {
+    display: flex;
+  }
+}
+@media (max-width: 640px) {
+  .nav {
+    flex: 0 1 auto;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .nav::-webkit-scrollbar {
+    display: none;
+  }
+  .nav button {
+    flex: none;
+    padding: 6px 7px;
+    font-size: 12.5px;
+  }
+  .footer {
+    display: none;
+  }
+  .page {
+    padding-left: 14px;
+    padding-right: 14px;
+  }
+  .page-head .seg-lg {
+    display: flex;
+    width: 100%;
+  }
+  .seg-lg button {
+    flex: 1 1 0;
+    min-width: 0;
+    white-space: normal;
+    padding: 8px 10px;
+  }
+  .trace-row-main {
+    grid-template-columns: 22px 10px minmax(0, 1fr) auto;
+  }
+  .trace-row-main .trace-title {
+    grid-column: 3;
+    grid-row: 1;
+  }
+  .trace-row-main .trace-ms {
+    grid-column: 4;
+    grid-row: 1;
+  }
+  .trace-row-main .trace-detail {
+    grid-column: 3 / -1;
+    grid-row: 2;
+  }
+  .trace-params {
+    margin-left: 14px;
+  }
+  .trace-kv-row,
+  .explain-item {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+  .table-tools input {
+    min-width: 0;
+    width: 100%;
+  }
+  .stats-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .drawer {
+    top: 6px;
+    right: 6px;
+    bottom: 6px;
+    width: calc(100vw - 12px);
+  }
+}
+@media (max-width: 480px) {
+  .topbar .gh {
+    display: none;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

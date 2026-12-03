@@ -67,6 +67,10 @@ def temporal_applicability(row: dict[str, Any], mode: str, when: int) -> str:
     end = row.get("valid_until_epoch", -1)
     if mode == "current":
         return "outside_valid_time" if end >= 0 else "eligible"
+    # Publication time and effective time differ: a notice already published at `when` that takes
+    # effect later is a known announcement, not a fact in force (known_by only shows published rows).
+    if start > when and (mode == "known_by" or 0 < row.get("published_epoch", 0) <= when):
+        return "announced_future"
     if (end >= 0 and when >= end) or (start >= 0 and when < start):
         return "outside_valid_time"
     if mode == "valid_at":
@@ -295,15 +299,27 @@ def resolve_ledger(
     for key in sorted(grouped):
         groups = _split_by_event(grouped[key])
         for group in groups:
-            verdict = _resolve_group(group)
-            if len(groups) > 1:
-                # Same topic/scope about different events: name each verdict's events.
-                verdict["event_ids"] = sorted({e for r in group for e in _event_ids(r)})
-            verdicts.append(verdict)
+            active = [r for r in group if r["disposition"] != "announced_future"]
+            resolved = [_resolve_group(active)] if active else []
+            future: dict[int, list[dict[str, Any]]] = defaultdict(list)
+            for row in group:
+                if row["disposition"] == "announced_future":
+                    future[row["valid_from_epoch"]].append(row)
+            for start, scheduled in sorted(future.items()):
+                # Resolve only already-published notices at their effective instant. Their authority
+                # and any revisions apply to that schedule, without replacing the current fact.
+                effective = datetime.fromtimestamp(start, UTC).isoformat()
+                _, schedules = resolve_ledger(scheduled, "valid_at", effective)
+                resolved.extend({**v, "state": "announced_future", "scheduled_state": v["state"],
+                                 "effective_from": effective} for v in schedules)
+            for verdict in resolved:
+                if len(groups) > 1:
+                    verdict["event_ids"] = sorted({e for r in group for e in _event_ids(r)})
+                verdicts.append(verdict)
     return filtered, verdicts
 
 
-_INAPPLICABLE_DISPOSITIONS = frozenset({"outside_valid_time", "valid_time_unknown"})
+_INAPPLICABLE_DISPOSITIONS = frozenset({"outside_valid_time", "valid_time_unknown", "announced_future"})
 _DATE_ONLY_RE = re.compile(r"^\d{4}-\d\d-\d\d$")
 _ISO_CLOCK_RE = re.compile(r"^(?:\d{4}-\d\d-\d\d(?:[ T]\d\d:\d\d|\b)|\d{1,2}:\d\d(?::\d\d)?(?:\.\d+)?$)")
 _NUMERIC_VALUE_RE = re.compile(
@@ -565,6 +581,16 @@ def build_resolution_notes(
         doc_list = ", ".join(sorted(unavail_docs[topic]))
         notes.append(
             f"Unconfirmed/unavailable for '{topic}' (docs: [{doc_list}]): absence of an official log entry does not prove non-occurrence, and informal/non-establishing accounts do not constitute confirmation."
+        )
+
+    # 6. Announced changes not yet in force (publication time precedes effective time)
+    for verdict in verdicts:
+        if verdict.get("state") != "announced_future":
+            continue
+        docs = ", ".join(verdict.get("supporting_doc_ids") or ()) or "no document"
+        notes.append(
+            f"Announced, not yet in force: '{verdict.get('topic_key')}' = {verdict.get('value_text')!r} takes effect "
+            f"{verdict.get('effective_from')} ({docs}); until then the verdict in force for this topic still applies."
         )
 
     return notes

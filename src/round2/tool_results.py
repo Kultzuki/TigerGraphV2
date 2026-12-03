@@ -111,7 +111,7 @@ def vertices(payload: dict, key: str) -> list[dict]:
 
 def pages(conn: TigerGraphConnection, trace: TraceRecorder, query: str, params: dict,
           *, page_size: int, offset: int | None = None, adaptive: bool = False,
-          max_pages: int | None = None) -> Iterator[dict]:
+          max_pages: int | None = None, stop_at_budget: bool = False) -> Iterator[dict]:
     if type(page_size) is not int or not 1 <= page_size <= MAX_PAGE_SIZE:
         raise ValueError(f"page_size must be an integer from 1 to {MAX_PAGE_SIZE}.")
     if offset is not None and (type(offset) is not int or offset < 0):
@@ -138,6 +138,12 @@ def pages(conn: TigerGraphConnection, trace: TraceRecorder, query: str, params: 
         fetched += 1
         yield payload
         if offset is not None or position >= matched:
+            break
+        # The next page would exceed the question's graph budget: stop with the pages already read,
+        # so the caller reports them as truncated (next_offset set) instead of discarding them.
+        if stop_at_budget and trace.max_graph_calls is not None and trace.graph_calls >= trace.max_graph_calls:
+            with trace.stage("graph_budget_partial", query=query, rows_read=position, matched=matched):
+                pass
             break
         # A large full scan uses larger pages (keeping the first page at the default size) and may be
         # bounded so it stops short with coverage marked truncated rather than exhausting the budget.

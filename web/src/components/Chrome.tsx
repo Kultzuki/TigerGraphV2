@@ -1,6 +1,6 @@
 // Top bar, metrics strip, legend and the selected-node card.
 import type { GraphData, Health, Site } from "../lib/types";
-import { compact, int, pct, seconds, usd } from "../lib/format";
+import { compact, int, seconds, usd } from "../lib/format";
 
 export type Page = "ask" | "results" | "ledger" | "explore" | "docs";
 export const PAGES: { id: Page; label: string }[] = [
@@ -53,12 +53,24 @@ export function TopBar({ site, page, onPage, health, theme, onTheme }: TopBarPro
       </nav>
       <div className="topbar-right">
         <span className={`health ${health === null ? "is-checking" : live ? "is-live" : "is-replay"}`} title={live ? "The agent answers new questions on TigerGraph" : "Showing recorded runs. Start ./serve.sh to ask live."}>
-          <span className="live-dot is-live" />
-          {health === null ? "Checking…" : live ? `Live · ${health.model ?? "agent"} · ${health.graph ?? ""}` : "Replay · recorded runs"}
+          <span className="live-dot is-live" aria-hidden />
+          <span className="health-long">
+            {health === null ? "Checking…" : live ? `Live · ${health.model ?? "agent"}${health.graph ? ` · ${health.graph}` : ""}` : "Replay · recorded runs"}
+          </span>
+          <span className="health-short">{health === null ? "…" : live ? "Live" : "Replay"}</span>
         </span>
         <div className="theme-pick" role="radiogroup" aria-label="Theme">
           {THEMES.map((t) => (
-            <button key={t.id} type="button" className={`swatch swatch-${t.id}${theme === t.id ? " is-on" : ""}`} aria-label={t.label} title={t.label} onClick={() => onTheme(t.id)} />
+            <button
+              key={t.id}
+              type="button"
+              role="radio"
+              aria-checked={theme === t.id}
+              className={`swatch swatch-${t.id}${theme === t.id ? " is-on" : ""}`}
+              aria-label={`${t.label} theme`}
+              title={`${t.label} theme`}
+              onClick={() => onTheme(t.id)}
+            />
           ))}
         </div>
         {site && (
@@ -76,21 +88,33 @@ export function TopBar({ site, page, onPage, health, theme, onTheme }: TopBarPro
   );
 }
 
+const num = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n);
+const fixed = (n: unknown, digits: number) => (num(n) ? n.toFixed(digits) : "—");
+
+// Every figure comes from site.json (written by scripts/export_web_data.py); a missing one shows "—".
 export function MetricsStrip({ site }: { site: Site }) {
-  const pub = site.metrics.public;
-  const both = (site.metrics.public.answers_with_tigergraph_step ?? 0) + (site.metrics.hidden.answers_with_tigergraph_step ?? 0);
+  const pub = site.metrics?.public;
+  const quality = site.public_quality;
+  const total = pub?.questions ?? site.runs?.public;
+  const of = num(total) ? `/${total}` : undefined;
+  const latency = pub?.latency_ms_p50;
   const items: { label: string; value: string; unit?: string; tone?: string; hint: string }[] = [
-    { label: "Public accuracy", value: (site.public_quality.accuracy_pct ?? 0).toFixed(1), unit: "%", tone: "accent", hint: site.accuracy_method },
-    { label: "Status correct", value: `${site.public_quality.status_correct}`, unit: "/50", hint: "answered · partial · not_in_corpus, public set" },
-    { label: "Citation recall", value: site.public_quality.citation_recall.toFixed(2), hint: `precision ${site.public_quality.citation_precision.toFixed(2)} against the gold documents` },
-    { label: "Dev · unseen", value: pct(site.dev.accuracy_pct).replace("%", ""), unit: "%", hint: "55 questions written from the corpus, none from the public set" },
-    { label: "TigerGraph in every answer", value: `${both}`, unit: "/100", hint: "public + hidden answers with at least one installed-query step" },
-    { label: "Tokens / q", value: compact(pub.tokens_per_question_avg), hint: `${int(pub.tokens_per_question_avg)} input + output, public set` },
-    { label: "Latency p50", value: seconds(pub.latency_ms_p50).replace(" s", ""), unit: " s", hint: `p95 ${seconds(pub.latency_ms_p95)}` },
-    { label: "Cost / 50 q", value: usd(pub.cost_usd_total), tone: "warm", hint: "public set, DeepSeek prices with prompt caching" },
+    { label: "Public F1", value: fixed(quality?.accuracy_pct, 1), unit: num(quality?.accuracy_pct) ? "%" : undefined, tone: "accent", hint: site.accuracy_method ?? "" },
+    { label: "Status correct", value: num(quality?.status_correct) ? `${quality.status_correct}` : "—", unit: of, hint: "answered · partial · not_in_corpus, public set" },
+    { label: "Citation recall", value: fixed(quality?.citation_recall, 2), hint: `precision ${fixed(quality?.citation_precision, 2)} against the gold documents, public set` },
+    {
+      label: "Dev accuracy",
+      value: fixed(site.dev?.accuracy_pct, 1),
+      unit: num(site.dev?.accuracy_pct) ? "%" : undefined,
+      hint: `${num(site.dev?.questions) ? `${site.dev.questions} questions` : "Questions"} written from the corpus, none from the public set`,
+    },
+    { label: "Used TigerGraph", value: num(pub?.answers_with_tigergraph_step) ? `${pub.answers_with_tigergraph_step}` : "—", unit: of, hint: "public answers with at least one installed-query step" },
+    { label: "Tokens / q", value: num(pub?.tokens_per_question_avg) ? compact(pub.tokens_per_question_avg) : "—", hint: `${int(pub?.tokens_per_question_avg)} input + output, public set` },
+    { label: "Latency p50", value: num(latency) ? seconds(latency).replace(/ (s|ms)$/, "") : "—", unit: num(latency) ? (latency < 1000 ? " ms" : " s") : undefined, hint: `p95 ${seconds(pub?.latency_ms_p95)}, public set` },
+    { label: num(total) ? `Cost / ${total} q` : "Cost", value: usd(pub?.cost_usd_total), tone: "warm", hint: "public set, estimated from the run's token prices with prompt caching" },
   ];
   return (
-    <div className="metrics-strip" role="list">
+    <div className="metrics-strip" role="list" aria-label="Headline numbers, public set">
       {items.map((m) => (
         <div key={m.label} role="listitem" className={`metric${m.tone ? ` metric-${m.tone}` : ""}`} title={m.hint}>
           <span className="metric-label">{m.label}</span>
@@ -119,7 +143,7 @@ export function Legend({ graph, onReset }: { graph: GraphData; onReset: () => vo
     <div className="legend">
       {LEGEND.map((l) => (
         <span key={l.key} className="legend-item">
-          <span className={`legend-dot dot-${l.key}`} />
+          <span className={`legend-dot dot-${l.key}`} aria-hidden />
           {l.label}
         </span>
       ))}
@@ -143,7 +167,7 @@ export function NodeCard({ graph, index, answersFor, onOpen, onClose }: NodeCard
   const doc = graph.nodes.doc[index] ?? "";
   return (
     <div className="panel node-card">
-      <button type="button" className="close" onClick={onClose} aria-label="Close">
+      <button type="button" className="close" onClick={onClose} aria-label="Close node card">
         ×
       </button>
       <div className="eyebrow">{kind === "la28" ? "LA 2028 event" : kind}</div>

@@ -2,7 +2,7 @@
 
 Usage: uv run --locked python scripts/export_web_data.py [--no-claims]
 
-Writes web/public/data/{site,graph,claims}.json and web/public/data/runs/{public,hidden,dev}.json.
+Writes web/public/data/{site,graph,claims}.json and public and dev run recordings.
 The constellation and runs need no TigerGraph. The claim ledger snapshots are resolved live on
 TigerGraph (the same code path as /api/claims); pass --no-claims when the graph is not running.
 Everything here is presentation: nothing is imported by the answering system.
@@ -315,16 +315,14 @@ def trace_steps(trace: Any) -> list[dict[str, Any]]:
 
 def export_runs(titles: dict[str, str]) -> dict[str, Any]:
     public_q = {r["qid"]: r for r in read_jsonl(RESOURCES / "questions_public.jsonl")}
-    hidden_q = {r["qid"]: r for r in read_jsonl(RESOURCES / "questions_hidden.jsonl")}
     dev_q = {r["qid"]: r for r in read_jsonl(DEV_FIXTURE)}
     judged = {
         "public": {r["qid"]: r for r in json.loads((SUBMISSION / "public.judge.json").read_text())["rows"]},
-        "dev": {r["qid"]: r for r in json.loads((DEV_RUN / "judge.json").read_text())["rows"]}
-        if (DEV_RUN / "judge.json").is_file() else {},
+        "dev": {r["qid"]: r for r in json.loads((DEV_RUN / "dev.judge.json").read_text())["rows"]}
+        if (DEV_RUN / "dev.judge.json").is_file() else {},
     }
     sources = {
         "public": (SUBMISSION / "answers_public.jsonl", SUBMISSION / "public.run.json", public_q),
-        "hidden": (SUBMISSION / "answers_hidden.jsonl", SUBMISSION / "hidden.run.json", hidden_q),
         "dev": (DEV_RUN / "answers_dev.jsonl", DEV_RUN / "dev.run.json", dev_q),
     }
     summary: dict[str, Any] = {}
@@ -379,7 +377,7 @@ def site(run_summary: dict[str, Any]) -> dict[str, Any]:
     metrics = json.loads((SUBMISSION / "metrics.json").read_text())
     counts = json.loads((SUBMISSION / "graph_counts.json").read_text())
     judge_public = json.loads((SUBMISSION / "public.judge.json").read_text())
-    judge_dev = json.loads((DEV_RUN / "judge.json").read_text()) if (DEV_RUN / "judge.json").is_file() else {}
+    judge_dev = json.loads((DEV_RUN / "dev.judge.json").read_text()) if (DEV_RUN / "dev.judge.json").is_file() else {}
     dev_summary = json.loads((DEV_RUN / "summary.json").read_text()) if (DEV_RUN / "summary.json").is_file() else {}
     gold = {r["qid"]: set(r.get("gold_doc_ids") or ()) for r in read_jsonl(RESOURCES / "questions_public.jsonl")}
     answers = {r["qid"]: set(r["citations"]) for r in read_jsonl(SUBMISSION / "answers_public.jsonl")}
@@ -402,7 +400,8 @@ def site(run_summary: dict[str, Any]) -> dict[str, Any]:
             "verified_relationships": counts.get("verified_relationships"),
             "corpus_sha256": counts.get("corpus_sha256"),
         },
-        "metrics": metrics,
+        # Hidden-set material stays in the submission bundle; the site shows public and dev only.
+        "metrics": {split: m for split, m in metrics.items() if split != "hidden"},
         "public_quality": {
             "accuracy_pct": judge_public["accuracy_pct"], "status_correct": judge_public["status_correct"],
             "fully_correct": judge_public["fully_correct"], "citation_precision": round(precision, 4),
@@ -416,8 +415,6 @@ def site(run_summary: dict[str, Any]) -> dict[str, Any]:
             "latency_ms_p50": dev_summary.get("latency_ms_p50"), "latency_ms_p95": dev_summary.get("latency_ms_p95"),
             "cost_usd_total": dev_summary.get("estimated_cost_usd"),
         },
-        "repeatability": {"status": "50 / 50", "citations": "47 / 50", "tigergraph_sequence": "41 / 50",
-                          "answer_text": "26 / 50"},
         "accuracy_method": metrics["public"].get("accuracy_method"),
         "runs": {split: s["questions"] for split, s in run_summary.items()},
         "examples": examples(),

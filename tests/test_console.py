@@ -17,6 +17,7 @@ from unittest.mock import patch
 
 from round2 import cli
 from round2.config import LocalModelSettings, Settings
+from round2 import console
 from round2.console import ConsoleService, make_server, serve_console
 from round2.model import ModelSettings
 from round2.tools import CorpusCatalog
@@ -309,10 +310,11 @@ class ConsoleTests(unittest.TestCase):
         for forbidden_key in ("password", "secret", "api_key", "token"):
             self.assertNotIn(forbidden_key, data["model_config"])
 
-    def test_runs_discovers_public_and_hidden_submissions(self):
+    def test_runs_serve_public_and_dev_but_not_hidden_submissions(self):
         sub_dir = self.outputs_dir / "submission-round2-v3.1"
         sub_dir.mkdir(parents=True)
-        (sub_dir / "metrics.json").write_text(json.dumps({"public": {"questions": 1}}), encoding="utf-8")
+        (sub_dir / "metrics.json").write_text(json.dumps({"public": {"questions": 1}, "hidden": {"questions": 1}}),
+                                              encoding="utf-8")
         q_pub = sub_dir / "public_questions.jsonl"
         q_pub.write_text(json.dumps({"qid": "q-pub-1", "question": "Who won gold?"}) + "\n", encoding="utf-8")
         (sub_dir / "public.run.json").write_text(
@@ -365,7 +367,12 @@ class ConsoleTests(unittest.TestCase):
         sub = data["submissions"][0]
         self.assertEqual(sub["id"], "submission-round2-v3.1")
         self.assertIn("public", sub["splits"])
-        self.assertIn("hidden", sub["splits"])
+        # Organizer hidden answers stay submission-only: the browsing API never serves them.
+        self.assertNotIn("hidden", sub["splits"])
+        self.assertNotIn("q-hid-1", json.dumps(data))
+        self.assertEqual(sub["metrics"], {"public": {"questions": 1}})
+        local, = console.discover_submissions(self.outputs_dir, include_hidden=True)
+        self.assertIn("hidden", local["splits"])
         pub_row = sub["splits"]["public"]["rows"][0]
         self.assertEqual(pub_row["question"], "Who won gold?")
         self.assertEqual(pub_row["cache_hit_rate_pct"], 50.0)

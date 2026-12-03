@@ -264,17 +264,26 @@ def _prepare_tools_for_provider(url: str, tools: list[dict[str, Any]]) -> list[d
     return prepared
 
 
-def _record_usage(counts: dict[str, Any], usage: Any) -> None:
+def _record_usage(counts: dict[str, Any], usage: Any, *, thinking: bool = True) -> None:
     """Record prompt, completion, reasoning, and cache-hit tokens from a provider usage dict."""
-    usage.report(counts.get("prompt_tokens"), counts.get("completion_tokens"))
+    prompt, completion = counts.get("prompt_tokens"), counts.get("completion_tokens")
     details = counts.get("completion_tokens_details")
     reasoning = details.get("reasoning_tokens") if isinstance(details, dict) else None
     total_tokens = counts.get("total_tokens")
-    max_reasoning = counts["completion_tokens"]
-    if type(total_tokens) is int and total_tokens >= counts["prompt_tokens"]:
-        max_reasoning = max(max_reasoning, total_tokens - counts["prompt_tokens"])
-    if type(reasoning) is int and 0 <= reasoning <= max_reasoning:
-        usage.reasoning_tokens = reasoning
+    unreported = 0
+    if type(prompt) is int and type(completion) is int and type(total_tokens) is int:
+        # Some providers (Gemini's OpenAI endpoint) leave thinking out of completion_tokens and count it
+        # only in total_tokens. Thinking is billed as output, so it is added to the output tokens.
+        unreported = max(0, total_tokens - prompt - completion)
+    usage.report(prompt, completion + unreported if type(completion) is int else completion)
+    if unreported and thinking:
+        usage.reasoning_tokens = unreported
+    elif not unreported:
+        max_reasoning = counts["completion_tokens"]
+        if type(total_tokens) is int and total_tokens >= counts["prompt_tokens"]:
+            max_reasoning = max(max_reasoning, total_tokens - counts["prompt_tokens"])
+        if type(reasoning) is int and 0 <= reasoning <= max_reasoning:
+            usage.reasoning_tokens = reasoning
     cached = counts.get("prompt_cache_hit_tokens")
     if type(cached) is not int:
         prompt_details = counts.get("prompt_tokens_details")
@@ -314,7 +323,7 @@ class Model:
             body = {}
         counts = body.get("usage") if isinstance(body, dict) else None
         if isinstance(counts, dict):
-            _record_usage(counts, usage)
+            _record_usage(counts, usage, thinking=cfg.thinking)
         if response.status_code in (408, 429) or response.status_code >= 500:
             raise RetryableProviderError(response.status_code, response.headers.get("Retry-After"))
         if response.status_code != 200:
@@ -355,6 +364,10 @@ class Model:
                 elif isinstance(exc, RetryableProviderError):
                     with self.trace.stage("model_backoff"):
                         sleep(min(60, max(exc.delay, 2 ** min(attempt, 5))))
+                elif isinstance(exc, requests.RequestException):
+                    # A dropped connection or timeout: wait before retrying instead of failing the run.
+                    with self.trace.stage("model_backoff", error=type(exc).__name__):
+                        sleep(min(60, 5 * 2 ** min(attempt, 3)))
         raise AssertionError
 
     def _chat_turn_request(
@@ -391,7 +404,7 @@ class Model:
             body = {}
         counts = body.get("usage") if isinstance(body, dict) else None
         if isinstance(counts, dict):
-            _record_usage(counts, usage)
+            _record_usage(counts, usage, thinking=cfg.thinking)
         if response.status_code in (408, 429) or response.status_code >= 500:
             raise RetryableProviderError(response.status_code, response.headers.get("Retry-After"))
         if response.status_code != 200:
@@ -483,6 +496,10 @@ class Model:
                 elif isinstance(exc, RetryableProviderError):
                     with self.trace.stage("model_backoff"):
                         sleep(min(60, max(exc.delay, 2 ** min(attempt, 5))))
+                elif isinstance(exc, requests.RequestException):
+                    # A dropped connection or timeout: wait before retrying instead of failing the run.
+                    with self.trace.stage("model_backoff", error=type(exc).__name__):
+                        sleep(min(60, 5 * 2 ** min(attempt, 3)))
         raise AssertionError
 
 
@@ -553,4 +570,6 @@ class BuildModelClient:
                     prompt += "\nCorrection: " + str(exc)
                 elif isinstance(exc, RetryableProviderError):
                     sleep(min(60, max(exc.delay, 2 ** min(attempt, 5))))
+                elif isinstance(exc, requests.RequestException):
+                    sleep(min(60, 5 * 2 ** min(attempt, 3)))
         raise AssertionError

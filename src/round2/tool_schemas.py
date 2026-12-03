@@ -1078,6 +1078,7 @@ def format_tool_observation(
                 "extrema": ext_out,
                 "reported": reported_count,
                 "omitted": omitted_count,
+                "extrema_population": "reported rows only" if omitted_count else "all matched rows",
                 "reported_events": reported_count,
                 "unreported_infobox_events": omitted_count,
             }
@@ -1143,9 +1144,16 @@ def format_tool_observation(
             if len(filtered_rows) > 50:
                 obs["omitted_row_count"] = len(filtered_rows) - 50
                 obs["hint"] = "Use repeated_gold_winners, athlete_medal_counts, or narrower filters for remaining rows."
-            summary: dict[str, Any] = {
-                "athlete_medal_counts": athlete_counts if min_count > 1 else athlete_counts[:20],
-            }
+            shown_counts = athlete_counts
+            if min_count <= 1 and len(athlete_counts) > 20:
+                # Keep every athlete tied with the last one shown, so a leader tie is never cut.
+                floor = athlete_counts[19]["count"]
+                shown_counts = [a for a in athlete_counts if a["count"] >= floor]
+            summary: dict[str, Any] = {"athlete_medal_counts": shown_counts}
+            if len(shown_counts) < len(athlete_counts):
+                summary["athlete_medal_counts_omitted"] = len(athlete_counts) - len(shown_counts)
+                summary["athlete_medal_counts_note"] = ("Lower counts are omitted; use min_count or narrower "
+                                                        "filters to list them.")
             if repeated_gold:
                 summary["repeated_gold_winners"] = repeated_gold
                 if not result.coverage.truncated:
@@ -1510,6 +1518,7 @@ def format_tool_observation(
                     "row_count": r["row_count"],
                     "status_marker_counts": r.get("status_marker_counts", {}),
                     "rows_overlapping_earlier_tables": r.get("rows_overlapping_earlier_tables", 0),
+                    **{k: r[k] for k in ("rows_with_leading_integer", "leading_integer_range") if k in r},
                     "passage_ids": r["passage_ids"],
                     "sample_rows": r["sample_rows"],
                 }
@@ -1528,6 +1537,11 @@ def format_tool_observation(
             ]
             if len(rows) > 50:
                 obs["omitted_row_count"] = len(rows) - 50
+                # The tool returned these rows, so its own next_offset would skip them; continue here.
+                start = result.coverage.scope.get("offset") if isinstance(result.coverage.scope, dict) else 0
+                obs["continuation"] = {"offset": int(start or 0) + 50, "limit": 50,
+                                       "note": "Call inspect_tables again with this offset and limit and the same "
+                                               "filters for the rows not shown."}
 
     elif tool_name == "document_passages":
         offset = extra.get("offset", 0)

@@ -73,3 +73,15 @@ export function Spinner({ label }: { label?: string }) {
     </span>
   );
 }
+/** Placeholder for an answer card while it loads; the label says what is pending. */
+export function AnswerSkeleton({ label }: { label: string }) {
+  return (
+    <div className="answer-card skeleton-card">
+      <Spinner label={label} />
+      <span className="skeleton-line" style={{ width: "38%" }} />
+      <span className="skeleton-line" style={{ width: "92%" }} />
+      <span className="skeleton-line" style={{ width: "80%" }} />
+      <span className="skeleton-line" style={{ width: "64%" }} />
+    </div>
+  );
+}

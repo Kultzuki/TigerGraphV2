@@ -469,7 +469,7 @@ def _load_split_request_logs(sub_dir: Path, split: str, run_meta: dict[str, Any]
     return {}
 
 
-def discover_submissions(outputs_dir: Path) -> list[dict[str, Any]]:
+def discover_submissions(outputs_dir: Path, *, include_hidden: bool = False) -> list[dict[str, Any]]:
     """Discover recorded submission directories (and dev runs) under outputs/."""
     if not outputs_dir.is_dir():
         return []
@@ -496,12 +496,14 @@ def discover_submissions(outputs_dir: Path) -> list[dict[str, Any]]:
             if metrics_path.is_file():
                 try:
                     metrics = json.loads(metrics_path.read_text(encoding="utf-8"))
+                    if isinstance(metrics, dict) and not include_hidden:
+                        metrics = {k: v for k, v in metrics.items() if k != "hidden"}
                     break
                 except (OSError, json.JSONDecodeError):
                     metrics = None
 
         splits: dict[str, Any] = {}
-        for split in ("public", "hidden", "dev"):
+        for split in (("public", "hidden", "dev") if include_hidden else ("public", "dev")):
             answers_path = sub_dir / f"answers_{split}.jsonl"
             if not answers_path.is_file():
                 continue

@@ -1,10 +1,15 @@
 // How it works: the pipeline, how documents become graph data, the tools, how the agent decides,
-// the live graph counts, the rules we hold ourselves to, and the commands to reproduce.
+// how code resolves disagreeing sources and checks every answer, the live graph counts, the rules
+// we hold ourselves to, and the commands to reproduce. Counts, the model name and the agent's limits
+// are read from the exported data (site.json, the run meta); a missing value shows "—".
 import { int } from "../lib/format";
-import type { Site } from "../lib/types";
+import type { GraphData, RunMeta, Site } from "../lib/types";
 import { CopyButton, SectionTitle } from "../components/Bits";
 
-function Pipeline() {
+const kilo = (n: number | undefined) => (typeof n === "number" ? (n >= 10_000 ? `${Math.round(n / 1000)}k` : int(n)) : "—");
+
+function Pipeline({ site, tools }: { site: Site; tools: number }) {
+  const g = site.graph;
   const box = (x: number, y: number, w: number, title: string, sub: string, tone = "") => (
     <g className={`pipe-box ${tone}`} transform={`translate(${x} ${y})`}>
       <rect width={w} height={62} rx={14} />
@@ -17,21 +22,27 @@ function Pipeline() {
     </g>
   );
   const arrow = (d: string) => <path className="pipe-arrow" d={d} markerEnd="url(#pipe-head)" />;
+  const model = site.model ? (site.model.length > 22 ? `${site.model.slice(0, 21)}…` : site.model) : "configurable model";
   return (
-    <svg className="pipeline" viewBox="0 0 980 300" role="img" aria-label="Pipeline from corpus to answer">
+    <svg
+      className="pipeline"
+      viewBox="0 0 980 300"
+      role="img"
+      aria-label="Pipeline: the corpus is parsed by code, claim extraction and mention linking into TigerGraph; a tool-calling agent queries it through TigerGraph tools, with claims resolved and the time policy applied by code; code validates the submitted answer and writes the answer line with its trace."
+    >
       <defs>
         <marker id="pipe-head" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
           <path d="M0 0L10 5L0 10z" />
         </marker>
       </defs>
-      {box(10, 20, 170, "corpus.jsonl", "3,530 documents")}
+      {box(10, 20, 170, "corpus.jsonl", `${int(g?.vertices?.Document)} documents`)}
       {box(230, 0, 210, "Parsers (code)", "events · medals · films · terms")}
       {box(230, 76, 210, "Claim extractor + linker", "LLM at build · cached in git", "warm")}
-      {box(230, 152, 210, "Mentions + Qwen3 vectors", "Aho-Corasick · 512-d HNSW")}
-      {box(490, 76, 190, "TigerGraph 4.2.6", "133k vertices · 299k edges", "accent")}
-      {box(730, 0, 240, "ReAct agent", "DeepSeek tool calling · ≤7 turns")}
-      {box(730, 92, 240, "9 TigerGraph tools", "installed GSQL + code")}
-      {box(730, 184, 240, "submit_answer validator", "citations · status · grounding", "warm")}
+      {box(230, 152, 210, "Mentions + vectors", "Aho-Corasick · HNSW index")}
+      {box(490, 76, 190, `TigerGraph ${g?.engine ?? ""}`.trim(), `${kilo(g?.total_vertices)} vertices · ${kilo(g?.total_edges)} edges`, "accent")}
+      {box(730, 0, 240, "ReAct agent", `${model} · tool calling`)}
+      {box(730, 92, 240, `${tools} tools + 2 control tools`, "claim resolver, time policy: code")}
+      {box(730, 184, 240, "submit_answer validator", "items vs. cited rows · code only", "warm")}
       {box(490, 220, 190, "Answer line + trace", "every step, timed, logged")}
       {arrow("M180 51 C205 51 205 31 228 31")}
       {arrow("M180 51 C205 51 205 107 228 107")}
@@ -48,54 +59,99 @@ function Pipeline() {
   );
 }
 
-const DOCS_TABLE = [
-  ["Olympic event articles (2,749)", "infobox podiums (shared bronzes, team fields, vacant slots), participation counts, venue and dates", "Event, EventSeries, GamesEdition, EventRecord, MedalAward → MedalClaim → MedalRecipient → Person, NOC"],
-  ["Films (549)", "credits; release; budget and gross as exact ranges with currency", "Film, FilmCredit → Person, FilmMoney"],
-  ["Person pages (155)", "officeholder term groups with predecessor and successor fields", "Person, Office, OfficeTerm, TermHasPredecessor / TermHasSuccessor"],
-  ["LA 2028 source records (39)", "one LLM call per record: atomic claims with an exact quote span, source class, modality, publish / observe / effective times; a second pass links claims", "EvidenceClaim (146) + supersedes, repeats, corroborates, contradicts, clarifies"],
-  ["Every document (3,530)", "ordered passages with Unicode offsets; infobox field spans; name mentions", "Document, Passage (18,971), InfoboxField, PassageMentions{Person,Film,Office,Event}"],
-];
-
 const TOOLS = [
   ["olympic_events", "round2_events, tg_event_series_search", "lists, counts, extremes with ties, per-edition trends; vector fallback for paraphrased events"],
   ["olympic_medals", "round2_events, round2_medal_results", "winners per edition, NOC counts with ties, distinct nations, repeat winners"],
   ["athlete_results", "round2_athlete_results", "an athlete's medals; ambiguous names come back as candidates"],
   ["films", "round2_film_relationships, round2_passages_by_id", "credits, release and money filters, exact gross / budget ratios"],
   ["office_succession", "round2_office_succession", "predecessors and successors one or two hops away, holders by year, service duration"],
-  ["hipporag_search", "tg_hipporag_ppr, round2_claim_events, tg_claim_ledger, round2_film_credits_batch", "HNSW + lexical seeds, Personalized PageRank over mentions, Qwen3 rerank; attaches linked claim ledgers and film credits"],
-  ["get_claim_ledger", "tg_claim_ledger", "claims as current, known by a time, or valid at a time, with resolution notes"],
+  ["hipporag_search", "tg_hipporag_ppr, round2_claim_events, tg_claim_ledger, round2_film_credits_batch", "HNSW + lexical seeds, Personalized PageRank over mentions, rerank; attaches linked claim ledgers and film credits"],
+  ["get_claim_ledger", "tg_claim_ledger", "claims as current, known by a time, or valid at a time, resolved by code with resolution notes; once a time policy is set, it resolves under that policy"],
   ["inspect_tables", "round2_document_passages", "parse article tables; filter, deduplicate, aggregate"],
   ["document_passages", "round2_document_passages", "read a document's passages in order"],
 ];
 
-const STEPS: [string, string][] = [
-  ["Turn 1", "The model sees the question, the tool schemas and the catalog of Games and sports in the graph. If one structured view answers everything (winners, maximum, series, predecessors…) it calls only that tool and code renders the answer: one LLM call, no model wording."],
-  ["More turns", "Otherwise observations go back to the model, which can search text, read a document, inspect a table, or pull the claim ledger at a cut-off. Identical repeated calls get a short note instead of the same rows."],
-  ["Submit", "submit_answer carries status, answer, citations and the requested items, each marked established or not. Code sends it back when a citation was never returned, the status disagrees with the items, not_in_corpus follows only narrow lookups, or a number or name appears in no observation."],
-  ["Limits", "At most 7 turns, 20 model calls, 20 tool calls and 40 TigerGraph queries per question. The last turn may only submit."],
+const RESOLUTION: [string, string][] = [
+  ["Source authority", "Each claim gets a tier from its source class (official decision 5, official record 4, official schedule 3, provisional display, draft or legacy feed 2, secondary media 1, informal or model output 0), adjusted by modality: estimated, speculative and incomplete claims establish nothing."],
+  ["Valid-time window", "A claim applies only inside its validity window at the requested instant."],
+  ["Supersession", "An explicit supersedes link from a source of equal or higher authority retires the claim it supersedes."],
+  ["Stale repetition", "A low-authority source that repeats superseded, provisional or legacy data is marked a stale repetition and adds no support. Recency is not authority."],
+  ["Grouping", "Claims resolve in groups of the same topic, population scope and linked event, so claims about different events never pool into one conflict or one winner. Two different numbers for one scalar topic in one document are reported as a conflict."],
+  ["Announced, not yet effective", "A notice already published at the policy instant that takes effect later resolves as announced for the future; the value in force still stands."],
 ];
 
-const RULES = [
-  "No rule reads the question: only the model sees it. Regexes parse corpus text, normalise tool arguments, or check a draft answer against the observations.",
-  "No question ids, benchmark file names or answers in runtime code; tests/test_boundaries.py fails the suite if any appear.",
-  "The dev set was written from the corpus and shares no question with the public set; the hidden set is only run, never read for development.",
-  "Both submitted runs use the same commit and settings, checked by evaluation/check_submission.py --tag.",
-  "A fresh clone builds with no model call: claim extractions and vectors are committed in data/round2.",
-];
+export function DocsPage({ site, graph, meta }: { site: Site; graph?: GraphData | null; meta?: RunMeta }) {
+  const g = site.graph;
+  const vertices = Object.entries(g?.vertices ?? {}).sort((a, b) => b[1] - a[1]);
+  const edges = Object.entries(g?.edges ?? {}).sort((a, b) => b[1] - a[1]);
+  const vMax = Math.max(1, ...vertices.map(([, n]) => n));
+  const eMax = Math.max(1, ...edges.map(([, n]) => n));
+  const v = (key: string) => int(g?.vertices?.[key]);
+  const e = (key: string) => int(g?.edges?.[key]);
+  const sourceKind = graph ? graph.kinds.indexOf("source") : -1;
+  const sources = graph && sourceKind >= 0 ? int(graph.nodes.k.filter((k) => k === sourceKind).length) : "—";
+  const lim = meta?.limits;
+  const limit = (n: number | undefined, label: string) => `${typeof n === "number" ? n : "—"} ${label}`;
+  const limits = [limit(lim?.agent_turns, "turns"), limit(lim?.model_calls, "model calls"), limit(lim?.tool_calls, "tool calls"), limit(lim?.graph_calls, "TigerGraph queries")].join(", ");
 
-const COMMANDS: [string, string][] = [
-  ["Build the graph", "./build.sh hackathon-resources-round2/corpus.jsonl"],
-  ["Answer a question file", "./run.sh questions_public.jsonl answers_public.jsonl > public.run.json"],
-  ["Ask one question", './ask.sh "Which nation won the most fencing golds at the 2024 Summer Olympics?"'],
-  ["Serve this app with the live agent", "./serve.sh"],
-  ["Check the submission bundle", "uv run --locked python evaluation/check_submission.py submission/round2 --tag round2-submission-v3.7"],
-];
+  const docsTable = [
+    [`Olympic event articles (${v("Event")})`, "infobox podiums (shared bronzes, team fields, vacant slots), participation counts, venue and dates", "Event, EventSeries, GamesEdition, EventRecord, MedalAward → MedalClaim → MedalRecipient → Person, NOC"],
+    [`Films (${v("Film")})`, "credits; release; budget and gross as exact ranges with currency", "Film, FilmCredit → Person, FilmMoney"],
+    [`Person pages (${e("DocumentHasPerson")})`, "officeholder term groups with predecessor and successor fields", "Person, Office, OfficeTerm, TermHasPredecessor / TermHasSuccessor"],
+    [
+      `LA 2028 source records (${sources})`,
+      "one LLM call per record at build time: atomic claims with an exact quote span, source class, modality, publish / observe / effective times; a second pass links claims",
+      `EvidenceClaim (${v("EvidenceClaim")}) + supersedes, repeats, corroborates, contradicts, clarifies`,
+    ],
+    [`Every document (${v("Document")})`, "ordered passages with Unicode offsets; infobox field spans; name mentions", `Document, Passage (${v("Passage")}), InfoboxField, PassageMentions{Person,Film,Office,Event}`],
+    ["Passages and event series", "Qwen3-Embedding-0.6B, 512-d prefix", "HNSW vector attributes Passage.emb and EventSeries.emb"],
+  ];
 
-export function DocsPage({ site }: { site: Site }) {
-  const vertices = Object.entries(site.graph.vertices).sort((a, b) => b[1] - a[1]);
-  const edges = Object.entries(site.graph.edges).sort((a, b) => b[1] - a[1]);
-  const vMax = Math.max(...vertices.map(([, n]) => n));
-  const eMax = Math.max(...edges.map(([, n]) => n));
+  const steps: [string, string][] = [
+    [
+      "One bounded loop",
+      `A single ReAct loop with native tool calling. The model sees the question, the tool schemas and a catalog of the Games editions and sports in the graph, and chooses its own calls: ${TOOLS.length} TigerGraph tools, set_time_policy and submit_answer. Limits per question: ${limits}; the last turn may only submit.`,
+    ],
+    [
+      "Fast path",
+      "If one structured tool covers every result the question asks for, the model calls only that tool, naming each requested result (asks) and the output that computes it. Code computes the outputs with ties and checks coverage. A separate model call then sees the question and the computed results, not the planner's asks, and maps every requested result to an output. Only when that review covers the whole question does code write the answer; otherwise the loop continues with the rows already fetched.",
+    ],
+    [
+      "Time policy",
+      "When the question fixes an instant and asks what was known or in force then, the model calls set_time_policy (known_by or valid_at). Sources published after the instant, or not in force at it, are hidden from every observation, earlier ones included, and can neither support the answer nor be cited. The instant's year must be grounded in the question or in dated evidence already shown.",
+    ],
+    [
+      "More turns",
+      "Every row the model sees has a reference (o2.3 = row 3 of observation 2, o2.s = its code-computed summary). The model can search text (vector and lexical seeds, Personalized PageRank over mentions), read a document, parse its tables or pull a claim ledger. An identical TigerGraph request within one question is served from a per-question cache, logged as a cache hit, not a query.",
+    ],
+    [
+      "Submit and validate",
+      "submit_answer lists every requested item with its value and the row references that state it, or a computation over them. Code checks each item against its own cited rows: numbers, names, proper and content words, the subject a number is stated about, and computations it repeats itself. A value whose own supporting claim is typed unavailable or unconfirmed cannot be established. Failing items go back to the model with reasons; after 2 rejections, on the last turn or on an identical resubmission, they are dropped.",
+    ],
+    [
+      "Answer, status, abstention",
+      "Code renders the answer and explanation from the validated items only, one item: value line each, with asked items that are not established stated as missing. Citations are the union of the per-item documents. The status is the more conservative of the model's claim and the one the items support. not_in_corpus also needs a corpus-wide search or an authoritative record that the value is unavailable.",
+    ],
+  ];
+
+  const rules = [
+    "Conflicts between sources are settled by deterministic code, not by the model: the claim resolver applies the rules above and the model reads its verdicts and resolution notes.",
+    "A time policy (known_by or valid_at an instant) hides every source not yet published, or not in force, at that instant: in later and earlier observations alike, and in the citations.",
+    "The model's own answer text is not emitted: code writes the answer and explanation from the items that pass validation.",
+    "not_in_corpus is accepted only after a corpus-wide search or an authoritative record that the value is unavailable; a narrow lookup that finds nothing is not enough. Absence of a record never proves a negative.",
+    "No question-specific rules: code runs no regex on the question's wording, and no question ids, benchmark file names or answers appear in runtime code; tests/test_boundaries.py checks both. The question grounds no value; code reads it only as a literal string.",
+    "The dev set was written from the corpus and shares no question with the public set.",
+    "A fresh clone builds with no model call: claim extractions and vectors are committed in data/round2.",
+  ];
+
+  const commands: [string, string][] = [
+    ["Build the graph", "./build.sh hackathon-resources-round2/corpus.jsonl"],
+    ["Answer a question file", "./run.sh hackathon-resources-round2/questions_public.jsonl answers_public.jsonl"],
+    ["Ask one question", './ask.sh "Which nation won the most fencing golds at the 2024 Summer Olympics?"'],
+    ["Serve this app with the live agent", "./serve.sh"],
+    ["Check the submission bundle", `uv run --locked python evaluation/check_submission.py submission/round2${site.tag ? ` --tag ${site.tag}` : ""}`],
+  ];
+
   return (
     <div className="page docs-page">
       <div className="page-head">
@@ -103,31 +159,42 @@ export function DocsPage({ site }: { site: Site }) {
           <div className="eyebrow">Architecture</div>
           <h1>Every answer, traced to the graph</h1>
           <p className="lede">
-            {site.name} turns the corpus into a typed TigerGraph graph, lets a tool-calling agent plan its own lookups over installed GSQL queries, and only
-            accepts an answer whose citations, status and values the code can check against what the graph returned.
+            {site.name} turns the corpus into a typed TigerGraph graph and lets one tool-calling agent plan its own lookups over installed GSQL queries.
+            Code then resolves disagreeing sources, applies any time cut-off, and accepts only the requested items it can check against the rows they cite.
+          </p>
+          <p className="dim small">
+            Model in the exported runs: <span className="mono">{site.model ?? meta?.model ?? "—"}</span> (configurable). Graph <span className="mono">{g?.name ?? "—"}</span>.
+            {site.repo && (
+              <>
+                {" "}
+                Source:{" "}
+                <a href={site.repo} target="_blank" rel="noreferrer">
+                  {site.repo.replace(/^https?:\/\//, "")}
+                </a>
+                .
+              </>
+            )}
           </p>
         </div>
       </div>
-
-      <section className="panel">
-        <Pipeline />
+      <section className="panel pipeline-panel">
+        <Pipeline site={site} tools={TOOLS.length} />
       </section>
-
       <section className="doc-section">
         <SectionTitle eyebrow="Build" title="How documents become graph data">
-          <code>./build.sh</code> parses the corpus in memory, loads it, installs 18 queries, reads every relationship back and writes the graph counts.
+          <code>./build.sh</code> parses the corpus in memory, loads it, installs the GSQL queries, reads every relationship back and writes the graph counts.
         </SectionTitle>
         <div className="panel table-scroll">
           <table className="doc-table">
             <thead>
               <tr>
-                <th>Documents</th>
-                <th>How they are read</th>
-                <th>Becomes</th>
+                <th scope="col">Documents</th>
+                <th scope="col">How they are read</th>
+                <th scope="col">Becomes</th>
               </tr>
             </thead>
             <tbody>
-              {DOCS_TABLE.map((r) => (
+              {docsTable.map((r) => (
                 <tr key={r[0]}>
                   {r.map((c, i) => (
                     <td key={i}>{c}</td>
@@ -138,16 +205,18 @@ export function DocsPage({ site }: { site: Site }) {
           </table>
         </div>
       </section>
-
       <section className="doc-section">
-        <SectionTitle eyebrow="Answer" title="The tools" />
+        <SectionTitle eyebrow="Answer" title="The tools">
+          {TOOLS.length} tools read TigerGraph through installed queries. Two more are control tools: set_time_policy fixes the instant the question asks about, and
+          submit_answer hands the answer to the validator.
+        </SectionTitle>
         <div className="panel table-scroll">
           <table className="doc-table">
             <thead>
               <tr>
-                <th>Tool</th>
-                <th>Installed queries</th>
-                <th>What code does with the rows</th>
+                <th scope="col">Tool</th>
+                <th scope="col">Installed queries</th>
+                <th scope="col">What code does with the rows</th>
               </tr>
             </thead>
             <tbody>
@@ -162,11 +231,10 @@ export function DocsPage({ site }: { site: Site }) {
           </table>
         </div>
       </section>
-
       <section className="doc-section">
         <SectionTitle eyebrow="Decide" title="How the agent decides what to do next" />
-        <div className="steps-grid">
-          {STEPS.map(([title, text], i) => (
+        <div className="steps-grid decide-grid">
+          {steps.map(([title, text], i) => (
             <div key={title} className="panel step-card">
               <div className="step-num">{i + 1}</div>
               <h3>{title}</h3>
@@ -175,10 +243,23 @@ export function DocsPage({ site }: { site: Site }) {
           ))}
         </div>
       </section>
-
       <section className="doc-section">
-        <SectionTitle eyebrow="Graph" title={`${int(site.graph.total_vertices)} vertices · ${int(site.graph.total_edges)} edges`}>
-          {site.graph.name} on TigerGraph {site.graph.engine}. {int(site.graph.verified_relationships)} relationships verified by readback after loading.
+        <SectionTitle eyebrow="Resolve" title="When sources disagree">
+          The LA 2028 records contradict each other on purpose. A deterministic resolver in code decides which claim holds, under the question's time policy, and
+          attaches resolution notes the model must follow.
+        </SectionTitle>
+        <div className="steps-grid resolution-grid">
+          {RESOLUTION.map(([title, text]) => (
+            <div key={title} className="panel step-card">
+              <h3>{title}</h3>
+              <p>{text}</p>
+            </div>
+          ))}
+        </div>
+      </section>
+      <section className="doc-section">
+        <SectionTitle eyebrow="Graph" title={`${int(g?.total_vertices)} vertices · ${int(g?.total_edges)} edges`}>
+          {g?.name ?? "The graph"} on TigerGraph {g?.engine ?? ""}. {int(g?.verified_relationships)} relationships verified by readback after loading.
         </SectionTitle>
         <div className="counts-grid">
           <div className="panel counts">
@@ -186,7 +267,7 @@ export function DocsPage({ site }: { site: Site }) {
             {vertices.map(([name, n]) => (
               <div key={name} className="count-row">
                 <span className="mono">{name}</span>
-                <span className="count-bar">
+                <span className="count-bar" aria-hidden>
                   <span style={{ width: `${(Math.log(n + 1) / Math.log(vMax + 1)) * 100}%` }} />
                 </span>
                 <span className="num">{int(n)}</span>
@@ -198,7 +279,7 @@ export function DocsPage({ site }: { site: Site }) {
             {edges.map(([name, n]) => (
               <div key={name} className="count-row">
                 <span className="mono">{name}</span>
-                <span className="count-bar">
+                <span className="count-bar" aria-hidden>
                   <span style={{ width: `${(Math.log(n + 1) / Math.log(eMax + 1)) * 100}%` }} />
                 </span>
                 <span className="num">{int(n)}</span>
@@ -207,12 +288,11 @@ export function DocsPage({ site }: { site: Site }) {
           </div>
         </div>
       </section>
-
       <section className="doc-section two-col">
         <div>
           <SectionTitle eyebrow="Rules" title="What we hold ourselves to" />
           <ul className="rules">
-            {RULES.map((r) => (
+            {rules.map((r) => (
               <li key={r}>{r}</li>
             ))}
           </ul>
@@ -220,7 +300,7 @@ export function DocsPage({ site }: { site: Site }) {
         <div>
           <SectionTitle eyebrow="Reproduce" title="Commands" />
           <div className="commands">
-            {COMMANDS.map(([label, cmd]) => (
+            {commands.map(([label, cmd]) => (
               <div key={label} className="command">
                 <div className="dim">{label}</div>
                 <div className="code-line">
@@ -230,7 +310,7 @@ export function DocsPage({ site }: { site: Site }) {
               </div>
             ))}
           </div>
-          <p className="dim small">Accuracy method: {site.accuracy_method}</p>
+          {site.accuracy_method && <p className="dim small">Accuracy method: {site.accuracy_method}</p>}
         </div>
       </section>
     </div>

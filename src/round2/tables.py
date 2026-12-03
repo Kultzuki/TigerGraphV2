@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from bisect import bisect_right
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -243,7 +244,10 @@ def parse_document_tables(
             col_counts.append(len(cells))
             fields: dict[str, str] = {}
             for c_idx, val in enumerate(cells):
-                key = headers[c_idx] if has_header and c_idx < len(headers) and headers[c_idx] else f"col_{c_idx + 1}"
+                aligned = has_header and len(headers) == len(cells)
+                leading_rank = (c_idx == 0 and headers and normalized(headers[0]) in {"rank", "place", "position"}
+                                and val.strip().isdigit())
+                key = headers[c_idx] if (aligned or leading_rank) and headers[c_idx] else f"col_{c_idx + 1}"
                 fields[key] = val
             markers = tuple(c for c in cells if c in _STATUS_MARKERS)
             primary_pid, _ = _passage_references_for_span(doc_id, full_text, ordered, starts, rs, re_)
@@ -341,11 +345,34 @@ def _cell_matches_filter(cell_value: str, filter_value: str) -> bool:
     return re.search(r"(?<!\w)" + re.escape(norm_wanted) + r"(?!\w)", normalized(cell_value)) is not None
 
 
-def _row_field_value(row: ParsedRow, col_key: str) -> str:
+def _leading_integers(rows: Sequence[ParsedRow]) -> dict[str, Any]:
+    """How many rows start with a plain integer cell, and the range when those integers run 1, 2, 3...
+
+    An explicit rank column shows up as a consecutive run; a table whose first cells are names, scores
+    or blanks does not, so the model can tell which table carries the ranks without reading rows.
+    """
+    values = [int(r.cells[0]) for r in rows if r.cells and r.cells[0].strip().isdigit()]
+    out: dict[str, Any] = {"rows_with_leading_integer": len(values)}
+    ordered = sorted(set(values))
+    if ordered and ordered == list(range(ordered[0], ordered[0] + len(ordered))) and len(ordered) > 1:
+        out["leading_integer_range"] = [ordered[0], ordered[-1]]
+    return out
+
+
+def _format_filter_number(value: float) -> str:
+    return str(int(value)) if float(value).is_integer() else repr(value)
+
+
+def _row_field_value(row: ParsedRow, col_key: str, headers: Sequence[str] = ()) -> str:
     norm_target = normalized(col_key)
     for k, v in row.fields.items():
         if normalized(k) == norm_target:
             return v
+    # A row whose cell count differs from the header keeps positional keys; a header-named filter
+    # still reads the cell at that header's position, as the table prints it.
+    for idx, header in enumerate(headers):
+        if header and normalized(header) == norm_target and idx < len(row.cells) and f"col_{idx + 1}" in row.fields:
+            return row.cells[idx]
     if norm_target.startswith("col_") and norm_target[4:].isdecimal():
         idx = int(norm_target[4:]) - 1
         if 0 <= idx < len(row.cells):
@@ -432,6 +459,7 @@ def inspect_tables_from_passages(
                 "col_count_max": tbl.col_count_max,
                 "status_marker_counts": dict(sorted(Counter(m for r in tbl.rows for m in r.status_markers).items())),
                 "rows_overlapping_earlier_tables": overlap_by_index[tbl.table_index],
+                **_leading_integers(tbl.rows),
                 "sample_rows": [
                     list(r.cells)
                     for r in ([tbl.rows[0], tbl.rows[1], tbl.rows[-1]] if len(tbl.rows) > 2 else tbl.rows)
@@ -478,7 +506,7 @@ def inspect_tables_from_passages(
             if norm_exclude and norm_exclude in norm_line:
                 continue
             if col_filters:
-                if any(not _cell_matches_filter(_row_field_value(row, col), val)
+                if any(not _cell_matches_filter(_row_field_value(row, col, tbl.headers), val)
                        for col, val in col_filters.items()):
                     continue
             matched_rows.append((tbl, row))
@@ -489,8 +517,8 @@ def inspect_tables_from_passages(
     distinct_values: list[str] = []
     if deduplicate_by.strip():
         seen_vals: dict[str, str] = {}
-        for _, row in matched_rows:
-            val = _row_field_value(row, deduplicate_by).strip()
+        for tbl, row in matched_rows:
+            val = _row_field_value(row, deduplicate_by, tbl.headers).strip()
             if val:
                 seen_vals.setdefault(normalized(val), val)
         distinct_values = list(seen_vals.values())
@@ -500,7 +528,7 @@ def inspect_tables_from_passages(
         parsed_nums: list[tuple[float, ParsedTable, ParsedRow]] = []
         non_numeric = 0
         for tbl, row in matched_rows:
-            raw_val = _row_field_value(row, numeric_column)
+            raw_val = _row_field_value(row, numeric_column, tbl.headers)
             num = _parse_numeric_value(raw_val)
             if num is None:
                 non_numeric += 1
@@ -531,6 +559,20 @@ def inspect_tables_from_passages(
                 "min_rows_truncated": len(min_rows_all) > _TIE_CAP,
                 "max_rows_truncated": len(max_rows_all) > _TIE_CAP,
             }
+            # Every tied row stays recoverable: an exact numeric filter on the extreme value returns
+            # all of them, paged by offset like any other row listing.
+            raw_at = {}
+            for v, t, r in parsed_nums:
+                raw_at.setdefault(v, _row_field_value(r, numeric_column, t.headers).strip())
+            for end, value, tied in (("min", min_v, min_rows_all), ("max", max_v, max_rows_all)):
+                if len(tied) > _TIE_CAP:
+                    # The cell as printed ("3:15.263") matches itself; its parsed number may not.
+                    raw = raw_at.get(value) or ""
+                    shown = raw if raw and _cell_number(raw) is None else _format_filter_number(value)
+                    numeric_summary[f"{end}_rows_continuation"] = {
+                        "column_filters": {**col_filters, numeric_column: shown},
+                        "mode": "rows", "offset": 0, "limit": min(500, len(tied)),
+                    }
         else:
             numeric_summary = {
                 "column": numeric_column,

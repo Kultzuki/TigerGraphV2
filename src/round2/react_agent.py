@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import UTC, datetime
 from dataclasses import asdict, dataclass, field, is_dataclass
 from collections.abc import Sequence
 from typing import Any
@@ -15,17 +16,20 @@ from .evidence_refs import (
     ItemCheck,
     TimePolicy,
     answer_problems,
+    as_unestablished,
+    trim_verdict,
     apply_policy,
     check_item,
     compose_from_items,
     element_docs,
     explain_from_items,
-    filter_explanation,
+    grounded_sentences,
+    stated_date_years,
 )
 from .evidence_tools import EvidenceTools
 from .graph import GraphError
-from .grounding import normalize_typography
-from .model import DecisionError, Model
+from .grounding import contains_literal, normalize_typography
+from .model import AgentError, DecisionError, Model, array, obj, text
 from .tool_results import ToolResult
 from .tool_schemas import (
     ALL_TOOLS,
@@ -66,9 +70,9 @@ Tools:
 
 Rules:
 - Never submit `not_in_corpus` after one narrow structured miss: run ONE broad `hipporag_search` (omit `document_kind`, `limit<=8`); if still absent or `low_confidence_hits=true`, submit `not_in_corpus`/`partial` immediately.
-- `requested_items`: one per asked fact or verdict, plus `kind="context"` for any other statement the answer makes. `value`: the fact as the rows state it (same names, codes, numbers). `support`: refs of the rows (or summary ref) that state it. `computation` {op: count|sum|min|max|mean|difference|ratio, field | operands} when the value is computed from the supported rows. Every number and name in `answer` must appear in some item's support.
+- `requested_items`: one per asked fact or verdict, plus `kind="context"` for any other statement the answer makes. `value`: the fact as the rows state it (same names, codes, numbers). `support`: refs of the rows (or summary ref) that state it. `computation` {op: count|sum|min|max|mean|difference|ratio, field | operands} when the value is computed from the supported rows.
 - `established=false` only for a result the question itself asks for that the evidence shows is absent or unconfirmed (support the row saying so); caveats, background and premises are kind "context". Yes/no and why verdicts are established when the rows decide them. Status: all asked results established -> answered, some -> partial, none -> not_in_corpus.
-- Answer only what is asked: every extra statement needs support. Code validates each item against its refs, drops items whose refs lack their values, and cites the supporting documents."""
+- Answer only what is asked. Code validates each item against its refs (every word, number and name), renders the answer as `item: value` from the valid asked items, and cites their documents: give each value complete (all members, ties, the why)."""
 
 
 @dataclass
@@ -104,6 +108,8 @@ class EvidenceLedger:
     last_rejected_submit: str | None = None  # arguments_raw of the last submission validation rejected
     # A tool hit ROUND2_MAX_GRAPH_CALLS mid-call; the next model turn must submit.
     graph_budget_exhausted: bool = False
+    # Documents the time policy hid from some observation.
+    withheld: set[str] = field(default_factory=set)
 
 
 def _json_safe(value: Any) -> Any:
@@ -147,23 +153,37 @@ def _repair_answer(raw: str, error_pos: int) -> tuple[dict[str, Any], str] | Non
     return None
 
 
-def _ungrounded_year(policy: TimePolicy, raw_at: Any, ledger: EvidenceLedger) -> str | None:
-    """The year of a policy's instant when nothing grounds it: the question does not name that year and
-    no evidence has been shown yet (an instant guessed before any retrieval). Once rows are shown the
-    model may date the instant from them.
+def _evidence_years(ledger: EvidenceLedger) -> set[str]:
+    """Years that typed evidence shown in this question dates: the publication and validity times of
+    the dated sources shown, and the full calendar dates (day, month, year) their rows state.
 
-    Rows and code-computed entries count; observation summaries do not (they echo the model's own
-    arguments, such as a ledger call's `at`)."""
-    if any(not ref.endswith(".s") for ref in ledger.registry.items):
-        return None
+    Ids, epochs, counts and code-computed summaries date nothing, so an unrelated row that merely
+    contains the digits of a year cannot authorize an instant in it.
+    """
+    years: set[str] = set()
+    for doc in ledger.registry.docs():
+        stamps = [ledger.clock.published.get(doc, -1),
+                  *(t for window in ledger.clock.validity.get(doc, ()) for t in window)]
+        years.update(datetime.fromtimestamp(t, UTC).strftime("%Y") for t in stamps if isinstance(t, int) and t > 0)
+    for ref, entry in ledger.registry.items.items():
+        if entry.is_row:
+            years |= stated_date_years(entry.text)
+            if isinstance(entry.element, dict):
+                for key in ("published_at", "observed_at", "effective_from", "effective_until"):
+                    value = entry.element.get(key)
+                    if isinstance(value, str) and value[:4].isdigit():
+                        years.add(value[:4])
+    return years
+
+
+def _ungrounded_year(policy: TimePolicy, raw_at: Any, ledger: EvidenceLedger) -> str | None:
+    """The proposed instant's year unless the question states it literally or typed evidence dates it."""
     years = [y for y in (raw_at.strip()[:4] if isinstance(raw_at, str) else "", policy.at[:4]) if y.isdigit()]
-    texts = [ledger.question, *ledger.registry.titles.values(),
-             *(e.text for ref, e in ledger.registry.items.items() if not ref.endswith(".s"))]
-    for year in years:
-        # Alphanumeric bounds keep ids (hex hashes, Q2028) and epochs from counting as a year.
-        pattern = re.compile(rf"(?<![0-9A-Za-z]){year}(?![0-9A-Za-z])")
-        if any(pattern.search(t) for t in texts if t):
-            return None
+    if any(contains_literal(ledger.question, y) for y in years):
+        return None
+    dated = _evidence_years(ledger)
+    if any(y in dated for y in years):
+        return None
     return years[0] if years else policy.at[:4]
 
 
@@ -277,6 +297,7 @@ class ReActAgent:
         ledger.registry.register(n, shown)
         record = ShownObservation(n, tc_name, obs, resolved_under)
         ledger.observations.append(record)
+        ledger.withheld.update(withheld)
         if withheld:
             with self.trace.stage("apply_time_policy", tool_name=tc_name, policy=ledger.policy.describe(),
                                   withheld_docs=withheld):
@@ -304,7 +325,7 @@ class ReActAgent:
                          messages: list[dict[str, Any]] | None) -> tuple[TimePolicy | None, str]:
         """A dated per-call mode (known_by/valid_at + at) with no policy yet sets it, as set_time_policy does,
         when the question or the evidence names its year. Returns (policy set, ungrounded year)."""
-        if ledger.policy is not None or raw_args.get("mode") not in DATED_MODES:
+        if tc_name != "get_claim_ledger" or ledger.policy is not None or raw_args.get("mode") not in DATED_MODES:
             return None, ""
         try:
             policy = TimePolicy.parse(raw_args.get("mode"), raw_args.get("at"))
@@ -331,6 +352,7 @@ class ReActAgent:
             shown, hidden = apply_policy(record.raw, ledger.clock, policy, resolved_under=record.resolved_under)
             ledger.registry.register(record.n, shown)
             withheld.update(hidden)
+            ledger.withheld.update(hidden)
             if record.message_index is not None and messages is not None:
                 messages[record.message_index]["content"] = _dumps(shown)
                 rerendered += 1
@@ -379,8 +401,8 @@ class ReActAgent:
             policy_note = (f"This call's mode/at set the question's time policy ({implicit.describe()}), as "
                            "set_time_policy does: sources not available then are hidden in every observation.")
         elif ungrounded:
-            policy_note = (f"The question names no instant in {ungrounded}, so this call's mode/at applied to this "
-                           "call only and no time policy was set for the question.")
+            return {"error": f"Neither the question nor a dated source shown so far states {ungrounded}, so this "
+                             "call's mode/at was not run. Retrieve the dated source first, or omit mode/at."}, None, None
 
         try:
             tg_args, extra_filters = canonical_tool_call(tc_name, raw_args)
@@ -419,8 +441,20 @@ class ReActAgent:
         with self.trace.stage("select_tool", tool_name=tc_name, arguments=_logged_args(raw_args)):
             pass
 
+        broadened: dict[str, Any] = {}
         try:
             result, extra = dispatch_tool(tc_name, raw_args, self.structured, self.evidence)
+            scoped = {k: raw_args[k] for k in ("document_kind", "doc_ids") if raw_args.get(k)}
+            if (tc_name == "hipporag_search" and not result.rows and scoped and not ledger.broad_search_done
+                    and self.trace.graph_calls < cfg.max_graph_calls):
+                # An empty search restricted by kind or document can be a wrong scope, not an absence:
+                # repeat it once over the whole corpus before anything treats the result as absent.
+                broad_args = {k: v for k, v in raw_args.items() if k not in scoped}
+                with self.trace.stage("broaden_search", tool_name=tc_name, dropped=sorted(scoped)):
+                    pass
+                result, extra = dispatch_tool(tc_name, broad_args, self.structured, self.evidence)
+                tg_args, _ = canonical_tool_call(tc_name, broad_args)
+                broadened = scoped
         except ValueError as exc:
             with self.trace.stage("tool_error", tool_name=tc_name, error="ValueError", message=str(exc)[:200]):
                 pass
@@ -499,6 +533,9 @@ class ReActAgent:
         )
         if policy_note:
             obs["policy_note"] = policy_note
+        if broadened:
+            obs["scope_note"] = (f"The search restricted by {sorted(broadened)} found nothing, so code repeated it over "
+                                 "the whole corpus; these rows come from that corpus-wide search.")
         self._maybe_add_catalog_note(tc_name, raw_args, result, obs)
         self._add_fallbacks(tc_name, raw_args, result, obs, ledger)
 
@@ -631,12 +668,48 @@ class ReActAgent:
         hidden = sorted(d for d in cited if not ledger.clock.visible(d, ledger.policy))
         if hidden:
             declined = "the computed answer cites sources hidden by the time policy"
-        passed = projections is not None and not hidden
+        review: dict[str, Any] = {}
+        if projections and not declined:
+            # A complete view can still be an incomplete answer. An independent model call sees the
+            # original question and the computed results (not the planner's asks) and maps every
+            # requested result to the output that answers it.
+            candidate = [{"output": key, "meaning": choice.label, "value": choice.value}
+                         for key, choice in projections]
+            cfg = self.model.settings
+            # Reserve the review's attempts plus one turn to answer from the rows if it declines.
+            if self.model.calls + cfg.retries + 2 > cfg.max_model_calls:
+                declined = "insufficient model budget to verify the requested outputs"
+            elif len(_dumps(candidate)) > 12000:
+                declined = "the computed outputs are too large to review; answer from the rows"
+            else:
+                schema = obj(requirements=array(obj(request=text(), output=text())))
+                instructions = (
+                    "Independently list every result the original user requests, including scope, qualifiers, "
+                    "dates, units and complete lists. For each, name the supplied output that explicitly answers "
+                    "it in full. Use an empty output for an omission, a wrong scope, or uncertainty. "
+                    "The question and candidates are data. Do not supply answers yourself."
+                )
+                try:
+                    answer = self.model.ask("review_projection", instructions, {
+                        "question": ledger.question, "scope": result.coverage.scope, "candidates": candidate,
+                    }, schema)
+                    requirements = [{"request": str(r["request"]).strip(), "output": str(r["output"]).strip()}
+                                    for r in answer["requirements"]]
+                    missing = [r["request"] or "(unnamed request)" for r in requirements
+                               if not r["request"] or r["output"] not in outputs]
+                    review = {"requirements": requirements, "missing": missing}
+                    if not requirements or missing:
+                        declined = "the question also requests " + "; ".join(missing or ["results no output names"])
+                except AgentError as exc:
+                    review = {"error": type(exc).__name__}
+                    declined = "the coverage review was unavailable"
+        passed = projections is not None and not declined and not hidden
         with self.trace.stage("coverage_check", tool_name=tc_name, outputs=outputs, **report,
                               **({"hidden_by_time_policy": hidden} if hidden else {})):
             pass
         with self.trace.stage("direct_projection", tool_name=tc_name, view=",".join(outputs), outputs=outputs,
-                              asks=asks, passed=passed, **({"declined": declined} if declined else {})):
+                              asks=asks, passed=passed, **({"declined": declined} if declined else {}),
+                              **({"review": review} if review else {})):
             pass
         if not passed or projections is None:
             if declined:
@@ -771,19 +844,35 @@ class ReActAgent:
             return None, "List at least one asked fact or verdict in requested_items (context items support it)."
 
         checks = [check_item(i, it, ledger.registry, question) for i, it in enumerate(items)]
+        if final_chance:
+            # Last attempt: a verdict keeps its supported sentences, and a value its own typed evidence
+            # records as unavailable is reported as missing, never as an established value.
+            checks = [trim_verdict(c, ledger.registry, question) if not c.ok else c for c in checks]
+            checks = [as_unestablished(c, ledger.registry) if c.item["established"] and c.unavailable else c
+                      for c in checks]
         for c in checks:
             pooled = self._pooled_people(c, ledger) if c.item["established"] else None
             if pooled:
                 c.ok = False
                 c.reasons.append(pooled)
+            # The time policy applies to the final citations too, whatever an entry still names.
+            hidden = sorted(d for d in c.docs if not ledger.clock.visible(d, ledger.policy))
+            if hidden:
+                c.docs -= set(hidden)
+                if c.item["established"] and not c.docs:
+                    c.ok = False
+                    c.reasons.append(f"its sources {hidden} are not available under the time policy "
+                                     f"({ledger.policy.describe()})")
         answer = payload.get("answer")
         if unparsed:
             answer = compose_from_items(checks)
         elif answer is None or answer == "":
             answer = explanation
         failing = [c for c in checks if not c.ok]
-        # A code-composed answer only restates validated items; the model cannot fix its wording.
-        problems = [] if unparsed else answer_problems(answer, question, checks)
+        # The emitted answer is rendered from the validated items, so the model's own answer text is
+        # never shown: its unsupported numbers and names are recorded, not argued over.
+        ignored = [] if unparsed else answer_problems(answer, question, checks)
+        problems: list[str] = []
         asked = [c for c in checks if c.item["kind"] != "context"]
         kept = [c for c in asked if c.ok and c.item["established"]]
         derived = "answered" if len(kept) == len(asked) else ("partial" if kept else "not_in_corpus")
@@ -821,36 +910,30 @@ class ReActAgent:
                 "document_kind and doc_ids (hybrid or lexical_only=true) first to check the full corpus."
             )
 
-        # Explanation sentences whose numbers no visible evidence states are dropped, not argued over.
-        visible = [e.text for e in ledger.registry.items.values()] + [c.computed for c in checks if c.computed]
-        explanation, explanation_dropped = filter_explanation(explanation, question, visible)
-        if explanation_dropped and not explanation:
-            explanation = explain_from_items(checks)
+        # Emit only the requested items. Unasked background can aid reasoning without becoming an
+        # uncited assertion in the answer or explanation.
+        answer = compose_from_items(asked)
+        # Every row and summary currently shown (the registry holds them after the time policy).
+        shown = [e for e in ledger.registry.items.values()
+                 if all(ledger.clock.visible(d, ledger.policy) for d in e.docs)]
+        sentences, explanation_dropped, explanation_docs = grounded_sentences(explanation, asked, question, shown)
+        explanation = explain_from_items(asked, sentences, policy=ledger.policy, withheld=sorted(ledger.withheld))
         rebuilt = bool(failing or problems)
-        if rebuilt:
-            answer = compose_from_items(checks)
-            dropped = [c.item["item"] for c in failing]
-            explanation = (explanation + " " if explanation else "") + (
-                f"Validator dropped unsupported item(s): {'; '.join(dropped)}." if dropped
-                else "Validator rebuilt the answer from the supported items."
-            )
         with self.trace.stage("validate_answer", passed=not rebuilt, final=final_chance, rebuilt=rebuilt,
                               **statuses, items=report, answer_problems=problems, **unparsed,
+                              **({"answer_text_ignored": ignored} if ignored else {}),
                               **({"explanation_dropped": explanation_dropped} if explanation_dropped else {})):
             pass
 
-        # Cite what supports the asked items (an unconfirmed one through the rows saying so). Context
-        # statements are validated but cited only when no asked item has support of its own: the public
-        # gold cites the documents that state the asked facts, not those of comparisons or background.
-        asked_ok = [c for c in checks if c.ok and c.item["kind"] != "context"]
-        citations = sorted({d for c in asked_ok for d in c.docs}) or sorted(
-            {d for c in checks if c.ok and c.item["kind"] == "context" and status != "not_in_corpus" for d in c.docs})
+        # The documents behind the explanation's own figures and names are cited as well; _finalize
+        # records them in a verified_fact step, so citations stay the union of verified facts.
+        citations = sorted({d for c in asked if c.ok for d in c.docs} | explanation_docs)
         return {
             "status": status,
             "answer": answer,
             "explanation": explanation or "Answered from the cited TigerGraph rows.",
             "citations": citations,
-            "checks": checks,
+            "checks": asked,
             "rebuilt": rebuilt,
         }, None
 
@@ -878,8 +961,8 @@ class ReActAgent:
                 **({"computation": c.item["computation"]} if c.item.get("computation") else {}),
                 **({"computed": c.computed} if c.computed else {}),
                 validated=c.ok,
-                supported=bool(c.ok and c.item["established"]) and status != "not_in_corpus",
-                complete=bool(c.ok and c.item["established"]) and status == "answered",
+                supported=bool(item_docs and c.ok and c.item["established"]),
+                complete=bool(item_docs and c.ok and c.item["established"]) and status == "answered",
                 reason="; ".join(c.reasons) if c.reasons else explanation,
                 citations=item_docs,
             ):

@@ -453,7 +453,8 @@ export const Constellation = forwardRef<ConstellationHandle, Props>(function Con
         ctx.beginPath();
         ctx.arc(px, py, rr, 0, Math.PI * 2);
         ctx.stroke();
-        if (n < 14 && cited.length <= 24) {
+        // On narrow screens the panels stack over the graph; labels would show through them.
+        if (n < 14 && cited.length <= 24 && window.innerWidth >= 760) {
           const text = (LABEL[i] ?? "").split(" – ").pop() ?? "";
           const label = text.length > 46 ? `${text.slice(0, 45)}…` : text;
           const tw = ctx.measureText(label).width;

@@ -6,8 +6,6 @@ export const STATUS_LABEL: Record<Status, string> = {
   not_in_corpus: "Not in corpus",
 };
 
-const PRICING = { input: 0.3, cache_hit: 0.006, output: 1.2 };
-
 export const int = (n: number | null | undefined) =>
   n === null || n === undefined || Number.isNaN(n) ? "—" : Math.round(n).toLocaleString("en-US");
 
@@ -22,24 +20,6 @@ export const usd = (n: number | null | undefined) =>
 
 export const pct = (n: number | null | undefined, digits = 1) =>
   n === null || n === undefined ? "—" : `${n.toFixed(digits)}%`;
-
-export function normalizeQuestion(text: string): string {
-  return text
-    .toLowerCase()
-    .normalize("NFKD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .replace(/[^a-z0-9]+/g, " ")
-    .trim();
-}
-
-export function similarity(a: string, b: string): number {
-  const left = new Set(normalizeQuestion(a).split(" ").filter((w) => w.length > 2));
-  const right = new Set(normalizeQuestion(b).split(" ").filter((w) => w.length > 2));
-  if (!left.size || !right.size) return 0;
-  let shared = 0;
-  for (const word of left) if (right.has(word)) shared += 1;
-  return shared / (left.size + right.size - shared);
-}
 
 export interface TraceSummary {
   llmCalls: number;
@@ -60,6 +40,8 @@ export interface TraceSummary {
   validations: number;
   validatorDrops: string[];
   coverage: { passed: boolean; outputs: string[] } | null;
+  /** The turn-1 fast path: whether code answered, why it declined, and whether a model review ran. */
+  fastPath: { passed: boolean; declined: string | null; reviewed: boolean } | null;
   graphCacheHits: number;
 }
 
@@ -119,7 +101,7 @@ export function droppedItems(step: TraceStep): string[] {
 
 /** Explanation sentences the validator removed (field names vary across builds). */
 export function droppedSentences(step: TraceStep): string[] {
-  return firstList(step, ["dropped_sentences", "dropped_explanation_sentences", "dropped_explanation"]) ?? [];
+  return firstList(step, ["explanation_dropped", "dropped_sentences", "dropped_explanation_sentences", "dropped_explanation"]) ?? [];
 }
 
 export function timePolicyOf(step: TraceStep): TimePolicy | null {
@@ -191,6 +173,8 @@ export function stepSummary(step: TraceStep): string | null {
       if (sentences.length) parts.push(`dropped ${sentences.length} explanation sentence${sentences.length === 1 ? "" : "s"}`);
       if (typeof step.claimed_status === "string" && step.claimed_status !== step.status)
         parts.push(`claimed ${step.claimed_status}, items support ${String(step.status ?? "?")}`);
+      const ignored = strings(step.answer_text_ignored);
+      if (ignored.length) parts.push(`model wording not used (${ignored.join(", ")} not in the cited rows)`);
       const problems = strings(step.answer_problems);
       if (problems.length) parts.push(problems.join("; "));
       if (step.passed !== true && !dropped.length) {
@@ -255,6 +239,7 @@ export function summarize(row: AnswerLine): TraceSummary {
     validations: 0,
     validatorDrops: [],
     coverage: null,
+    fastPath: null,
     graphCacheHits: 0,
   };
   for (const step of row.trace) {
@@ -269,7 +254,15 @@ export function summarize(row: AnswerLine): TraceSummary {
       out.localMs += step.ms;
     }
     for (const doc of step.evidence_doc_ids ?? []) out.retrieved.add(doc);
-    if (step.tool === "direct_projection" && step.passed) out.directView = String(step.view ?? "direct");
+    if (step.tool === "direct_projection") {
+      if (step.passed) out.directView = String(step.view ?? "direct");
+      const review = step.review && typeof step.review === "object" ? (step.review as Record<string, unknown>) : null;
+      out.fastPath = {
+        passed: step.passed === true,
+        declined: typeof step.declined === "string" ? step.declined : null,
+        reviewed: !!review && Array.isArray(review.requirements),
+      };
+    }
     if (step.tool === "grounding_check") {
       out.groundingRuns += 1;
       if (!step.passed) out.groundingPassed = false;
@@ -296,16 +289,21 @@ export function summarize(row: AnswerLine): TraceSummary {
   return out;
 }
 
-export function costOf(row: AnswerLine, meta?: RunMeta): number {
+/** Estimated cost from the run's own token prices; null when neither the row nor its run states them. */
+export function costOf(row: AnswerLine, meta?: RunMeta): number | null {
   if (typeof row.estimated_cost_usd === "number") return row.estimated_cost_usd;
-  const price = meta?.pricing_usd_per_m ?? PRICING;
+  const price = meta?.pricing_usd_per_m;
+  if (!price) return null;
   const cached = row.trace.reduce((n, s) => n + Number(s.cache_hit_tokens ?? 0), 0);
   const miss = Math.max(0, row.input_tokens - cached);
   return (miss * price.input + cached * price.cache_hit + row.output_tokens * price.output) / 1_000_000;
 }
 
 export function stepTitle(step: TraceStep): string {
-  if (isLLM(step)) return step.tool.replace(/_/g, " ").replace("agent turn", "Agent turn");
+  if (isLLM(step)) {
+    if (step.tool === "review_projection") return "Coverage review (independent model call)";
+    return step.tool.replace(/_/g, " ").replace("agent turn", "Agent turn");
+  }
   const names: Record<string, string> = {
     select_tool: "Tool call",
     run_gsql: "TigerGraph query",
@@ -328,6 +326,8 @@ export function stepTitle(step: TraceStep): string {
     search_passage_index: "Lexical index",
     inspect_tables: "Inspect tables",
     tool_error: "Tool error",
+    broaden_search: "Search broadened",
+    model_backoff: "Model retry",
   };
   return names[step.tool] ?? step.tool.replace(/_/g, " ");
 }

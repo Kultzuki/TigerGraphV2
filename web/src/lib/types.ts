@@ -1,7 +1,7 @@
 // Shapes of the exported data (scripts/export_web_data.py) and of the live API responses.
 
 export type Status = "answered" | "partial" | "not_in_corpus";
-export type Split = "public" | "hidden" | "dev";
+export type Split = "public" | "dev";
 
 export interface TraceStep {
   step: number;
@@ -95,6 +95,7 @@ export interface RunMeta {
   cache_hit_rate_pct?: number;
   statuses?: Record<string, number>;
   pricing_usd_per_m?: { input: number; cache_hit: number; output: number };
+  limits?: Partial<Record<"agent_turns" | "model_calls" | "tool_calls" | "graph_calls" | "model_retries" | "timeout_s", number>>;
 }
 
 export interface RunFile {
@@ -145,7 +146,7 @@ export interface Site {
     verified_relationships: number;
     corpus_sha256: string;
   };
-  metrics: { public: SplitMetrics; hidden: SplitMetrics };
+  metrics: { public: SplitMetrics };
   public_quality: {
     accuracy_pct: number;
     status_correct: number;
@@ -163,7 +164,6 @@ export interface Site {
     latency_ms_p95: number;
     cost_usd_total: number;
   };
-  repeatability: Record<string, string>;
   accuracy_method: string;
   runs: Partial<Record<Split, number>>;
   examples: { label: string; items: Example[] }[];

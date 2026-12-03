@@ -2,7 +2,7 @@
 // turn that issued them. TigerGraph steps expand to show the installed query's parameters; the
 // validator, coverage and time-policy steps expand to show their item checks and withheld docs.
 
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   compactArgs,
   droppedItems,
@@ -17,6 +17,7 @@ import {
   validationItems,
 } from "../lib/format";
 import type { TraceStep } from "../lib/types";
+import { Value } from "./AnswerBody";
 
 type Lane = "llm" | "graph" | "local";
 
@@ -117,7 +118,7 @@ function Detail({ step }: { step: TraceStep }) {
     case "direct_projection":
       return (
         <span className={step.passed ? "ok-text" : "dim"}>
-          {step.view} {step.passed ? "· answer rendered by code" : "· incomplete, model continues"}
+          {step.view} {step.passed ? "· answer rendered by code" : `· not used${typeof step.declined === "string" ? `: ${shortJSON(step.declined, 160)}` : ", model continues"}`}
         </span>
       );
     case "grounding_check":
@@ -131,8 +132,8 @@ function Detail({ step }: { step: TraceStep }) {
     case "verified_fact":
       return (
         <span className="dim">
-          {step.kind ?? "fact"} · {step.supported ? "established" : "not established"} ·{" "}
-          {Array.isArray(step.citations) ? step.citations.length : 0} docs
+          {step.kind ?? "fact"} · {step.validated === false ? "failed validation" : step.supported ? "supported" : "not established"} ·{" "}
+          {Array.isArray(step.citations) ? step.citations.length : 0} doc{Array.isArray(step.citations) && step.citations.length === 1 ? "" : "s"}{typeof step.request === "string" ? ` · ${shortJSON(step.request, 90)}` : ""}
         </span>
       );
     case "verify_answer":
@@ -142,6 +143,8 @@ function Detail({ step }: { step: TraceStep }) {
           {typeof step.time_policy === "string" && step.time_policy ? ` · ${step.time_policy}` : ""}
         </span>
       );
+    case "resolve_claim_ledger":
+      return Array.isArray(step.verdicts) ? <span className="dim">{step.verdicts.length} verdict{step.verdicts.length === 1 ? "" : "s"} resolved by code</span> : <span className="dim">claims resolved by code</span>;
     case "tool_error":
       return <span className="warn-text">{step.tool_name} · {step.error}</span>;
     default:
@@ -189,6 +192,54 @@ function checkBody(step: TraceStep): ReactNode | null {
       </>
     );
   }
+  if (step.tool === "verified_fact") {
+    const rows: [string, ReactNode][] = [];
+    if (typeof step.request === "string") rows.push(["request", step.request]);
+    rows.push(["value", <Value value={step.value} depth={1} />]);
+    if (Array.isArray(step.support) && step.support.length) rows.push(["checked against", <span className="mono">{listOf(step.support).join(", ")}</span>]);
+    if (step.computation) rows.push(["computation", <span className="mono">{JSON.stringify(step.computation)}</span>]);
+    if (typeof step.computed === "string") rows.push(["code computed", step.computed]);
+    if (Array.isArray(step.citations)) rows.push(["documents", <span className="mono">{step.citations.length ? step.citations.join(", ") : "none"}</span>]);
+    if (typeof step.reason === "string" && step.reason) rows.push(["reason", step.reason]);
+    return (
+      <dl className="trace-kv">
+        {rows.map(([k, v]) => (
+          <div key={k} className="trace-kv-row">
+            <dt>{k}</dt>
+            <dd>{v}</dd>
+          </div>
+        ))}
+      </dl>
+    );
+  }
+  if (step.tool === "direct_projection") {
+    const review = step.review && typeof step.review === "object" ? (step.review as Record<string, unknown>) : null;
+    const reqs = Array.isArray(review?.requirements) ? (review!.requirements as { request?: unknown; output?: unknown }[]) : [];
+    if (!reqs.length && typeof step.declined !== "string") return null;
+    return (
+      <>
+        {typeof step.declined === "string" && <div className="warn-text">Fast path declined: {step.declined}</div>}
+        {reqs.length > 0 && (
+          <>
+            <div className="dim">Independent review: each requested result and the code output that answers it</div>
+            <ul className="trace-checks">
+              {reqs.map((r, i) => {
+                const ok = typeof r.output === "string" && r.output !== "" && listOf(step.outputs).includes(r.output);
+                return (
+                  <li key={i} className={ok ? "is-ok" : "is-bad"}>
+                    <span className="trace-check-icon" aria-hidden>{ok ? "✓" : "✕"}</span>
+                    <span>
+                      {String(r.request ?? "")} <span className="dim">→ {ok ? String(r.output) : "no output"}</span>
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+          </>
+        )}
+      </>
+    );
+  }
   if (step.tool === "submit_rejected") {
     return step.reason ? <pre>{String(step.reason)}</pre> : null;
   }
@@ -220,19 +271,54 @@ function checkBody(step: TraceStep): ReactNode | null {
   }
   if (step.tool === "set_time_policy" || step.tool === "apply_time_policy") {
     const docs = listOf(step.withheld_docs ?? step.excluded_docs ?? step.excluded_doc_ids);
-    if (!docs.length) return null;
+    const rows: [string, ReactNode][] = [];
+    if (typeof step.mode === "string") rows.push(["mode", <span className="mono">{step.mode}</span>]);
+    if (typeof step.at === "string") rows.push(["at", <span className="mono">{step.at}</span>]);
+    if (typeof step.policy === "string") rows.push(["policy", <span className="mono">{step.policy}</span>]);
+    if (step.tool_name) rows.push(["applied to", <span className="mono">{String(step.tool_name)}</span>]);
+    if (typeof step.earlier_observations === "number") rows.push(["earlier observations re-rendered", int(step.earlier_observations)]);
+    rows.push(["withheld", docs.length ? <span className="mono">{docs.join(", ")}</span> : <span className="dim">none</span>]);
     return (
-      <div>
-        <span className="dim">withheld </span>
-        <span className="mono">{docs.join(", ")}</span>
-      </div>
+      <dl className="trace-kv">
+        {rows.map(([k, v]) => (
+          <div key={k} className="trace-kv-row">
+            <dt>{k}</dt>
+            <dd>{v}</dd>
+          </div>
+        ))}
+      </dl>
+    );
+  }
+  if (Array.isArray(step.verdicts) && step.verdicts.length) {
+    const verdicts = (step.verdicts as Record<string, unknown>[]).filter((v) => v && typeof v === "object");
+    return (
+      <ul className="trace-checks">
+        {verdicts.map((v, i) => (
+          <li key={i} className={v.state === "authoritative" ? "is-ok" : undefined}>
+            <span className="trace-check-icon" aria-hidden>•</span>
+            <span>
+              <b>{String(v.state ?? "").replace(/_/g, " ")}</b> · {String(v.topic_key ?? "").replace(/_/g, " ")}
+              {v.population_scope ? <span className="dim"> · {String(v.population_scope)}</span> : null}
+              {v.value_text ? <> · {String(v.value_text)}</> : null}
+              {Array.isArray(v.supporting_doc_ids) && v.supporting_doc_ids.length > 0 && <span className="mono dim"> · {listOf(v.supporting_doc_ids).join(", ")}</span>}
+            </span>
+          </li>
+        ))}
+      </ul>
     );
   }
   return null;
 }
 
-function Row({ step }: { step: TraceStep }) {
-  const [open, setOpen] = useState(false);
+function Row({ step, focused }: { step: TraceStep; focused?: boolean }) {
+  const [open, setOpen] = useState(!!focused);
+  const ref = useRef<HTMLLIElement | null>(null);
+  useEffect(() => {
+    if (focused) {
+      setOpen(true);
+      ref.current?.scrollIntoView({ block: "center" });
+    }
+  }, [focused]);
   const lane = laneOf(step);
   const graphParams = lane === "graph" && !!step.params;
   const check = graphParams ? null : checkBody(step);
@@ -240,7 +326,7 @@ function Row({ step }: { step: TraceStep }) {
   const state = stepState(step);
   const rowState = state === "fail" || state === "warn" || step.tool === "tool_error" ? " is-warn" : state === "ok" ? " is-ok" : "";
   return (
-    <li className={`trace-row lane-${lane}${rowState}${expandable ? " is-expandable" : ""}`}>
+    <li ref={ref} className={`trace-row lane-${lane}${rowState}${expandable ? " is-expandable" : ""}${focused ? " is-focused" : ""}`}>
       <button type="button" className="trace-row-main" onClick={() => expandable && setOpen(!open)} aria-expanded={expandable ? open : undefined}>
         <span className="trace-num">{step.step}</span>
         <span className="trace-pip" />
@@ -265,7 +351,7 @@ function Row({ step }: { step: TraceStep }) {
   );
 }
 
-export function Trace({ steps, latency }: { steps: TraceStep[]; latency: number }) {
+export function Trace({ steps, latency, focus }: { steps: TraceStep[]; latency: number; focus?: number }) {
   const groups = useMemo(() => {
     const out: { head: TraceStep | null; rows: TraceStep[] }[] = [];
     for (const step of steps) {
@@ -296,7 +382,7 @@ export function Trace({ steps, latency }: { steps: TraceStep[]; latency: number 
             {group.rows.length > 0 && (
               <ul className="trace-rows">
                 {group.rows.map((step) => (
-                  <Row key={step.step} step={step} />
+                  <Row key={step.step} step={step} focused={step.step === focus} />
                 ))}
               </ul>
             )}

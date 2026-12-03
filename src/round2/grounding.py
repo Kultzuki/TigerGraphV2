@@ -207,6 +207,19 @@ def _add_raw_variants(tok: str, grounded_raw: set[str], grounded_floats: list[tu
                     grounded_floats.append((scaled, max(dec, 2)))
 
 
+def contains_literal(text: str, term: str) -> bool:
+    """Match a supplied literal at word boundaries, without parsing the surrounding question."""
+    if not term:
+        return False
+    start = text.find(term)
+    while start >= 0:
+        end = start + len(term)
+        if (not start or not text[start - 1].isalnum()) and (end == len(text) or not text[end].isalnum()):
+            return True
+        start = text.find(term, start + 1)
+    return False
+
+
 def check_numeric_grounding(answer: Any, question: str, observations: Sequence[str], *, strict: bool = False) -> list[str]:
     """Return sorted numeric tokens in `answer` that are not grounded in `question` or `observations`.
 
@@ -215,7 +228,7 @@ def check_numeric_grounding(answer: Any, question: str, observations: Sequence[s
     """
     grounded_raw: set[str] = set()
     grounded_floats: list[tuple[float, int]] = []
-    source_text = question + "\n" + "\n".join(observations)
+    source_text = "\n".join(observations)
     for m in _NUM_RE.finditer(source_text):
         _add_raw_variants(m.group(0), grounded_raw, grounded_floats)
         for part in split_number_token(m.group(0)):
@@ -227,6 +240,8 @@ def check_numeric_grounding(answer: Any, question: str, observations: Sequence[s
     ungrounded: set[str] = set()
 
     for tok in _iter_answer_numbers(answer):
+        if not strict and contains_literal(question, tok):
+            continue
         stripped = tok.replace(",", "")
         no_zero = stripped.lstrip("0") or "0"
         variants = [tok, stripped, no_zero]
@@ -287,7 +302,7 @@ def check_numeric_grounding(answer: Any, question: str, observations: Sequence[s
 
 def check_name_grounding(answer: Any, question: str, observations: Sequence[str]) -> list[str]:
     """Return sorted multi-word proper names in `answer` not found in `question` or `observations`."""
-    raw_source = question + " " + " ".join(observations)
+    raw_source = " ".join(observations)
     extra_aliases: list[str] = []
     for code in set(_NOC_CODE_RE.findall(raw_source)):
         aliases = _NOC_COUNTRY_ALIASES.get(code)
@@ -316,7 +331,8 @@ def check_name_grounding(answer: Any, question: str, observations: Sequence[str]
                 if len(span_norm) < 5:
                     continue
                 span_tokens = " " + " ".join(_WORD_RE.findall(span_norm)) + " "
-                if span_norm not in haystack_norm and span_tokens not in haystack_tokens:
+                if (span_norm not in haystack_norm and span_tokens not in haystack_tokens
+                        and not contains_literal(question.casefold(), span.casefold())):
                     ungrounded.add(span)
 
     return sorted(ungrounded)
@@ -331,6 +347,7 @@ _COMMON_CAPS = _LEADING_NON_ENTITY_WORDS | frozenset({
     "he", "she", "his", "her", "its", "is", "was", "were", "an", "to", "if", "when", "what", "which",
     "who", "why", "how", "unknown", "unconfirmed", "confirmed", "official", "officially", "usd", "us",
     "olympic", "olympics", "games", "summer", "winter", "mixed", "open", "team", "nations", "nation",
+    "men", "women", "boys", "girls",
 })
 
 
@@ -339,7 +356,7 @@ def check_token_grounding(answer: Any, question: str, observations: Sequence[str
 
     A country name directly followed by a grounded code ("Japan (JPN)") is grounded by the code.
     """
-    raw_source = question + " " + " ".join(observations)
+    raw_source = " ".join(observations)
     aliases: list[str] = []
     for code in set(_NOC_CODE_RE.findall(raw_source)):
         aliases.extend(_NOC_COUNTRY_ALIASES.get(code, ()))
@@ -355,7 +372,7 @@ def check_token_grounding(answer: Any, question: str, observations: Sequence[str
             parts = _WORD_RE.findall(normalized(word))
             if not parts or all(p in _COMMON_CAPS or p.isdigit() for p in parts):
                 continue
-            if all(p in tokens for p in parts):
+            if all(p in tokens for p in parts) or contains_literal(question.casefold(), word.casefold()):
                 continue
             paired = _PAIRED_CODE_RE.match(text, match.end())
             if paired and normalized(paired.group(1)) in tokens:
@@ -431,23 +448,81 @@ def capitalized_words(text: str) -> set[str]:
     return {p for m in _TOKEN_RE.finditer(text) for p in _name_parts(m.group(0))}
 
 
-def subject_clauses(value: str, question: str) -> list[tuple[str, list[list[str]]]]:
-    """(number, name spans of its clause) for each number of `value` the question does not state.
+# Coordinated clauses ("Mira ran 17 and Tala ran 29") state separate facts. Splitting at these words
+# keeps each number with the subject of its own clause, in values and source sentences alike.
+_COORDINATION_RE = re.compile(r"\s+(?:and|while|whereas|but|versus|vs\.?)\s+", re.IGNORECASE)
+
+
+def _has_number(text: str) -> bool:
+    return any(ch.isdigit() for ch in text)
+
+
+def _segments(text: str) -> list[str]:
+    """Clauses of a text. A coordination splits a clause only between two parts that each state a
+    number ("Mira ran 17 and Tala ran 29"); coordinated subjects of one number stay together
+    ("Kishane Thompson and Noah Lyles both recorded 9.79")."""
+    out: list[str] = []
+    for clause in _CLAUSE_SPLIT_RE.split(text):
+        if not clause or not clause.strip():
+            continue
+        parts = [p for p in _COORDINATION_RE.split(clause) if p and p.strip()]
+        merged: list[str] = []
+        for part in parts:
+            if merged and not (_has_number(merged[-1]) and _has_number(part)):
+                merged[-1] = merged[-1] + " and " + part
+            else:
+                merged.append(part)
+        out.extend(merged)
+    return out
+
+
+def subject_clauses(value: str, question: str = "", fallback: str = "") -> list[tuple[str, list[list[str]]]]:
+    """(number, name spans of its clause) for each number of `value`.
 
     A clause without names ("Mira Vale: 17 laps") takes the names of the nearest clause before it,
-    else after it. Numbers whose clauses name nobody are omitted: they bind to no subject.
+    else after it, else the names of `fallback` (the item label a bare value answers). Numbers whose
+    clauses name nobody are omitted: they bind to no subject, and so are years the question states.
     """
-    clauses = [(number_tokens(c), _name_spans(c)) for c in _CLAUSE_SPLIT_RE.split(value) if c and c.strip()]
+    # A full date or timestamp ("2028-06-15", "15 June 2028") is when something happened; its day and
+    # month are not figures about a subject.
+    clauses = [(number_tokens(_FULL_DATE_RE.sub(" ", c)), _name_spans(c)) for c in _segments(value)]
+    default = _name_spans(fallback) if fallback else []
     out: list[tuple[str, list[list[str]]]] = []
     for i, (numbers, spans) in enumerate(clauses):
         if not spans:
             before = [s for _, s in clauses[:i] if s]
             after = [s for _, s in clauses[i + 1:] if s]
-            spans = before[-1] if before else (after[0] if after else [])
+            spans = before[-1] if before else (after[0] if after else default)
         for number in numbers:
-            if spans and check_numeric_grounding(number, question, [], strict=True):
+            # A year the question names scopes the whole answer ("at the 2016 Games"); it is not a
+            # figure about one subject.
+            if _is_year(number) and contains_literal(question, number):
+                continue
+            if spans:
                 out.append((number, spans))
     return out
+
+
+_MONTH_NAMES = ("January|February|March|April|May|June|July|August|September|October|November|December|"
+                "Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec")
+_FULL_DATE_RE = re.compile(
+    r"\b\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?\b"
+    rf"|\b\d{{1,2}}(?:\s*[–-]\s*\d{{1,2}})?\s+(?:{_MONTH_NAMES})\.?,?\s+\d{{4}}\b"
+    rf"|\b(?:{_MONTH_NAMES})\.?\s+\d{{1,2}}(?:\s*[–-]\s*\d{{1,2}})?,?\s+\d{{4}}\b", re.IGNORECASE)
+
+
+def _is_year(number: str) -> bool:
+    return len(number) == 4 and number.isdigit() and 1800 <= int(number) <= 2100
+
+
+def binds_record(spans: Sequence[list[str]], text: str) -> bool | None:
+    """Whether one structured record (a table or event row, a code list entry) names one of the
+    subjects. A record states all its values about the subjects it names, so binding is per record:
+    None when it names none of the subject words, False when it names other subjects only."""
+    stated = capitalized_words(text)
+    if not any(p in stated for span in spans for p in span):
+        return None
+    return any(_binds(span, stated) for span in spans)
 
 
 def _binds(span: list[str], words: set[str]) -> bool:
@@ -475,11 +550,120 @@ def binds_subject(number: str, spans: Sequence[list[str]], text: str, title: str
     if any(_binds(span, title_words) for span in present):
         return True
     for sentence in split_sentences(text):
-        if states_number(number, sentence):
-            words = set(_WORD_RE.findall(normalized(sentence)))
+        if not states_number(number, sentence):
+            continue
+        segments = [(s, _name_spans(s)) for s in _segments(sentence)]
+        for i, (segment, names) in enumerate(segments):
+            if not states_number(number, segment):
+                continue
+            if not names:
+                # "Mira Vale, who started late, ran 17 laps": the nearest named clause owns the number.
+                before = [n for _, n in segments[:i] if n]
+                after = [n for _, n in segments[i + 1:] if n]
+                names = before[-1] if before else (after[0] if after else [])
+            words = {p for name in names for p in name}
+            if not names:
+                words = set(_WORD_RE.findall(normalized(sentence)))
             if any(_binds(span, words) for span in present):
                 return True
     return False
+
+
+# Words that carry no claim of their own in a value: function words, reporting verbs and the
+# evidence vocabulary a value uses to describe its sources.
+_FUNCTION_WORDS = frozenset("""
+the and with from that this were was has have had for not but its his her hers their they them than then
+also into over under after before between during about which who whom whose what when where while there
+these those other such some any each every both either neither none only just very more most less least
+same into onto upon until since because therefore however although though thus hence yet still already
+being been does did done doing would could should shall will must might may can cannot here than per via
+whether nor own out off down near within without against among across along around beyond toward towards
+yes no all one two three four five six seven eight nine ten eleven twelve twenty hundred first second third
+fourth fifth sixth seventh eighth ninth tenth last later earlier twice once held took place placed finished
+ranked
+state states stated stating says said say report reports reported reporting record records recorded
+list lists listed show shows showed shown give gives gave given name names named note notes noted
+source sources document documents article articles evidence row rows corpus cited cite cites citing
+according confirm confirms confirmed unconfirmed established establish establishes unknown unavailable
+available missing absent value values entry entries result results answer answers item items
+""".split())
+_CONTENT_WORD_RE = re.compile(r"(?<![\w'’])[a-zà-ÿ][a-zà-ÿ'’\-]{3,}(?![\w'’])")
+
+
+_SUFFIXES = ("ations", "ation", "ments", "ment", "ings", "ing", "ness", "ies", "ied", "ed", "ly", "s")
+# Spelled units and magnitudes and the abbreviations rows use for them.
+_UNIT_FORMS = {
+    "metre": ("m", "metre", "meter"), "meter": ("m", "metre", "meter"), "kilometre": ("km", "kilometre", "kilometer"),
+    "kilometer": ("km", "kilometre", "kilometer"), "kilogram": ("kg", "kilogram"), "minute": ("min", "minute"),
+    "second": ("s", "sec", "second"), "percent": ("%", "percent", "per cent"), "hour": ("h", "hr", "hour"),
+    "millisecond": ("ms", "millisecond", "thousandth"),
+}
+_NEGATIONS = frozenset({"not", "no", "never", "without", "none", "nor"})
+_MAGNITUDES = frozenset({"thousand", "million", "millions", "billion", "billions"})
+
+
+def _stem(word: str) -> str:
+    """A light, symmetric stem: one inflectional or derivational suffix and a final "e" removed, then
+    the first five letters ("medals"/"medal", "scored"/"score", "approved"/"approval",
+    "disqualified"/"disqualification")."""
+    for suffix in _SUFFIXES:
+        if word.endswith(suffix) and len(word) - len(suffix) >= 3:
+            word = word[: -len(suffix)] + ("y" if suffix in ("ies", "ied") else "")
+            break
+    if word.endswith("e") and len(word) > 3:
+        word = word[:-1]
+    return word[:5]
+
+
+def _unit_grounded(word: str, source_words: set[str], source_text: str) -> bool:
+    singular = word[:-1] if word.endswith("s") else word
+    if singular in _UNIT_FORMS:
+        return any(form in source_words for form in _UNIT_FORMS[singular]) or "%" in source_text and singular == "percent"
+    # "$18 million" restates "$18,000,000": a magnitude word needs a large number in the rows.
+    return word in _MAGNITUDES and any(len(t.replace(",", "")) >= 4 for t in _NUM_RE.findall(source_text))
+
+
+def content_words(value: Any) -> list[str]:
+    """Lowercase content words of a value (no function, reporting or evidence words)."""
+    out: list[str] = []
+    for text in _iter_answer_strings(value):
+        for match in _CONTENT_WORD_RE.finditer(text):
+            out.extend(p for p in _WORD_RE.findall(normalized(match.group(0)))
+                       if len(p) >= 4 and p not in _FUNCTION_WORDS and not p.isdigit())
+    return out
+
+
+# Reasoning vocabulary a denial or an explanation uses to relate facts; it asserts no fact itself.
+REASONING_WORDS = frozenset("""
+prove proves proved proof exist exists existed occur occurs occurred happen happens happened mean means meant
+imply implies implied indicate indicates indicated suggest suggests suggested remain remains remained differ
+differs differed explain explains explained conclude concludes support supports supported contradict
+contradicts agree agrees disagree disagrees because reason reasons whether therefore instead rather either
+""".split())
+
+
+def check_word_grounding(answer: Any, observations: Sequence[str], allowed: Any = ()) -> list[str]:
+    """Lowercase content words of a value that no source states, compared by their first letters.
+
+    Numbers, names and codes have their own checks. This one catches a number-free claim ("was
+    disqualified") that the cited rows never make. Inflections share a prefix ("disqualified" /
+    "disqualification"), so a value may restate a source in its own grammar but not add a predicate.
+    """
+    raw = " ".join(observations)
+    source = normalized(raw)
+    words = set(_WORD_RE.findall(source)) | {normalized(w) for w in allowed}
+    stems = {_stem(w) for w in words if len(w) >= 4}
+    def negated(word: str) -> bool:
+        # "unverified" restates "not verified": the prefix needs a negation in the rows.
+        for prefix in ("un", "non"):
+            rest = word[len(prefix):].lstrip("-")
+            if word.startswith(prefix) and len(rest) >= 4 and (rest in words or _stem(rest) in stems):
+                return bool(words & _NEGATIONS)
+        return False
+
+    return sorted({w for w in content_words(answer)
+                   if w not in words and _stem(w) not in stems and not _unit_grounded(w, words, raw)
+                   and not negated(w)})
 
 
 def _possessive_segments(words: list[str]) -> list[str]:

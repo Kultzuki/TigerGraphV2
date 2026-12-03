@@ -8,6 +8,8 @@
 web/node_modules/
 web/*.tsbuildinfo
 web/.export-ledger.requests.jsonl
+web/public/data/runs/hidden.json
+web/dist/data/runs/hidden.json
 __pycache__/
 *.egg-info/
 .DS_Store
