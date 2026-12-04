@@ -306,3 +306,67 @@ Status: **done (G2 passed).**
   - In `validator.py`, `problems` is never filled, so the `answer_problems` logging is always empty.
   - After a broadened `hipporag_search`, the result is cached under the scoped call's key.
   - The last turn forces a submit only if some tool already ran.
+
+## Phase 3: composer, qualifiers, rendering
+
+Status: **G3 passed on accuracy; the token target was missed and is moved to Phase 4.**
+
+### What changed
+
+| Commit | Content |
+|---|---|
+| `4318c48` | Composer (`composer.py`): after turn 1, one compose call with no tool schemas writes `submit_answer` from the turn-1 observations, with one retry; otherwise the ReAct loop continues. Also `prompts.py` (repeated outputs, individual-medal careers, premises as context, lists not counts, qualifiers through `qualifies`, one item per reason), qualifier rendering, premise demotion, readable fast-path values (`Choice.rendered`), and repeated outputs in `canonical_tool_call` |
+| `47d6d8f` | The first observation is never omitted (evidence cap 48k characters, nested list clipping); a count computation on a list value is ignored; an unattached failing context item is dropped, not rejected; a code-run absence check (later disabled) |
+| `371e66d` | The composer settles only fully established answers; `partial` and `not_in_corpus` go back to the ReAct loop, which retrieves further. Locators (refs, hex ids, snake_case names) are stripped from the model's explanation before grounding, after 69 explanation sentences were being dropped on the public set. Film money filters show their figures ("Ed Wood (gross $13.8 million; budget $18 million)") |
+
+Tests: 343, all passing.
+
+### Measured iterations
+
+All runs on Baseten Fast, judged by Gemini 4 Neon.
+
+| Run | Public F1 | Public status | dev_quick F1 | Holdout F1 | Tokens/q (public) | Calls/q |
+|---|---:|---:|---:|---:|---:|---:|
+| Baseline (Phase 0/1) | 89.9 / 92.4 | 48 / 47 | 93.3 | 87.5 | 17.9–18.7k | 2.9–3.0 |
+| 4318c48, public only | n/m | 45 | n/m | n/m | 15.9k | 3.2 |
+| 47d6d8f | 91.9 | 45 | 87.1 | n/m | 11.4k | 2.5 |
+| **371e66d** | **95.1** | **47** | **97.8 (41/41 status)** | **91.7** | 15.1k | 2.8 |
+| v3.7 code on Baseten, for comparison | 94.8 | 48 | n/m | 82.9 | 13.2k | 2.1 |
+
+n/m: not measured.
+
+- **Against the baseline:** public +2.7 to +5.2 points, holdout +4.2. The current code now beats
+  v3.7-on-Baseten on both sets (holdout by 8.8 points).
+- **Tokens:** holdout averages 25.8k per question. The fast path plus an accepted composition is
+  cheap; questions that go back to the ReAct loop pay for turn 1, the composer, and the full loop.
+  Phase 4's planner targets this.
+- **Dead ends recorded:**
+  - **47d6d8f:** letting the composer settle `not_in_corpus` and `partial` cut tokens, but gave
+    wrong abstentions on public 022 and 047 and dev2-033. Turn-1 search excerpts often lack the
+    sentence, and the ReAct loop found it with a second retrieval.
+  - **The code-run absence check** is kept but switched off (`ABSENCE_CHECK_ENABLED`), for the
+    planner agent.
+
+### Remaining public losses (371e66d)
+
+- **001 (0.11):** the planner picked `winners` instead of `repeat_winners`.
+- **019:** the predecessor of the wrong person.
+- **023:** exact times not stated.
+- **013, 015:** team medals.
+- **043, 045:** a qualifier missing.
+- **011:** `partial` on a trend.
+
+### Holdout (371e66d) against the baseline
+
+| Moved | Questions |
+|---|---|
+| Up | dev2-005, 027, 042, 055 (all now 1.0) |
+| Down | dev2-020 (1.0 → 0, a `not_in_corpus` that the baseline answered), 030 (0.5 → 0.4), 064 (1.0 → 0.89) |
+| Still low | 009, 010 (all medallists), 016 (time difference) |
+
+### Spend to date (Phases 0–3)
+
+- **Baseten:** about $3.04 of the $4.99 free credit (Fast-variant prices; replay runs make no calls).
+  About $2 is left: roughly 3 public runs or one full dev run. Phase 4 needs a payment method
+  (budget cap set).
+- **Gemini:** about $9.95 of $30 (judging $3.56, dev authoring $6.39).
