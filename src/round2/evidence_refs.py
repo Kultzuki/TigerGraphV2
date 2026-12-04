@@ -583,6 +583,8 @@ class ItemCheck:
     unavailable: list[str] = field(default_factory=list)
     # Validated, established context items whose `qualifies` names this asked item, in order.
     qualifiers: list[ItemCheck] = field(default_factory=list)
+    # A computation declared on a list or dict value, which code ignored (the item was checked as stated).
+    computation_ignored: bool = False
 
 
 def _run_computation(computation: dict[str, Any], found: Sequence[Evidence], sources: Sequence[str]) -> tuple[float | None, list[str]]:
@@ -801,6 +803,10 @@ def check_item(index: int, item: dict[str, Any], registry: EvidenceRegistry, que
     if found and value_text.strip():
         numbers = check_numeric_grounding(value_text, question, sources, strict=True)
         computation = item.get("computation")
+        if isinstance(computation, dict) and computation.get("op") and isinstance(value, (list, dict)):
+            # A computation derives one number; a list or dict value is checked against its support.
+            check.computation_ignored = True
+            computation = None
         if isinstance(computation, dict) and computation.get("op"):
             result, problems = _run_computation(computation, found, sources)
             if problems:
@@ -815,7 +821,8 @@ def check_item(index: int, item: dict[str, Any], registry: EvidenceRegistry, que
                     reasons.append(f"numbers {numbers} are neither in the supporting rows nor the computed result")
         elif numbers:
             reasons.append(f"numbers {numbers} are not in the supporting rows"
-                           + ("" if item.get("computation") else " (add `computation` if code should derive them)"))
+                           + ("" if item.get("computation") or isinstance(value, (list, dict))
+                              else " (add `computation` if code should derive them)"))
         names = check_name_grounding(value_text, "", sources)
         if names:
             reasons.append(f"names {names} are not in the supporting rows")

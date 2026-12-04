@@ -289,7 +289,7 @@ class ReActAgent:
 
                 if turn == 1 and not submit_calls and tg_calls and self._should_compose(ledger, turn_steps):
                     composed = compose(question, messages, ledger, declared_asks(tg_calls),
-                                       model=self.model, trace=self.trace)
+                                       model=self.model, trace=self.trace, executor=self.executor)
                     if composed.accepted is not None:
                         return self._finalize(question, composed.accepted, ledger, turns=turn)
 

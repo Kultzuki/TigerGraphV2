@@ -262,8 +262,19 @@ def validate_submission(
     # attach to the asked item they qualify (positions in `checks` are the submitted indexes).
     demoted = _demote_premises(checks, question)
     qualifies_ignored = _attach_qualifiers(checks)
+    # A failing context item that qualifies no asked item would never be rendered or cited, so it is
+    # dropped instead of rejecting the submission. One that does qualify still rejects, so the model
+    # can fix the qualifier; the final attempt keeps today's handling of every failing item.
+    attached = {id(q) for c in checks for q in c.qualifiers}
+    dropped = [] if final_chance else [c for c in checks if c.item["kind"] == "context" and not c.ok
+                                       and id(c) not in attached]
+    if dropped:
+        gone = {id(c) for c in dropped}
+        checks = [c for c in checks if id(c) not in gone]
     notes = {**({"demoted_premise": demoted} if demoted else {}),
-             **({"qualifies_ignored": qualifies_ignored} if qualifies_ignored else {})}
+             **({"qualifies_ignored": qualifies_ignored} if qualifies_ignored else {}),
+             **({"context_dropped": [{"item": c.item["item"], "reasons": list(c.reasons)} for c in dropped]}
+                if dropped else {})}
     answer = payload.get("answer")
     if unparsed:
         answer = compose_from_items(checks)
@@ -285,7 +296,8 @@ def validate_submission(
     report = [
         {"item": c.item["item"], "kind": c.item["kind"], "established": c.item["established"], "ok": c.ok,
          "support": list(c.item.get("support") or ()), **({"reasons": c.reasons} if c.reasons else {}),
-         **({"qualifies": c.item["qualifies"]} if c.item.get("qualifies") is not None else {})}
+         **({"qualifies": c.item["qualifies"]} if c.item.get("qualifies") is not None else {}),
+         **({"computation_ignored": True} if c.computation_ignored else {})}
         for c in checks
     ]
     statuses = {"status": status, "claimed_status": claimed, "derived_status": derived}

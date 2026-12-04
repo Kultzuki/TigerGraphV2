@@ -197,12 +197,18 @@ class ComposerTests(unittest.TestCase):
         self.assertEqual([s["final"] for s in self.steps(answer, "validate_answer")], [False, False, False])
         self.assertEqual(answer["status"], "answered")
 
-    def test_not_in_corpus_without_a_broad_search_falls_back(self):
+    def test_not_in_corpus_falls_back_when_the_absence_check_cannot_run(self):
+        # The composer now runs one corpus-wide search itself (tests/test_composer_fixes.py); when that
+        # search fails, the question still goes back to the ReAct loop as before.
         absent = submit([{"item": "Camera", "kind": "fact", "established": False, "value": None, "support": []}],
                         status="not_in_corpus")
-        answer, model = self.run_agent([FILMS_CALL, absent, GOOD])
+        evidence = MagicMock()
+        evidence.hipporag_search.side_effect = ValueError("search unavailable")
+        answer, model = self.run_agent([FILMS_CALL, absent, GOOD], evidence=evidence)
         self.assertEqual([r["step"] for r in model.requests], ["agent_turn_1", "compose", "agent_turn_2"])
         self.assertFalse(self.steps(answer, "compose_rejected"))
+        check, = self.steps(answer, "absence_check")
+        self.assertEqual((check["query"], check["rows"], check["error"]), (QUESTION, 0, "search unavailable"))
         self.assertEqual(self.steps(answer, "escalate_react")[0]["reason"],
                          "not_in_corpus needs a corpus-wide search")
 
@@ -240,11 +246,15 @@ class ComposerTests(unittest.TestCase):
         self.assertEqual(capped[1]["summary_ref"], "o2.s")
         self.assertEqual(capped[2:], [{"ref_prefix": "o3", "omitted": True}, {"omitted": True}])
         self.assertEqual(cap_observations(shown[:1], 3000), [small])
-        # The payload applies the default cap.
-        huge = [("o1", {"rows": [{"ref": f"o1.{i}", "text": "y" * 300} for i in range(1, 400)]})]
+        # The payload applies the default cap. The first observation is never cut (it is whole even
+        # alone over the cap); a later one that crosses the cap is.
+        rows = [{"ref": f"o2.{i}", "text": "y" * 300} for i in range(1, 400)]
+        huge = [("o1", small), ("o2", {"rows": rows})]
         payload = json.loads(compose_payload("q", [], EvidenceLedger(question="q"), huge))
         self.assertLessEqual(len(_dumps(payload["observations"])), COMPOSER_EVIDENCE_CHARS)
-        self.assertTrue(payload["observations"][0]["rows_truncated"])
+        self.assertTrue(payload["observations"][1]["rows_truncated"])
+        first = json.loads(compose_payload("q", [], EvidenceLedger(question="q"), huge[1:]))
+        self.assertEqual(first["observations"], [{"rows": rows}])
 
 
 class RepeatedOutputTests(unittest.TestCase):
