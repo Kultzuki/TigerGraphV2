@@ -63,10 +63,171 @@ EXPECTED_ENV_KEYS = {
 }
 
 
+SPAN_WORDS = 6
+SPAN_WORD_RE = re.compile(r"[\w'’+.-]+")
+GOLD_NAME_RE = re.compile(r"[A-Z][\w'’.-]+(?: [A-Z][\w'’.-]+)+")
+EVENT_PREFIXES = ("Men's", "Women's", "Mixed", "Men’s", "Women’s")
+PUBLIC_QUESTIONS = ROOT / "hackathon-resources-round2/questions_public.jsonl"
+# Known hits, listed so that any new one fails. They are example questions in the console UI's
+# preset list (console.html, since v3.2), not prompts: "Who won the men's decathlon at Paris
+# 2024?" and "How many nations competed in the women's marathon ...". They ask different
+# questions from the public ones that share the wording. No Python runtime module has a hit.
+KNOWN_CONSOLE_SPANS = frozenset({
+    ("src/round2/static/console.html", "how many nations competed in the"),
+    ("src/round2/static/console.html", "the men's decathlon at paris 2024"),
+})
+
+# 6-word spans that the v3.4 dev questions (tests/fixtures/dev_generalization.jsonl) already share
+# with public questions, found when the span check was added in v4 Phase 1. They are listed so the
+# check can run: these exact (qid, span) pairs pass, any other shared span fails, including in
+# dev_v2. dev-007 follows r2-pub-001's wording closely. Rewriting these questions removes entries.
+KNOWN_DEV_SPANS: dict[str, tuple[str, ...]] = {
+    "dev-001": (
+        '2024 summer olympics had the most',
+        'at the 2024 summer olympics had',
+        'event at the 2024 summer olympics',
+        'the 2024 summer olympics had the',
+    ),
+    "dev-002": (
+        '2024 summer olympics had the most',
+        'at the 2024 summer olympics had',
+        'event at the 2024 summer olympics',
+        'the 2024 summer olympics had the',
+    ),
+    "dev-003": (
+        '2024 summer olympics had the most',
+        'at the 2024 summer olympics had',
+        'event at the 2024 summer olympics',
+        'the 2024 summer olympics had the',
+    ),
+    "dev-004": (
+        'editions with the most and fewest',
+        'give the number of nations in',
+        'in the corpus and identify the',
+        "number of nations in the men's",
+        'the editions with the most and',
+        'the number of nations in the',
+    ),
+    "dev-005": (
+        'across the corpus with the maximum',
+        'corpus with the maximum and minimum',
+        'number of nations in the olympic',
+        'the corpus with the maximum and',
+        'the number of nations in the',
+        'trace the number of nations in',
+        'with the maximum and minimum editions',
+    ),
+    "dev-006": (
+        'at the summer olympics held immediately',
+        'summer olympics held immediately after 2024',
+        'the summer olympics held immediately after',
+    ),
+    "dev-007": (
+        'at more than one games give',
+        'athlete the category and the years',
+        'category at more than one games',
+        'each athlete the category and the',
+        'games give each athlete the category',
+        'give each athlete the category and',
+        'more than one games give each',
+        'olympic weight category at more than',
+        'one games give each athlete the',
+        'same olympic weight category at more',
+        'than one games give each athlete',
+        'the same olympic weight category at',
+        'weight category at more than one',
+        'won the same olympic weight category',
+    ),
+    "dev-008": (
+        "who won the women's 10 metre",
+    ),
+    "dev-012": (
+        'film in the corpus grossed less',
+        'in the corpus grossed less than',
+    ),
+    "dev-013": (
+        'and who had preceded that person',
+    ),
+    "dev-014": (
+        'and who had preceded that person',
+    ),
+    "dev-026": (
+        'what was the box-office gross of',
+    ),
+    "dev-031": (
+        '2024 summer olympics and how many',
+        'at the 2024 summer olympics and',
+        'the 2024 summer olympics and how',
+    ),
+    "dev-033": (
+        'event at the 2024 summer olympics',
+        'shooting event at the 2024 summer',
+    ),
+    "dev-045": (
+        'how many athletes competed in the',
+    ),
+}
+
+
+def _read_jsonl(path: Path) -> list[dict]:
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def _public_rows() -> list[dict] | None:
+    return _read_jsonl(PUBLIC_QUESTIONS) if PUBLIC_QUESTIONS.is_file() else None
+
+
+def _words(text: str) -> list[str]:
+    """Casefolded word tokens; sentence punctuation at a token's edge is dropped ("games." -> "games")."""
+    words = (w.strip(".-'’") for w in SPAN_WORD_RE.findall(text.casefold()))
+    return [w for w in words if w]
+
+
+def _spans(text: str, size: int = SPAN_WORDS) -> set[tuple[str, ...]]:
+    words = _words(text)
+    return {tuple(words[i:i + size]) for i in range(len(words) - size + 1)}
+
+
+def _strings(value) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [s for v in value.values() for s in _strings(v)]
+    if isinstance(value, list):
+        return [s for v in value for s in _strings(v)]
+    return []
+
+
+def _gold_names(rows: list[dict]) -> dict[str, str]:
+    """Multi-word capitalised names in the public gold answers, mapped to a qid that has them.
+
+    Olympic event names ("Men's ...", "Women's ...", "Mixed ...") are generic, and NOC codes are
+    not names; both are skipped. A trailing sentence period is dropped."""
+    names: dict[str, str] = {}
+    for row in rows:
+        for text in _strings(row.get("answer")):
+            for match in GOLD_NAME_RE.finditer(text):
+                name = match.group(0).rstrip(".")
+                if len(name) < 8 or name.startswith(EVENT_PREFIXES):
+                    continue
+                if all(re.fullmatch(r"[A-Z]{3}", w) for w in name.split()):
+                    continue
+                names.setdefault(name, row["qid"])
+    return names
+
+
 def _runtime_py_files() -> list[Path]:
     return sorted(
         p for p in (ROOT / "src" / "round2").rglob("*.py")
         if "__pycache__" not in p.parts
+    )
+
+
+def _runtime_text_files() -> list[Path]:
+    """Every runtime source under src/round2 (Python plus static assets such as console.html)."""
+    return sorted(
+        p for p in (ROOT / "src" / "round2").rglob("*")
+        if p.is_file() and "__pycache__" not in p.parts and p.suffix in {".py", ".html", ".js", ".css", ".txt", ".md", ".json"}
     )
 
 
@@ -151,13 +312,12 @@ class BoundaryAuditTests(unittest.TestCase):
         self.assertRegex(digest, r"^[0-9a-f]{64}$")
         self.assertEqual(digest, source_digest())
 
-    def test_dev_generalization_fixture_has_zero_overlap_with_public(self):
-        fixture_path = ROOT / "tests/fixtures/dev_generalization.jsonl"
-        self.assertTrue(fixture_path.is_file(), "Missing tests/fixtures/dev_generalization.jsonl")
-        dev_rows = [json.loads(line) for line in fixture_path.read_text(encoding="utf-8").splitlines() if line.strip()]
-        self.assertGreaterEqual(len(dev_rows), 25)
-        self.assertLessEqual(len(dev_rows), 60)
-
+    def _check_dev_fixture(self, fixture_path: Path, min_rows: int, max_rows: int,
+                           splits: frozenset[str] | None) -> None:
+        dev_rows = _read_jsonl(fixture_path)
+        rel = fixture_path.relative_to(ROOT)
+        self.assertGreaterEqual(len(dev_rows), min_rows, rel)
+        self.assertLessEqual(len(dev_rows), max_rows, rel)
         seen_qids: set[str] = set()
         seen_questions: set[str] = set()
         for row in dev_rows:
@@ -166,17 +326,73 @@ class BoundaryAuditTests(unittest.TestCase):
             self.assertTrue(isinstance(row.get("question"), str) and row["question"].strip())
             self.assertIsInstance(row.get("expected_facts"), list)
             self.assertIsInstance(row.get("gold_doc_ids"), list)
-            self.assertNotIn(row["qid"], seen_qids)
+            if splits is not None and "split" in row:
+                self.assertIn(row["split"], splits, f"{rel} {row['qid']}")
+            self.assertNotIn(row["qid"], seen_qids, f"{rel}: duplicate qid")
             seen_qids.add(row["qid"])
             seen_questions.add(" ".join(row["question"].casefold().split()))
-
-        pub_path = ROOT / "hackathon-resources-round2/questions_public.jsonl"
-        if pub_path.is_file():
-            pub_rows = [json.loads(line) for line in pub_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        pub_rows = _public_rows()
+        if pub_rows is not None:
             pub_qids = {r["qid"] for r in pub_rows}
             pub_questions = {" ".join(r["question"].casefold().split()) for r in pub_rows}
-            self.assertEqual(seen_qids & pub_qids, set())
-            self.assertEqual(seen_questions & pub_questions, set())
+            self.assertEqual(seen_qids & pub_qids, set(), rel)
+            self.assertEqual(seen_questions & pub_questions, set(), rel)
+            pub_spans = set().union(*(_spans(r["question"]) for r in pub_rows))
+            shared = sorted(
+                f"{row['qid']}: {' '.join(span)!r}"
+                for row in dev_rows for span in _spans(row["question"]) & pub_spans
+                if " ".join(span) not in KNOWN_DEV_SPANS.get(row["qid"], ())
+            )
+            self.assertEqual(shared, [], f"{rel} shares {SPAN_WORDS}-word spans with public questions:\n"
+                             + "\n".join(shared))
+
+    def test_dev_generalization_fixture_has_zero_overlap_with_public(self):
+        fixture_path = ROOT / "tests/fixtures/dev_generalization.jsonl"
+        self.assertTrue(fixture_path.is_file(), "Missing tests/fixtures/dev_generalization.jsonl")
+        self._check_dev_fixture(fixture_path, 25, 60, splits=None)
+
+    def test_dev_v2_fixture_has_zero_overlap_with_public(self):
+        fixture_path = ROOT / "tests/fixtures/dev_v2.jsonl"
+        if not fixture_path.is_file():
+            self.skipTest("tests/fixtures/dev_v2.jsonl not written yet")
+        self._check_dev_fixture(fixture_path, 1, 200, splits=frozenset({"tune", "holdout"}))
+
+    def test_no_public_question_span_in_runtime_sources(self):
+        pub_rows = _public_rows()
+        if pub_rows is None:
+            self.skipTest("public questions file absent")
+        pub_spans: dict[tuple[str, ...], str] = {}
+        for row in pub_rows:
+            for span in _spans(row["question"]):
+                pub_spans.setdefault(span, row["qid"])
+        violations: list[str] = []
+        for path in _runtime_text_files():
+            rel = str(path.relative_to(ROOT))
+            for span in sorted(_spans(path.read_text(encoding="utf-8")) & pub_spans.keys()):
+                if (rel, " ".join(span)) not in KNOWN_CONSOLE_SPANS:
+                    violations.append(f"{rel}: {' '.join(span)!r} ({pub_spans[span]})")
+        self.assertEqual(violations, [], "\n".join(violations))
+
+    def test_no_public_gold_names_in_runtime_sources(self):
+        pub_rows = _public_rows()
+        if pub_rows is None:
+            self.skipTest("public questions file absent")
+        names = _gold_names(pub_rows)
+        self.assertTrue(names, "expected multi-word names in the public gold answers")
+        violations: list[str] = []
+        for path in _runtime_text_files():
+            text = " ".join(path.read_text(encoding="utf-8").casefold().split())
+            for name, qid in sorted(names.items()):
+                if " ".join(name.casefold().split()) in text:
+                    violations.append(f"{path.relative_to(ROOT)}: {name!r} ({qid})")
+        self.assertEqual(violations, [], "\n".join(violations))
+
+    def test_runtime_py_files_cover_every_runtime_module(self):
+        listed = set(_runtime_py_files())
+        on_disk = {p for p in (ROOT / "src" / "round2").rglob("*.py") if "__pycache__" not in p.parts}
+        self.assertEqual(on_disk - listed, set())
+        self.assertIn(ROOT / "src/round2/react_agent.py", listed)
+        self.assertTrue(set(_runtime_text_files()) >= listed)
 
     def test_no_regex_on_question_wording_in_runtime_sources(self):
         regex_methods = {"search", "match", "findall", "fullmatch", "finditer", "sub"}
