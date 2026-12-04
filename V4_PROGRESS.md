@@ -4,8 +4,8 @@ Each phase appends a section. The plan is `ROUND2_V4_PLAN.md`.
 
 ## Phase 0: provider, rate limiter, independent judge, baselines
 
-Status: **in progress.** Code, tests and the probe are done; the paid baseline runs (G0) are
-waiting for the go-ahead and for Docker.
+Status: **done (4 Dec 2026).** G0 decision: build on the current code, but Phase 3's rendering
+and status fixes come first (see "G0 baselines").
 
 ### Branch and commits (`v4`)
 
@@ -91,11 +91,55 @@ Caching works on Fast but not reliably. Measure it in every run (`cache_hit_rate
 
 Fast is the right choice for the rate limits alone.
 
-### G0 baselines
+### G0 baselines (public 50, all judged by Gemini 4 Neon with the same cached judge)
 
-Pending; see the plan below. The v3.7 baseline worktree is ready at `outputs/v37-baseten` (tag
-`round2-submission-v3.7` plus a 3-line, never-committed patch that sends `reasoning_effort:
-"none"` to Baseten). Its `.env` is a copy of the main one.
+| Run | Code / provider | Judge F1 | Status | Fully correct | Citations P / R | Tokens/q | Calls/q | p50 / p95 | Cache hit | Cost |
+|---|---|---:|---:|---:|---|---:|---:|---|---:|---:|
+| (a1) | v4 branch (v3.8 agent) / Baseten Fast | 89.89 | 48/50 | 39 | 0.943 / 0.988 | 17,855 | 2.92 | 2.67 / 5.12 s | 76.0% | $0.221 |
+| (a2) | same, repeated | 92.36 | 47/50 | 38 | n/m | 18,744 | 3.02 | 2.89 / 5.34 s | 83.4% | $0.202 |
+| (b) | v3.7 tag + reasoning fix / Baseten Fast | 94.80 | 48/50 | 45 | 0.927 / 0.924 | 13,223 | 2.14 | 1.81 / 4.53 s | 73.8% | $0.173 |
+| (c) | submitted v3.7 / official DeepSeek | 99.18 | 50/50 | 47 | 0.970 / 0.957 | 14,727 | 2.26 | 3.74 / 11.78 s | 90.2% | $0.061 |
+
+n/m: not measured.
+
+The outputs are under `outputs/v4-p0/` (`a_public`, `a2_public`, `b_public`), each with
+`answers.jsonl`, `judge.json` and `answers-run-*/run.json`. Every LLM step reports
+`served_model` as the Fast slug, and pacing and limiter waits were 0. The v3.7 baseline worktree
+is `outputs/v37-baseten`: tag `round2-submission-v3.7` plus a 3-line, never-committed patch that
+sends `reasoning_effort: "none"` to Baseten.
+
+**Reading the numbers**
+
+- **The v3.8 code effect, (a) against (b): about −2.4 to −4.9 points.** It is systematic: the same
+  questions lose points in both (a) runs and score 1.0 in (b).
+  - Dropped qualifiers:
+    - 041: the jury decision time and which scoreboard was provisional;
+    - 044: "effective from the signed July 1 allocation";
+    - 045: the 31 nations;
+    - 050: that both witness estimates remain unverified.
+  - 024, a "why" answer: two of three reasons missing. In a2 it was also marked `partial`.
+  - 046: status `partial` where the key says `not_in_corpus`. Every asked item was "not
+    established", yet the derived status was not `not_in_corpus`.
+  - 019 (rendering): the successor and predecessor items are mislabelled.
+  - 015 (a1 only): the answer rendered as `4`, the count, instead of the medal list.
+- **The provider effect, (b) against (c): about −4.4 points, mostly from single model choices.**
+  - 001: the planner picked output `winners` instead of `repeat_winners`. This happened in a1 and
+    b, not in a2 or c.
+  - 030: `not_in_corpus` after a search, in b only.
+  - The model is non-deterministic, even at temperature 0 with a seed.
+- **Run-to-run noise is about 2.5 points on 50 questions** (a1 89.9 against a2 92.4). Decisions need
+  two runs or the larger dev set.
+- **Fast against official DeepSeek on the same v3.7 code:** p50 1.81 s against 3.74 s, and p95
+  4.53 s against 11.78 s.
+- **The v3.8 code costs more tokens:** 17.9–18.7k per question against 13.2k for v3.7 on the same
+  provider. `review_projection` and extra turns account for it.
+
+**G0 decision:** (a) is more than 0.5 points below (b), so by the plan's rule Phase 3 first removes
+the v3.8 rendering and status regressions. Keep v3.8's validator and time-policy fixes, and keep
+v4 on the current code.
+
+**Spend in Phase 0:** Baseten about $0.64 (three public runs at $0.60 plus probes at $0.04).
+Gemini judge $1.07.
 
 ### Deviations from the plan
 
@@ -108,6 +152,17 @@ Pending; see the plan below. The v3.7 baseline worktree is ready at `outputs/v37
   old signatures.
 
 ### Notes for later phases
+
+- **Phase 3, in priority order:**
+  1. Render validated qualifiers (041, 044, 045, 050).
+  2. All asked items unavailable or unestablished must give `not_in_corpus` (046).
+  3. Render one answer per ask with the right label (019), and never let a count replace the list
+     an ask requests (015).
+  4. "Why" answers need every reason (024).
+- **`review_projection` passed a wrong output** (`winners` for a repeat-winner question, 001). An
+  output-to-ask check in code, or a clearer output vocabulary, should catch it. This matters for
+  Phases 3 and 4.
+- **Gates:** run each gate twice or on dev v2, because public-50 noise is about 2.5 points.
 
 - **Phase 4:** use `response_format` JSON schema for `submit_plan` instead of a tool definition.
   It sends fewer prompt tokens (84 against 304 for a small schema) and still parses.
