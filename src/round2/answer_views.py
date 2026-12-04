@@ -443,6 +443,23 @@ def display_value(tool: str, view: str, value, result: ToolResult, filters: dict
     if tool == "medal_counts" and view == "nations" and isinstance(value, dict) and {"count", "nations"} <= set(value):
         names = [_nation(code, result.rows) for code in value["nations"]]
         return f"{_counted(value['count'], 'nations')}: {', '.join(names)}"
+    if view in {"film_filter", "gross_under"} and (isinstance(value, str) or
+                                                     (isinstance(value, list) and all(isinstance(v, str) for v in value))):
+        # A money filter shows the compared figures next to each film, as the source writes them.
+        figures = {}
+        for row in result.rows:
+            if not isinstance(row, dict) or not isinstance(row.get("money"), list):
+                continue
+            stated = {m.get("metric"): next((r.get("text") for r in m.get("references") or () if r.get("text")), None)
+                      for m in row["money"] if isinstance(m, dict)}
+            parts = [f"{metric} {stated[metric]}" for metric in ("gross", "budget") if stated.get(metric)]
+            if parts:
+                figures[row.get("name")] = "; ".join(parts)
+        if not figures or not (filters.get("gross_under_multiple") or filters.get("gross_over_multiple")):
+            return None
+        shown = [f"{name} ({figures[name]})" if figures.get(name) else name
+                 for name in ([value] if isinstance(value, str) else value)]
+        return shown[0] if isinstance(value, str) else shown
     return None
 
 

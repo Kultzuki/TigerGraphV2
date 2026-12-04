@@ -522,7 +522,7 @@ class ToolSchemasAndFormattersTests(unittest.TestCase):
         # Budget grew for evidence refs, declared outputs (+ `asks` on the five fast-path tools) and the
         # time policy tool, and (v4 Phase 3) the optional `qualifies` index on submit_answer items.
         # v4 Phase 3 added repeated outputs, the athlete-career, requested_items, qualifier and "why" rules.
-        self.assertLessEqual(len(SYSTEM_PROMPT), 4450)
+        self.assertLessEqual(len(SYSTEM_PROMPT), 4650)
         self.assertLess(len(json.dumps(ALL_TOOLS, separators=(",", ":"))), 8740)
         self.assertNotIn("R1, R2", SYSTEM_PROMPT)
         self.assertNotIn("repechage", SYSTEM_PROMPT)

@@ -197,18 +197,13 @@ class ComposerTests(unittest.TestCase):
         self.assertEqual([s["final"] for s in self.steps(answer, "validate_answer")], [False, False, False])
         self.assertEqual(answer["status"], "answered")
 
-    def test_not_in_corpus_falls_back_when_the_absence_check_cannot_run(self):
-        # The composer now runs one corpus-wide search itself (tests/test_composer_fixes.py); when that
-        # search fails, the question still goes back to the ReAct loop as before.
+    def test_not_in_corpus_from_the_composer_goes_back_to_the_loop(self):
+        # A narrow not_in_corpus is not settled by the composer: the ReAct loop retrieves further.
         absent = submit([{"item": "Camera", "kind": "fact", "established": False, "value": None, "support": []}],
                         status="not_in_corpus")
-        evidence = MagicMock()
-        evidence.hipporag_search.side_effect = ValueError("search unavailable")
-        answer, model = self.run_agent([FILMS_CALL, absent, GOOD], evidence=evidence)
+        answer, model = self.run_agent([FILMS_CALL, absent, GOOD])
         self.assertEqual([r["step"] for r in model.requests], ["agent_turn_1", "compose", "agent_turn_2"])
-        self.assertFalse(self.steps(answer, "compose_rejected"))
-        check, = self.steps(answer, "absence_check")
-        self.assertEqual((check["query"], check["rows"], check["error"]), (QUESTION, 0, "search unavailable"))
+        self.assertFalse(self.steps(answer, "absence_check"))
         self.assertEqual(self.steps(answer, "escalate_react")[0]["reason"],
                          "not_in_corpus needs a corpus-wide search")
 
@@ -316,7 +311,7 @@ class PromptModuleTests(unittest.TestCase):
         self.assertIs(react_agent.COMPOSER_PROMPT, prompts.COMPOSER_PROMPT)
         self.assertIn('["maximum","maximum"]', prompts.SYSTEM_PROMPT)
         self.assertIn("`needs`", prompts.COMPOSER_PROMPT)
-        self.assertLess(len(prompts.COMPOSER_PROMPT) / 4, 900)
+        self.assertLess(len(prompts.COMPOSER_PROMPT) / 4, 1000)
 
 
 if __name__ == "__main__":

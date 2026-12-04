@@ -141,7 +141,13 @@ ABSENT = submit([{"item": "Camera", "kind": "fact", "established": False, "value
 
 
 class AbsenceCheckTests(unittest.TestCase):
+    # The mechanism is kept for the plan-first agent; the ReAct agent has it switched off.
     def setUp(self):
+        import round2.composer as composer
+        self._saved = composer.ABSENCE_CHECK_ENABLED
+        composer.ABSENCE_CHECK_ENABLED = True
+        self.addCleanup(setattr, composer, "ABSENCE_CHECK_ENABLED", self._saved)
+
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.log = Path(temp.name) / "requests.jsonl"

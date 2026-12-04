@@ -58,6 +58,18 @@ def _repair_answer(raw: str, error_pos: int) -> tuple[dict[str, Any], str] | Non
     return None
 
 
+
+# Locators the model may quote in its explanation (refs like o2.3, hex ids, snake_case tool/field names):
+# they are not facts, so they are removed before the explanation is checked against the evidence.
+_LOCATOR_PAREN = re.compile(r"\s*\([^()]*(?:\bo\d+\.(?:\d+|s|[cmx]\d+)\b|\b[0-9a-f]{16,}\b|\b[a-z]+_[a-z_]+\b)[^()]*\)")
+_LOCATOR_TOKEN = re.compile(r"\b(?:o\d+\.(?:\d+|s|[cmx]\d+)|[0-9a-f]{16,})\b")
+
+
+def strip_locators(text: str) -> str:
+    text = _LOCATOR_PAREN.sub("", text)
+    text = _LOCATOR_TOKEN.sub("", text)
+    return re.sub(r"\s{2,}", " ", re.sub(r"\s+([,.;:])", r"\1", text)).strip()
+
 def _bare_number(value: Any) -> tuple[str, str] | None:
     """(digits, number word or "") of a value that is only a number: 2, 2.0, "2", "two"; else None."""
     if isinstance(value, bool):
@@ -213,7 +225,7 @@ def validate_submission(
         return None, "Query TigerGraph tools before answering. Never answer from memory."
 
     explanation = payload.get("explanation")
-    explanation = explanation.strip() if isinstance(explanation, str) else ""
+    explanation = strip_locators(explanation) if isinstance(explanation, str) else ""
     if not explanation and not final_chance:
         return None, "explanation must be a nonempty string."
 

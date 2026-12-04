@@ -30,6 +30,9 @@ COMPOSER_EVIDENCE_CHARS = 48000
 # Results of the corpus-wide search code runs before composing not_in_corpus.
 ABSENCE_CHECK_LIMIT = 8
 COMPOSER_MAX_TOKENS = 1200
+# The code-run absence check is kept for the plan-first agent; in the ReAct agent a narrow
+# not_in_corpus goes back to the loop, which retrieves further.
+ABSENCE_CHECK_ENABLED = False
 # Model calls that must remain before composing: two compose calls still leave the fallback a turn.
 MIN_CALLS_TO_COMPOSE = 4
 NOTE_KEYS = ("fast_path_note", "catalog_note", "scope_note", "policy_note")
@@ -252,13 +255,18 @@ def compose(question: str, messages: Sequence[dict[str, Any]], ledger: EvidenceL
         accepted, error = validator.validate_submission(question, submit.arguments_raw, ledger,
                                                         final_chance=False, trace=trace)
         if accepted is not None:
-            return ComposeResult(accepted=accepted)
+            if accepted.get("status") == "answered" or checked is not None:
+                return ComposeResult(accepted=accepted)
+            # An asked result the turn-1 evidence does not establish may still be in the corpus: the
+            # ReAct loop retrieves further (passages, ledgers, broader searches) before settling.
+            result = ComposeResult(fallback=f"composer derived {accepted.get('status')}; retrieval continues")
+            break
         error = error or "rejected"
         if NARROW_NOT_IN_CORPUS in error and not (ledger.broad_search_done or ledger.has_authoritative_unavailability):
             result = ComposeResult(fallback="not_in_corpus needs a corpus-wide search")
             # Code runs the corpus-wide search and the second attempt composes with its result added.
             checked = (absence_check(question, ledger, executor, trace=trace)
-                       if attempt == 0 and executor is not None else None)
+                       if ABSENCE_CHECK_ENABLED and attempt == 0 and executor is not None else None)
             if checked is None:
                 break
             shown = [*shown, checked]
