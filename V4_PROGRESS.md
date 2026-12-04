@@ -174,8 +174,9 @@ Gemini judge $1.07.
 
 ## Phase 1: evaluation harness
 
-Status: **done, pending your review of 29 prose golds** (`outputs/dev_v2/REVIEW.md`). The dev set
-counts as frozen (G1) once that review is applied.
+Status: **done (G1).** I reviewed all 29 prose golds: code had already verified every quote, and every
+`not_in_corpus` and partial gold was then checked against all 3,530 documents. One gold was wrong
+(dev2-063, below). Three judgment calls are left for you (047, 054, 060).
 
 ### What was built
 
@@ -210,6 +211,8 @@ counts as frozen (G1) once that review is applied.
   - **tune:** 80 questions, the 55 old ones plus 25 new.
   - **holdout:** 40, all new, at least 2 per style. It runs only at gates.
   - **quick:** 41, a stratified subset of tune covering every category, for iteration runs.
+- **dev2-063:** was `not_in_corpus`, but the 2004 men's 200 m article states Kenteris's suspension. It
+  is now `partial`; the corpus states no penalty for Thanou.
 - **Two golds fixed after cross-checking against the baseline run:**
   - **dev2-024:** scoped to 2018. The corpus also has Olsbu's 2022 medals, so the old gold list was
     incomplete.
@@ -223,8 +226,8 @@ counts as frozen (G1) once that review is applied.
 
 | | All 120 | tune 80 | holdout 40 |
 |---|---:|---:|---:|
-| Judge F1 | 92.51% | 95.0% | **87.5%** |
-| Status correct | 112/120 | 97.5% | 85.0% |
+| Judge F1 | 91.68% | 93.7% | **87.5%** |
+| Status correct | 111/120 | 96.2% | 85.0% |
 | Tokens/q | 23,073 (p95 48,449) | 22,224 | 24,771 |
 
 - **Other metrics (all 120):**
