@@ -635,7 +635,8 @@ class BuildModelClient:
             if type(cached) is int and 0 <= cached <= prompt:
                 self.usage["cached_tokens"] += cached
 
-    def _generate(self, name: str, instructions: str, prompt: str, schema: dict) -> dict:
+    def _generate(self, name: str, instructions: str, prompt: str, schema: dict,
+                  max_tokens: int = 4096) -> dict:
         cfg = self.settings
         tools = _prepare_tools_for_provider(
             cfg.url,
@@ -644,7 +645,7 @@ class BuildModelClient:
         payload = {
             "model": self.model_name,
             "temperature": 0,
-            "max_tokens": 4096,
+            "max_tokens": max_tokens,
             **_provider_extra_params(cfg, self.model_name),
             "messages": [{"role": "system", "content": instructions}, {"role": "user", "content": prompt}],
             "tools": tools,
@@ -681,11 +682,14 @@ class BuildModelClient:
         except json.JSONDecodeError as exc:
             raise InvalidDecision("Return valid JSON for the specified function.") from exc
 
-    def ask(self, name: str, instructions: str, data: dict, schema: dict, check=None):
+    def ask(self, name: str, instructions: str, data: dict, schema: dict, check=None, *,
+            max_tokens: int | None = None):
         prompt = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+        # Only pass max_tokens when given, so replacements of _generate with the old signature still work.
+        extra = {} if max_tokens is None else {"max_tokens": max_tokens}
         for attempt in range(self.settings.retries + 1):
             try:
-                value = self._generate(name, instructions, prompt, schema)
+                value = self._generate(name, instructions, prompt, schema, **extra)
                 validate(schema, value)
                 return check(value) if check else value
             except (ValueError, KeyError, IndexError, TypeError, requests.RequestException) as exc:
