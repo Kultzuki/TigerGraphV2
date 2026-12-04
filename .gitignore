@@ -18,6 +18,7 @@ __pycache__/
 answers*.jsonl
 *.requests.jsonl
 /metrics.json
+evaluation/.judge_cache.jsonl
 # The submitted bundle is tracked: answers, metrics, TigerGraph query logs and graph counts.
 !/submission/round2/*.jsonl
 !/submission/round2/*.json
