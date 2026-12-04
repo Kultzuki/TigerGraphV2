@@ -141,9 +141,15 @@ Baseten behaviour that the code must handle
 5. **Structured outputs:** `response_format` JSON schema and tool calling are both supported.
    Whether `"strict": true` on a function is accepted is untested here. `Model.ask` sends it, so
    step 0.6 probes it.
-6. **The Fast variant** (`deepseek-ai/DeepSeek-V4.1-Flash-1017-Fast`) has the same weights,
-   separate capacity and limits, and costs $0.60 / $0.014 / $2.40. Keep it as the emergency
-   fallback for the live call. Never mix the two variants across submitted runs.
+6. **Decision (4 Dec): the runtime slug is the Fast variant**,
+   `deepseek-ai/DeepSeek-V4.1-Flash-1017-Fast`. It has the same weights, separate capacity, and
+   costs $0.60 / $0.014 / $2.40.
+   - **Limits on your account:** 120 RPM / 2,097,154 TPM, read from the limits endpoint.
+   - **Fallback:** when Fast capacity is unavailable, Baseten serves the base model and bills base
+     prices. `served_model` on each LLM step records which one answered.
+   - **Live call:** use a second account with the same slug and settings; only the key differs.
+   - **Consistency:** never mix the two variants across submitted runs.
+   - **Budget:** Baseten costs in §6 double.
 7. **Server-side tools** (the "Tool Calls" credit, for example web search) stay off. They would
    also break the "corpus only" rule. A test asserts that no request carries one.
 
@@ -351,21 +357,21 @@ alternatives):
 
 ```sh
 ROUND2_MODEL_URL=https://inference.baseten.co/v1/chat/completions
-ROUND2_MODEL=deepseek-ai/DeepSeek-V4.1-Flash-1017
+ROUND2_MODEL=deepseek-ai/DeepSeek-V4.1-Flash-1017-Fast
 ROUND2_MODEL_API_KEY=
 ROUND2_BUILD_MODEL=deepseek-flash   # cache key of data/round2/claim-cache; the build calls no model
 ROUND2_THINKING=false
 ROUND2_THINKING_PARAM=reasoning_effort
 ROUND2_REASONING_EFFORT=none
 ROUND2_SESSION_AFFINITY=run
-ROUND2_RPM=14
-ROUND2_TPM=95000
+ROUND2_RPM=110
+ROUND2_TPM=2000000
 ROUND2_TEMPERATURE=0
 ROUND2_SEED=2028                    # sent; Baseten does not guarantee determinism
 ROUND2_MODEL_TIMEOUT=60
-ROUND2_INPUT_PRICE_PER_M=0.30
-ROUND2_CACHE_HIT_PRICE_PER_M=0.007
-ROUND2_OUTPUT_PRICE_PER_M=1.20
+ROUND2_INPUT_PRICE_PER_M=0.60
+ROUND2_CACHE_HIT_PRICE_PER_M=0.014
+ROUND2_OUTPUT_PRICE_PER_M=2.40
 ```
 
 Add the new keys to `EXPECTED_ENV_KEYS` in `tests/test_boundaries.py`.
@@ -826,13 +832,13 @@ qualifiers and athlete careers.
 
 | Key | Read by | Default | Purpose |
 |---|---|---|---|
-| `ROUND2_MODEL_URL`, `ROUND2_MODEL` | runtime | Baseten endpoint, `deepseek-ai/DeepSeek-V4.1-Flash-1017` | provider |
+| `ROUND2_MODEL_URL`, `ROUND2_MODEL` | runtime | Baseten endpoint, `deepseek-ai/DeepSeek-V4.1-Flash-1017-Fast` | provider |
 | `ROUND2_THINKING_PARAM` | runtime | `reasoning_effort` | thinking switch field |
 | `ROUND2_REASONING_EFFORT` | runtime | `none` | effort when thinking is off |
 | `ROUND2_SESSION_AFFINITY` | runtime | `run` | prefix-cache routing |
-| `ROUND2_RPM`, `ROUND2_TPM` | runtime | 14 / 95000 (0 = off) | client-side pacing |
+| `ROUND2_RPM`, `ROUND2_TPM` | runtime | 110 / 2000000 (0 = off) | client-side pacing |
 | `ROUND2_AGENT` | runtime | `plan` | `plan` or `react` |
-| `ROUND2_CACHE_HIT_PRICE_PER_M` | runtime | 0.007 | Baseten cached price |
+| `ROUND2_INPUT_PRICE_PER_M`, `ROUND2_CACHE_HIT_PRICE_PER_M`, `ROUND2_OUTPUT_PRICE_PER_M` | runtime | 0.60 / 0.014 / 2.40 | Fast variant prices |
 | `ROUND2_JUDGE_MODEL_URL`, `ROUND2_JUDGE_MODEL`, `ROUND2_JUDGE_API_KEY`, `ROUND2_JUDGE_REASONING_EFFORT` | `evaluation/` only | Gemini endpoint, `gemini-4-neon`, `low` | independent judge |
 
 `ROUND2_BUILD_MODEL=deepseek-flash` stays. It is the key of the committed claim cache, and the
