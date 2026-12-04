@@ -258,3 +258,51 @@ These are general mechanisms, not per-question fixes.
 - **Baseten:** about $1.27 (public baselines $0.60, probes $0.04, dev v2 baseline $0.62).
 - **Gemini:** about $8.25 (judging $1.86, dev authoring $6.39). Authoring cost about 2× my
   estimate because Neon's medium-effort thinking produced 320k output tokens.
+
+## v3.7 on the dev v2 holdout (the bar for v4)
+
+Both runs are on Baseten Fast and judged by Gemini 4 Neon. Outputs: `outputs/v4-p1/v37_holdout/`.
+
+| Holdout (40 new questions) | Judge F1 | Status correct |
+|---|---:|---:|
+| v3.7 code (tag plus the reasoning fix) | 82.9% | 37/40 |
+| current v4 code | **87.5%** | 34/40 |
+
+- **The two sets point opposite ways.** On public v3.7 leads (94.8 against 89.9–92.4), but on unseen
+  questions the current code leads by 4.6 points. v3.8's validator and time-policy work helps on new
+  questions; its rendering regressions cost points on public.
+- **Phase 3 aims to keep both:** v3.8's validator, with v3.7's qualifiers and status behaviour.
+- **Questions that moved by 0.2 or more:**
+
+  | | v4 better | v3.7 better |
+  |---|---|---|
+  | Questions | dev2-021, 040, 042, 047 | dev2-030 |
+
+## Phase 2: shared core refactor (no behaviour change)
+
+Status: **done (G2 passed).**
+
+- **The split:** `react_agent.py` went from 1,148 to 365 lines, with the moved code in four new
+  modules:
+  - `ledger.py`: `EvidenceLedger` and its helpers;
+  - `executor.py`: `ToolExecutor`, with tool execution, the time policy and fallbacks;
+  - `projection.py`: the fast path and `review_projection`;
+  - `validator.py`: submission validation and finalize.
+- **`ReActAgent`:** `answer()` builds the ledger and calls `_run_loop(messages, ledger, first_turn,
+  max_turns)`, so a later agent can resume the loop from seeded evidence. Wrappers keep the old
+  method names, and `react_agent` re-exports every moved name.
+- **New: `evaluation/replay.py`.**
+  - **record:** a live run that saves every model response by request hash.
+  - **replay:** the same questions with the recorded responses; a request that was never recorded
+    is a behaviour change.
+  - **compare:** status, answer, citations, tokens and the normalised trace, with timings and ids
+    dropped, float jitter tolerated, and the diagnostic `bridge_entities` list ignored.
+  - **Recording used here:** `outputs/v4-p2/rec_before/` (30 questions: 10 public and 20 from
+    dev_quick, 97 responses). Replaying it through the unchanged code gave 0 differences, after
+    accounting for local-model float jitter.
+- **G2 result:** replaying the recording through the refactored code gave 0 request misses and 0
+  differing answers or traces. Tests: 289, all passing.
+- **Possible bugs the refactor agent noticed, left unfixed:**
+  - In `validator.py`, `problems` is never filled, so the `answer_problems` logging is always empty.
+  - After a broadened `hipporag_search`, the result is cached under the scoped call's key.
+  - The last turn forces a submit only if some tool already ran.
