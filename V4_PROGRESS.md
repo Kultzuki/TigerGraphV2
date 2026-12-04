@@ -171,3 +171,87 @@ Gemini judge $1.07.
   Judge requests are not paced by the runtime limiter and run at most 6 at a time.
 - **Live call:** a second Baseten account with the same slug and settings. Check that account's
   Fast limits first, since a new account may start unverified.
+
+## Phase 1: evaluation harness
+
+Status: **done, pending your review of 29 prose golds** (`outputs/dev_v2/REVIEW.md`). The dev set
+counts as frozen (G1) once that review is applied.
+
+### What was built
+
+- **`evaluation/dev_author.py`**: `select` → `author` → `verify` → `finalize`.
+  - **select:** 101 bundles across 13 styles, built from corpus documents only. Public gold
+    documents are excluded as primary documents. The 39 LA 2028 records are hand-mapped into 12
+    scenarios (`LA28_SCENARIOS`).
+  - **author:** Gemini 4 Neon at medium effort.
+  - **verify:** every fact needs a verbatim quote that code finds in the document. The question
+    must share no exact text or 6-word span with any public or v3 dev question; near-duplicates
+    are dropped; edition-absent traps are checked by title search.
+  - **finalize:** deterministic picks and splits.
+- **`evaluation/scorecard.py`**: judge F1, status confusion, `not_in_corpus` precision and
+  recall, citation P/R, tokens by step type, calls, cache-hit share, latency, path rates, and
+  breakdowns by category and split. `--compare` diffs two scorecards.
+- **Compliance tests** in `tests/test_boundaries.py`:
+  - no 6-word span of a public question and no multi-word public gold name in runtime sources
+    (none found);
+  - the dev fixtures must not overlap with public questions;
+  - every runtime module is covered by the no-regex-on-question test.
+- **Known overlaps, listed explicitly so any new one fails:**
+  - 15 of the old 55 v3 dev questions share 6-word spans with public questions. dev-007 closely
+    follows r2-pub-001. All 15 are in the tune split, never in holdout.
+  - Two UI preset questions in `static/console.html` share spans too.
+- **Tests:** 280, all passing.
+
+### Dev v2 (`tests/fixtures/dev_v2*.jsonl`)
+
+- **Contents:** 120 questions, the 55 from v3 dev plus 65 new.
+  - 153 candidates were authored; 138 passed verification (all 15 rejects were span overlaps).
+- **Splits:**
+  - **tune:** 80 questions, the 55 old ones plus 25 new.
+  - **holdout:** 40, all new, at least 2 per style. It runs only at gates.
+  - **quick:** 41, a stratified subset of tune covering every category, for iteration runs.
+- **Two golds fixed after cross-checking against the baseline run:**
+  - **dev2-024:** scoped to 2018. The corpus also has Olsbu's 2022 medals, so the old gold list was
+    incomplete.
+  - **dev2-051:** the "absent edition" trap was wrong. The 2006 race exists as "Men's 50 kilometre
+    freestyle" (32 nations), so it is now an answered near-miss question.
+
+### Baseline on dev v2 (current v4 code, Baseten Fast)
+
+`outputs/v4-p1/base_dev/` holds `answers.corrected.jsonl` (both fixed questions re-run),
+`judge.corrected.json` and `scorecard.base.json`.
+
+| | All 120 | tune 80 | holdout 40 |
+|---|---:|---:|---:|
+| Judge F1 | 92.51% | 95.0% | **87.5%** |
+| Status correct | 112/120 | 97.5% | 85.0% |
+| Tokens/q | 23,073 (p95 48,449) | 22,224 | 24,771 |
+
+- **Other metrics (all 120):**
+  - LLM calls/q 3.54, cache-hit share 78%;
+  - latency p50 4.0 s, p95 13.8 s;
+  - cost $0.61 for 120 questions;
+  - `not_in_corpus` precision 0.88, recall 1.00.
+- **The tune–holdout gap (95.0 against 87.5) is expected:** the old 55 were used during v3
+  development. Holdout is the honest generalisation number.
+
+### Holdout failure patterns, for Phases 3–5
+
+These are general mechanisms, not per-question fixes.
+
+| Pattern | Questions | Phase |
+|---|---|---|
+| Team members concatenated in infobox fields ("Marte OlsbuTiril Eckhoff…") are not linked to athletes, so team medals go missing | 027 | 5 (parser) |
+| A "complete list of medallists" question answered with the gold medallists only | 009, 010 | 3/4 (output vocabulary, ask-to-output check) |
+| Wrong podium position: listed the gold crew when the bronze crew was asked | 007 | 3/4 |
+| No time-difference computation for h:mm:ss values; time format slip "1:45.01" | 016 | 3 |
+| "Why" or revised-result answers missing reasons or details | 030, 033, 062 | 3 (completeness rules) |
+| A fact stated only in body text or another article → wrong `not_in_corpus` | 005, 055 | 4 (absence check) / 5 |
+| Two-hop office chain loses the second hop's dates | 042 | 4 (refs) |
+| LA 2028 "as of" answers missing qualifiers (query opened 07:10, cleared 08:05) and a table-row value (Bouchardy's time) | 056, 061 | 3 |
+
+### Spend so far (Phases 0 and 1)
+
+- **Baseten:** about $1.27 (public baselines $0.60, probes $0.04, dev v2 baseline $0.62).
+- **Gemini:** about $8.25 (judging $1.86, dev authoring $6.39). Authoring cost about 2× my
+  estimate because Neon's medium-effort thinking produced 320k output tokens.
