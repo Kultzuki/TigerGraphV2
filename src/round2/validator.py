@@ -16,9 +16,10 @@ from .evidence_refs import (
     element_docs,
     explain_from_items,
     grounded_sentences,
+    rendered_qualifiers,
 )
 from .evidence_tools import EvidenceTools
-from .grounding import normalize_typography
+from .grounding import contains_literal, normalize_typography
 from .ledger import EvidenceLedger
 from .trace import TraceRecorder
 
@@ -30,6 +31,8 @@ INVALID_SUBMIT_JSON = "Invalid JSON for submit_answer"
 STATUS_RANK = {"not_in_corpus": 0, "partial": 1, "answered": 2}
 _ANSWER_KEY = re.compile(r'"answer"\s*:\s*')
 _NEXT_TOP_KEY = re.compile(r'\s*,\s*"(?:explanation|requested_items|status|citations)"\s*:')
+_NUMBER_WORDS = ("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen "
+                 "sixteen seventeen eighteen nineteen twenty").split()
 
 
 def _repair_answer(raw: str, error_pos: int) -> tuple[dict[str, Any], str] | None:
@@ -53,6 +56,82 @@ def _repair_answer(raw: str, error_pos: int) -> tuple[dict[str, Any], str] | Non
         if isinstance(payload, dict):
             return payload, raw[begin:end]
     return None
+
+
+def _bare_number(value: Any) -> tuple[str, str] | None:
+    """(digits, number word or "") of a value that is only a number: 2, 2.0, "2", "two"; else None."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        number: float = value
+    elif isinstance(value, str):
+        text = value.strip().rstrip(".").strip().casefold()
+        if text in _NUMBER_WORDS[1:]:
+            number = _NUMBER_WORDS.index(text)
+        elif text.isascii() and text.isdigit() and len(text) <= 6:
+            number = int(text)
+        else:
+            return None
+    else:
+        return None
+    if number != number or number in (float("inf"), float("-inf")):
+        return None
+    if float(number).is_integer():
+        n = int(number)
+        return str(n), (_NUMBER_WORDS[n] if 1 <= n < len(_NUMBER_WORDS) else "")
+    return f"{number:g}", ""
+
+
+def _restates_question(value: Any, question: str) -> bool:
+    """Whether a bare-number value is a number the question itself states (as digits or as a word)."""
+    number = _bare_number(value)
+    if number is None:
+        return False
+    digits, word = number
+    return contains_literal(question, digits) or bool(word and contains_literal(question.casefold(), word))
+
+
+def _demote_premises(checks: list[ItemCheck], question: str) -> list[str]:
+    """Treat established asked facts that only restate a number of the question as context.
+
+    A count the question already states ("which two ...": 2) is its premise, not an asked result,
+    so it does not make the answer partial. Never demotes every asked item. Returns the labels.
+    """
+    asked = [c for c in checks if c.item["kind"] != "context"]
+    premises = [c for c in asked if c.item["kind"] == "fact" and c.item["established"]
+                and _restates_question(c.item.get("value"), question)]
+    if not premises or len(premises) == len(asked):
+        return []
+    for c in premises:
+        c.item = {**c.item, "kind": "context"}
+    return [c.item["item"] for c in premises]
+
+
+def _attach_qualifiers(checks: list[ItemCheck]) -> list[dict[str, Any]]:
+    """Attach each context item to the asked item its `qualifies` index names; return the ignored ones.
+
+    `qualifies` is never a rejection reason: on a non-context item, or naming no asked item, it is
+    ignored. Only validated, established context items are rendered (see rendered_qualifiers).
+    """
+    ignored: list[dict[str, Any]] = []
+    for position, c in enumerate(checks):
+        target = c.item.get("qualifies")
+        if target is None:
+            continue
+        reason = ""
+        if c.item["kind"] != "context":
+            reason = "only a context item can qualify an asked item"
+        elif type(target) is not int or not 0 <= target < len(checks) or target == position:
+            reason = "qualifies must be the 0-based index of another requested item"
+        elif checks[target].item["kind"] not in ("fact", "verdict"):
+            reason = "qualifies must name an asked (fact or verdict) item"
+        elif not c.item["established"]:
+            reason = "a context item that is not established is not rendered"
+        if reason:
+            ignored.append({"item": c.item["item"], "qualifies": target, "reason": reason})
+        else:
+            checks[target].qualifiers.append(c)
+    return ignored
 
 
 def _pooled_people(check: ItemCheck, ledger: EvidenceLedger) -> str | None:
@@ -179,6 +258,12 @@ def validate_submission(
                 c.ok = False
                 c.reasons.append(f"its sources {hidden} are not available under the time policy "
                                  f"({ledger.policy.describe()})")
+    # Before status derivation: a count that restates the question is context, and context items
+    # attach to the asked item they qualify (positions in `checks` are the submitted indexes).
+    demoted = _demote_premises(checks, question)
+    qualifies_ignored = _attach_qualifiers(checks)
+    notes = {**({"demoted_premise": demoted} if demoted else {}),
+             **({"qualifies_ignored": qualifies_ignored} if qualifies_ignored else {})}
     answer = payload.get("answer")
     if unparsed:
         answer = compose_from_items(checks)
@@ -199,14 +284,15 @@ def validate_submission(
 
     report = [
         {"item": c.item["item"], "kind": c.item["kind"], "established": c.item["established"], "ok": c.ok,
-         "support": list(c.item.get("support") or ()), **({"reasons": c.reasons} if c.reasons else {})}
+         "support": list(c.item.get("support") or ()), **({"reasons": c.reasons} if c.reasons else {}),
+         **({"qualifies": c.item["qualifies"]} if c.item.get("qualifies") is not None else {})}
         for c in checks
     ]
     statuses = {"status": status, "claimed_status": claimed, "derived_status": derived}
     if (failing or problems) and not final_chance:
         ledger.validation_rejections += 1
         with trace.stage("validate_answer", passed=False, final=False, items=report, answer_problems=problems,
-                              **statuses, **unparsed):
+                              **statuses, **unparsed, **notes):
             pass
         lines = [f"- item {c.index + 1} ({c.item['item'][:80]}): {'; '.join(c.reasons)}" for c in failing]
         if problems:
@@ -236,14 +322,16 @@ def validate_submission(
     explanation = explain_from_items(asked, sentences, policy=ledger.policy, withheld=sorted(ledger.withheld))
     rebuilt = bool(failing or problems)
     with trace.stage("validate_answer", passed=not rebuilt, final=final_chance, rebuilt=rebuilt,
-                          **statuses, items=report, answer_problems=problems, **unparsed,
+                          **statuses, items=report, answer_problems=problems, **unparsed, **notes,
                           **({"answer_text_ignored": ignored} if ignored else {}),
                           **({"explanation_dropped": explanation_dropped} if explanation_dropped else {})):
         pass
 
     # The documents behind the explanation's own figures and names are cited as well; _finalize
     # records them in a verified_fact step, so citations stay the union of verified facts.
-    citations = sorted({d for c in asked if c.ok for d in c.docs} | explanation_docs)
+    # A rendered qualifier's documents are cited with the item it qualifies.
+    citations = sorted({d for c in asked if c.ok for d in c.docs}
+                       | {d for c in asked for q in rendered_qualifiers(c) for d in q.docs} | explanation_docs)
     return {
         "status": status,
         "answer": answer,
@@ -270,6 +358,9 @@ def finalize(question: str, submission: dict[str, Any], ledger: EvidenceLedger, 
     for c in checks:
         item_docs = sorted(d for d in c.docs if d in citation_set) if c.ok else []
         covered.update(item_docs)
+        qualifiers = [{"item": q.item["item"], "value": q.item.get("value"),
+                       "citations": sorted(d for d in q.docs if d in citation_set)} for q in rendered_qualifiers(c)]
+        covered.update(d for q in qualifiers for d in q["citations"])
         with trace.stage(
             "verified_fact",
             request=c.item["item"],
@@ -283,6 +374,7 @@ def finalize(question: str, submission: dict[str, Any], ledger: EvidenceLedger, 
             complete=bool(item_docs and c.ok and c.item["established"]) and status == "answered",
             reason="; ".join(c.reasons) if c.reasons else explanation,
             citations=item_docs,
+            **({"qualifiers": qualifiers} if qualifiers else {}),
         ):
             pass
     remaining = sorted(citation_set - covered)

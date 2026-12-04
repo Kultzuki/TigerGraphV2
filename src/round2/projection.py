@@ -44,9 +44,14 @@ def _asks_narrower_than_rows(asks: Sequence[str], rows: Sequence[Any]) -> list[s
 def direct_answer(tc_name: str, result: ToolResult, extra: dict[str, Any], obs: dict[str, Any],
                   ledger: EvidenceLedger, *, trace: TraceRecorder, model: Model) -> dict[str, Any] | None:
     """Answer from code when the model declared every asked result (`asks`), each one has its output
-    (outputs[i] answers asks[i]), and every output is computed completely from the rows."""
+    (outputs[i] answers asks[i]; one output may answer several asks), and every output is computed
+    completely from the rows. Each distinct output is computed once."""
     outputs: list[str] = list(extra.get("outputs") or ())
     asks: list[str] = list(extra.get("asks") or ())
+    if asks and len(outputs) < len(asks) and len(set(outputs)) == 1:
+        # Argument binding keeps each output name once; a single output then answers every ask.
+        outputs = outputs[:1] * len(asks)
+    distinct = list(dict.fromkeys(outputs))
     report = coverage_report(result)
     declined = ""
     if not asks:
@@ -67,9 +72,9 @@ def direct_answer(tc_name: str, result: ToolResult, extra: dict[str, Any], obs: 
     projections = None
     if not declined and trace.graph_calls > 0:
         method = extra["projection_method"]
-        projections = project_outputs(method, result, filters=extra, outputs=outputs)
+        projections = project_outputs(method, result, filters=extra, outputs=distinct)
         if projections is None:
-            failed = [o for o in outputs
+            failed = [o for o in distinct
                       if try_direct_projection(method, result, filters={**extra, "direct_view": o}) is None]
             declined = f"outputs {failed} are not established completely by the rows"
     cited = {d for _, choice in projections or () for d in choice.citations}
@@ -115,7 +120,7 @@ def direct_answer(tc_name: str, result: ToolResult, extra: dict[str, Any], obs: 
     with trace.stage("coverage_check", tool_name=tc_name, outputs=outputs, **report,
                           **({"hidden_by_time_policy": hidden} if hidden else {})):
         pass
-    with trace.stage("direct_projection", tool_name=tc_name, view=",".join(outputs), outputs=outputs,
+    with trace.stage("direct_projection", tool_name=tc_name, view=",".join(distinct), outputs=outputs,
                           asks=asks, passed=passed, **({"declined": declined} if declined else {}),
                           **({"review": review} if review else {})):
         pass
@@ -134,8 +139,11 @@ def direct_answer(tc_name: str, result: ToolResult, extra: dict[str, Any], obs: 
         item = {"item": choice.label, "kind": "fact", "established": True, "value": choice.value,
                 "support": support, "computation": {"op": f"view:{output}"}}
         checks.append(ItemCheck(i, item, True, [], set(choice.citations), []))
-    value = projections[0][1].value if len(projections) == 1 else {o: c.value for o, c in projections}
-    explanation = "; ".join(c.label for _, c in projections)
+    shown = {o: getattr(c, "rendered", c.value) for o, c in projections}
+    value = next(iter(shown.values())) if len(projections) == 1 else shown
+    # Each distinct output once, with the asks it answers.
+    answered = {o: [a for a, out in zip(asks, outputs) if out == o] for o, _ in projections}
+    explanation = "; ".join(f"{c.label} (answers: {', '.join(answered[o])})" for o, c in projections)
     return {
         "status": "answered",
         "answer": value,

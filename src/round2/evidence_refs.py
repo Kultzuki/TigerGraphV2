@@ -581,6 +581,8 @@ class ItemCheck:
     cited: list[str] = field(default_factory=list)
     # Support entries whose typed state says the value is unavailable.
     unavailable: list[str] = field(default_factory=list)
+    # Validated, established context items whose `qualifies` names this asked item, in order.
+    qualifiers: list[ItemCheck] = field(default_factory=list)
 
 
 def _run_computation(computation: dict[str, Any], found: Sequence[Evidence], sources: Sequence[str]) -> tuple[float | None, list[str]]:
@@ -945,23 +947,62 @@ def compose_from_items(checks: Sequence[ItemCheck]) -> Any:
     """
     kept = _kept(checks)
     asked = [c for c in checks if c.item.get("kind") != "context"]
-    if len(kept) == 1 and len(asked) == 1:
-        return kept[0].item["value"]
-
-    def show(value: Any) -> str:
-        return value if isinstance(value, str) else _dump(value)
+    native = _native_answer(checks)
+    if native is not None:
+        value = native.item["value"]
+        if isinstance(value, (list, dict)) or not _qualifier_texts(native):
+            # A list or table stays native; its qualifiers go into the explanation.
+            return value
+        return f"{_show(value)}{_qualified(native)}"
 
     lines = []
     for c in asked:
         if c in kept:
-            lines.append(f"- {c.item.get('item')}: {show(c.item.get('value'))}")
+            lines.append(f"- {c.item.get('item')}: {_show(c.item.get('value'))}{_qualified(c)}")
         elif c.ok and not c.item.get("established") and c.docs:
-            lines.append(f"- {c.item.get('item')}: not established (the cited sources show it is unavailable or unconfirmed)")
+            lines.append(f"- {c.item.get('item')}: not established (the cited sources show it is unavailable or "
+                         f"unconfirmed){_qualified(c)}")
         else:
             lines.append(f"- {c.item.get('item')}: not established by the retrieved evidence")
     if not kept and len(asked) == 1:
-        return "The corpus does not establish what is asked: " + str(asked[0].item.get("item")) + "."
+        return ("The corpus does not establish what is asked: " + str(asked[0].item.get("item"))
+                + _qualified(asked[0]) + ".")
     return "\n".join(lines) if lines else "The corpus does not establish what is asked."
+
+
+def _show(value: Any) -> str:
+    return value if isinstance(value, str) else _dump(value)
+
+
+def _native_answer(checks: Sequence[ItemCheck]) -> ItemCheck | None:
+    """The one established asked item whose value is the whole answer, if the answer is a single item."""
+    kept = _kept(checks)
+    asked = [c for c in checks if c.item.get("kind") != "context"]
+    return kept[0] if len(kept) == 1 and len(asked) == 1 else None
+
+
+def rendered_qualifiers(check: ItemCheck) -> list[ItemCheck]:
+    """The validated, established context items rendered beside an asked item that passed validation."""
+    if not check.ok:
+        return []
+    return [q for q in check.qualifiers if q.ok and q.item.get("established") and _show(q.item.get("value")).strip()]
+
+
+def _qualifier_texts(check: ItemCheck) -> list[str]:
+    """The value texts of an asked item's rendered qualifiers, in order."""
+    texts = []
+    for q in rendered_qualifiers(check):
+        text = _show(q.item.get("value")).strip().rstrip(";").strip()
+        if text.endswith(".") and len(text) > 1 and (text[-2].islower() or text[-2].isdigit()):
+            text = text[:-1]  # a sentence's full stop, not an abbreviation's ("D.C.")
+        if text:
+            texts.append(text)
+    return texts
+
+
+def _qualified(check: ItemCheck) -> str:
+    texts = _qualifier_texts(check)
+    return f" ({'; '.join(texts)})" if texts else ""
 
 
 def _cited_sources(check: ItemCheck, found: Sequence[Evidence]) -> list[str]:
@@ -1024,12 +1065,16 @@ def explain_from_items(checks: Sequence[ItemCheck], model_sentences: Sequence[st
     """
     kept = _kept(checks)
     asked = [c for c in checks if c.item.get("kind") != "context"]
+    native = _native_answer(checks)
     parts = list(model_sentences)
     for c in asked:
         label = str(c.item.get("item"))
         if c in kept:
             how = (f"computed by code ({c.item['computation']['op']}) from" if c.computed else "stated by")
             parts.append(f"{label}: {how} {', '.join(sorted(c.docs))}.")
+            # A native list or table answer cannot carry its qualifiers inline.
+            if c is native and isinstance(c.item.get("value"), (list, dict)) and (texts := _qualifier_texts(c)):
+                parts.append(f"{label}: {'; '.join(texts)}.")
         elif c.ok and not c.item.get("established"):
             parts.append(f"{label}: not established; " + (f"{', '.join(sorted(c.docs))} state(s) it is unavailable or "
                                                            "unconfirmed." if c.docs else "no retrieved source states it."))

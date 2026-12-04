@@ -75,6 +75,10 @@ class ModelSettings:
     # Client-side requests and tokens per minute; 0 disables that budget.
     rpm: int = 0
     tpm: int = 0
+    # ROUND2_COMPOSER (load() defaults to true): after a first ReAct turn that retrieved evidence, one
+    # forced submit_answer call composes the answer from the observations instead of a second ReAct
+    # turn, falling back to the loop. Directly constructed settings keep the plain ReAct loop.
+    composer: bool = False
 
     @classmethod
     def load(cls):
@@ -148,7 +152,8 @@ class ModelSettings:
                    floating("ROUND2_OUTPUT_PRICE_PER_M", "1.20", 0.0, 1000.0),
                    reasoning_effort, thinking_param, session_affinity,
                    integer("ROUND2_RPM", 0, 0, maximum=100_000),
-                   integer("ROUND2_TPM", 0, 0, maximum=100_000_000))
+                   integer("ROUND2_TPM", 0, 0, maximum=100_000_000),
+                   boolean("ROUND2_COMPOSER", "true"))
 
 
 @dataclass(frozen=True)

@@ -265,6 +265,7 @@ SUBMIT_ANSWER_TOOL: dict[str, Any] = _tool_def(
                         },
                         "required": ["op"],
                     },
+                    "qualifies": {"type": "integer"},
                 },
                 "required": ["item", "kind", "established", "value", "support"],
             },
@@ -587,7 +588,9 @@ def canonical_tool_call(name: str, raw_args: dict[str, Any]) -> tuple[dict[str, 
             or any(not isinstance(v, str) or v not in views for v in outputs)
         ):
             raise ValueError(f"outputs for {name} must be a nonempty list drawn from {', '.join(views)}.")
-        declared = list(dict.fromkeys(outputs))
+        # Kept aligned with `asks` (outputs[i] answers asks[i]); a repeated output answers several asks
+        # and is computed once by the fast path.
+        declared = list(outputs)
         extra["outputs"] = declared
         extra["direct_view"] = declared[0]
     asks = raw_args.get("asks")

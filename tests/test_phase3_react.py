@@ -520,9 +520,10 @@ class ToolSchemasAndFormattersTests(unittest.TestCase):
         from round2.react_agent import SYSTEM_PROMPT
 
         # Budget grew for evidence refs, declared outputs (+ `asks` on the five fast-path tools) and the
-        # time policy tool.
-        self.assertLessEqual(len(SYSTEM_PROMPT), 3400)
-        self.assertLess(len(json.dumps(ALL_TOOLS, separators=(",", ":"))), 8700)
+        # time policy tool, and (v4 Phase 3) the optional `qualifies` index on submit_answer items.
+        # v4 Phase 3 added repeated outputs, the athlete-career, requested_items, qualifier and "why" rules.
+        self.assertLessEqual(len(SYSTEM_PROMPT), 4450)
+        self.assertLess(len(json.dumps(ALL_TOOLS, separators=(",", ":"))), 8740)
         self.assertNotIn("R1, R2", SYSTEM_PROMPT)
         self.assertNotIn("repechage", SYSTEM_PROMPT)
 
@@ -1605,8 +1606,11 @@ class AgentLoopTuningTests(unittest.TestCase):
         self.assertEqual((ans["status"], model.chat_turn.call_count), ("not_in_corpus", 2))
         self.assertEqual(ans["citations"], ["D1"])
         step, = self._steps(ans, "validate_answer")
+        # v4 Phase 3: the count restates the question's own "two", so it is demoted to context and the
+        # derived status follows the only real asked item (unestablished).
         self.assertEqual((step["claimed_status"], step["derived_status"], step["status"]),
-                         ("not_in_corpus", "partial", "not_in_corpus"))
+                         ("not_in_corpus", "not_in_corpus", "not_in_corpus"))
+        self.assertEqual(step["demoted_premise"], ["Number of non-starters"])
         self.assertFalse(self._steps(ans, "submit_rejected"))
 
     def test_claimed_answer_without_established_asked_item_takes_derived_status(self):

@@ -2,7 +2,7 @@
 
 import re
 from collections import Counter, defaultdict
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import date
 from fractions import Fraction
 
@@ -35,6 +35,12 @@ class Choice:
     citations: tuple[str, ...]
     complete: bool = True
     view: str = ""
+    # The readable form code emits as the answer (None: the value itself). Validation and refs use `value`.
+    display: object = field(default=None, compare=False)
+
+    @property
+    def rendered(self):
+        return self.value if self.display is None else self.display
 
 
 def sources(rows):
@@ -372,7 +378,72 @@ def try_direct_projection(tool: str, result: ToolResult, *, filters: dict) -> Ch
         counts = Counter(award["medal"] for award in choice.value)
         choice = replace(choice, label="Documented medal career of the selected athlete",
                          value={"athlete": person["name"], "counts": dict(sorted(counts.items())), "awards": choice.value})
-    return choice
+    return replace(choice, display=display_value(tool, view, choice.value, result, filters))
+
+
+# Name fields a row may carry for its NOC code (none of today's tools does; then the code stands alone).
+_NATION_NAME_FIELDS = ("noc_name", "nation_name", "country_name", "nation", "country")
+
+
+def _number(value) -> str:
+    return str(int(value)) if isinstance(value, float) and value.is_integer() else str(value)
+
+
+def _counted(value, plural: str) -> str:
+    """"8 golds", "1 gold": a number with its unit (the plural form given, singular for exactly 1)."""
+    unit = plural[:-1] if value == 1 and plural.endswith("s") else plural
+    return f"{_number(value)} {unit}".rstrip()
+
+
+def _nation(code, rows) -> str:
+    """A NOC code as "Name (CODE)" when a row of the result names that nation, else the code."""
+    for row in rows:
+        if isinstance(row, dict) and row.get("noc_code") == code:
+            name = next((row[k] for k in _NATION_NAME_FIELDS if isinstance(row.get(k), str) and row[k].strip()), "")
+            if name and name.strip() != code:
+                return f"{name.strip()} ({code})"
+    return str(code)
+
+
+def _medal_unit(result: ToolResult, filters: dict) -> str:
+    color = (result.coverage.scope or {}).get("color") or filters.get("color") or ""
+    return f"{color}s" if color in {"gold", "silver", "bronze"} else "medals"
+
+
+def display_value(tool: str, view: str, value, result: ToolResult, filters: dict):
+    """The readable answer for a projected count or extremum, or None to emit the value unchanged.
+
+    Extrema and counts read "Japan (JPN): 8 golds" or "Women's 10 metre platform: 21 nations" (ties
+    joined with "and"); lists, series and other records stay native JSON.
+    """
+    scope = result.coverage.scope if isinstance(result.coverage.scope, dict) else {}
+    metric = str(scope.get("metric") or "")
+    if view in {"maximum", "minimum"}:
+        if tool in {"event_counts", "medal_counts"} and isinstance(value, dict) and set(value) == {"items", "value"}:
+            if tool == "medal_counts":
+                names = [_nation(code, result.rows) for code in value["items"]]
+                unit = _medal_unit(result, filters)
+            else:
+                names = [str(group) for group in value["items"]]
+                unit = "events"
+            return f"{' and '.join(names)}: {_counted(value['value'], unit)}" if names else None
+        if tool == "event_extrema" and metric:
+            entries = value if isinstance(value, list) else [value]
+            if entries and all(isinstance(e, dict) and set(e) == {"event", metric} for e in entries):
+                amounts = {e[metric] for e in entries}
+                if len(amounts) == 1:
+                    return f"{' and '.join(str(e['event']) for e in entries)}: {_counted(amounts.pop(), metric)}"
+            return None
+        if tool == "series_trend" and isinstance(value, dict) and {"value", "years"} <= set(value):
+            years = value["years"] if isinstance(value["years"], list) else [value["years"]]
+            unit = metric or str(value.get("unit") or "")
+            return f"{' and '.join(str(y) for y in years)}: {_counted(value['value'], unit)}" if years else None
+        return None
+    # A bare count (events count, one event's nations or competitors) is already readable.
+    if tool == "medal_counts" and view == "nations" and isinstance(value, dict) and {"count", "nations"} <= set(value):
+        names = [_nation(code, result.rows) for code in value["nations"]]
+        return f"{_counted(value['count'], 'nations')}: {', '.join(names)}"
+    return None
 
 
 def award_views(tool, result, filters, *, direct=False):
