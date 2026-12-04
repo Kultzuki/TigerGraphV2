@@ -32,7 +32,8 @@ class ReplayTests(unittest.TestCase):
         a = [{"step": 1, "tool": "run_gsql", "ms": 5, "timestamp": "t1", "invocation_id": "x", "score": 3.96151},
              {"step": 2, "tool": "rate_limit_wait", "ms": 40}]
         b = [{"step": 1, "tool": "run_gsql", "ms": 9, "timestamp": "t2", "invocation_id": "y", "score": 3.96158}]
-        self.assertEqual(replay.normalized_trace(a), replay.normalized_trace(b))
+        self.assertTrue(replay.same(replay.normalized_trace(a), replay.normalized_trace(b)))
+        self.assertFalse(replay.same([{"score": 3.9}], [{"score": 4.1}]))
 
 
 if __name__ == "__main__":
