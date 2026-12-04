@@ -128,8 +128,20 @@ def same(a, b, rel: float = 1e-3) -> bool:
     return a == b
 
 
+def _tie_order(value):
+    """Lists of scored items: entries with equal scores may come back in either order (graph ties)."""
+    if isinstance(value, list):
+        items = [_tie_order(v) for v in value]
+        if items and all(isinstance(v, dict) and isinstance(v.get("score"), (int, float)) for v in items):
+            return sorted(items, key=lambda v: (-round(float(v["score"]), 6), json.dumps(v, sort_keys=True)))
+        return items
+    if isinstance(value, dict):
+        return {k: _tie_order(v) for k, v in value.items()}
+    return value
+
+
 def normalized_trace(steps: list[dict]) -> list[dict]:
-    return [{k: v for k, v in step.items() if k not in VOLATILE_STEP_KEYS and k != "step"}
+    return [_tie_order({k: v for k, v in step.items() if k not in VOLATILE_STEP_KEYS and k != "step"})
             for step in steps if step.get("tool") not in TIMING_STEPS]
 
 
