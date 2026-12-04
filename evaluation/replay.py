@@ -37,7 +37,9 @@ from round2.runner import run_questions  # noqa: E402
 
 KEPT_HEADERS = ("content-type", "retry-after", "x-ratelimit-limit-requests", "x-ratelimit-remaining-requests",
                 "x-ratelimit-limit-tokens", "x-ratelimit-remaining-tokens")
-VOLATILE_STEP_KEYS = frozenset({"ms", "timestamp", "invocation_id", "ratelimit", "system_fingerprint", "wait_ms"})
+# bridge_entities: a diagnostic top-10 list in inspect_coverage steps; ties at the cut-off swap entries.
+VOLATILE_STEP_KEYS = frozenset({"ms", "timestamp", "invocation_id", "ratelimit", "system_fingerprint", "wait_ms",
+                                "bridge_entities"})
 
 
 def request_key(url: str, payload) -> str:
