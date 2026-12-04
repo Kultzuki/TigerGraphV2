@@ -11,16 +11,21 @@ from subprocess import TimeoutExpired, run
 from tempfile import mkdtemp
 from time import perf_counter_ns
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 from .config import ROOT
 from .graph import connect
 from .local_models import warmup_local_models
 from .model import Model, ModelSettings
+from .ratelimit import RateLimiter
 from .react_agent import ReActAgent as Agent
 from .tools import load_corpus_catalog
 from .trace import TraceRecorder, append_jsonl, elapsed_ms
 
 
+# Room a question needs before its latency clock starts: a few model calls of a typical size.
+PACING_REQUESTS = 3
+PACING_TOKENS = 12_000
 SOURCE_ROOTS = ("src/round2", "graph", "uv.lock", "pyproject.toml", "build.sh", "run.sh")
 
 
@@ -47,8 +52,32 @@ def source_commit() -> str | None:
         return None
 
 
+def _absorb_steps(meta: dict, steps: list[dict]) -> None:
+    """Add one question's provider provenance, rate-limit headers and limiter waits to the manifest."""
+    limits = meta["rate_limits"]
+    for step in steps:
+        if step.get("tool") == "rate_limit_wait":
+            meta["rate_limit_wait_ms"] += int(step.get("ms", 0))
+        served = step.get("served_model")
+        if isinstance(served, str):
+            meta["served_models"][served] += 1
+        observed = step.get("ratelimit")
+        if not isinstance(observed, dict):
+            continue
+        for key, field, pick in (("limit_requests", "observed_limit_requests", max),
+                                 ("limit_tokens", "observed_limit_tokens", max),
+                                 ("remaining_requests", "observed_min_remaining_requests", min),
+                                 ("remaining_tokens", "observed_min_remaining_tokens", min)):
+            value = observed.get(key)
+            if type(value) is int:
+                limits[field] = value if limits[field] is None else pick(limits[field], value)
+
+
 def run_questions(settings, questions: Path, answers: Path):
     cfg = ModelSettings.load()
+    # One affinity value per run, so the provider can reuse the shared prompt prefix across questions.
+    session_id = uuid4().hex
+    limiter = RateLimiter.from_settings(cfg)
     answers.parent.mkdir(parents=True, exist_ok=True)
     directory = Path(mkdtemp(prefix=f"{answers.stem}-run-", dir=answers.parent)).resolve()
     manifest = directory / "run.json"
@@ -66,6 +95,11 @@ def run_questions(settings, questions: Path, answers: Path):
             "model_host": urlsplit(cfg.url).hostname, "temperature": cfg.temperature,
             "reasoning_effort": cfg.reasoning_effort or None, "thinking_param": cfg.thinking_param,
             "agent": "v3_react",
+            "session_affinity": cfg.session_affinity, "session_id": session_id,
+            "rate_limits": {"rpm": cfg.rpm, "tpm": cfg.tpm,
+                            "observed_limit_requests": None, "observed_limit_tokens": None,
+                            "observed_min_remaining_requests": None, "observed_min_remaining_tokens": None},
+            "served_models": Counter(), "pacing_wait_ms": 0, "rate_limit_wait_ms": 0,
             "thinking": cfg.thinking, "followups": cfg.followups,
             "passage_rank": cfg.passage_rank,
             "limits": {"agent_turns": cfg.max_agent_turns,
@@ -98,8 +132,11 @@ def run_questions(settings, questions: Path, answers: Path):
                     if not isinstance(question, str) or not question.strip():
                         raise ValueError("Expected nonempty question text.")
                     seen.add(qid)
+                    # Pace before the TraceRecorder exists: its constructor starts the latency clock.
+                    waited = limiter.wait_until_available(requests=PACING_REQUESTS, tokens=PACING_TOKENS)
+                    meta["pacing_wait_ms"] += int(round(waited * 1000))
                     trace = TraceRecorder(qid, log, max_graph_calls=cfg.max_graph_calls)
-                    model = Model(cfg, trace)
+                    model = Model(cfg, trace, session_id=session_id, limiter=limiter)
                     answer = Agent(conn, trace, model, catalog=catalog).answer(question)
                     append_jsonl(staged, answer)
                     meta["questions"] += 1
@@ -109,8 +146,10 @@ def run_questions(settings, questions: Path, answers: Path):
                     for key in ("input_tokens", "output_tokens"):
                         meta[key] += answer[key]
                     meta["cache_hit_tokens"] += sum(step.get("cache_hit_tokens", 0) for step in trace.steps)
+                    _absorb_steps(meta, trace.steps)
                 except Exception as exc:
                     if trace is not None:
+                        _absorb_steps(meta, trace.steps)
                         append_jsonl(directory / "failure.jsonl", {"qid": trace.qid, "error": type(exc).__name__,
                                                                    "trace": trace.steps})
                     meta["failed_line"] = line_number

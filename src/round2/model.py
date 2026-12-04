@@ -1,6 +1,7 @@
 """Schema-constrained inference and per-run limits. Only one provider is used per run."""
 
 import json
+import math
 import os
 import threading
 from copy import deepcopy
@@ -13,14 +14,19 @@ import requests
 from dotenv import dotenv_values
 
 from .config import ROOT, ConfigurationError
+from .ratelimit import RateLimiter, parse_ratelimit_headers
 from .trace import TraceRecorder
 
 DEEPSEEK_MODEL_URL = "https://api.deepseek.com/v1/chat/completions"
 DEEPSEEK_MODEL = "deepseek-flash"
 # ROUND2_THINKING_PARAM values: "thinking" sends {"thinking": {"type": "enabled"|"disabled"}} (DeepSeek
 # API form), "chat_template_kwargs" sends {"chat_template_kwargs": {"thinking": bool}} (vLLM/SGLang),
-# "reasoning_effort" sends Gemini's effort level, "none" sends nothing.
+# "reasoning_effort" sends an effort level (Gemini's own mapping on Gemini hosts; elsewhere "none" turns
+# thinking off, as Baseten documents), "none" sends nothing.
 THINKING_PARAMS = ("auto", "thinking", "chat_template_kwargs", "reasoning_effort", "none")
+BASETEN_HOST = "inference.baseten.co"
+SESSION_AFFINITY_MODES = ("run", "off")
+BILLING_ERROR = "Model endpoint returned HTTP 402: billing or credits exhausted."
 
 
 class AgentError(RuntimeError):
@@ -64,6 +70,11 @@ class ModelSettings:
     reasoning_effort: str = ""
     # Request field that carries the thinking switch; "auto" picks it from the host and model.
     thinking_param: str = "auto"
+    # "run": related requests share one x-session-affinity value (Baseten prompt caching); "off": none.
+    session_affinity: str = "run"
+    # Client-side requests and tokens per minute; 0 disables that budget.
+    rpm: int = 0
+    tpm: int = 0
 
     @classmethod
     def load(cls):
@@ -123,6 +134,9 @@ class ModelSettings:
         thinking_param = (env.get("ROUND2_THINKING_PARAM") or "auto").strip().lower()
         if thinking_param not in THINKING_PARAMS:
             raise ConfigurationError(f"ROUND2_THINKING_PARAM must be one of: {', '.join(THINKING_PARAMS)}.")
+        session_affinity = (env.get("ROUND2_SESSION_AFFINITY") or "run").strip().lower()
+        if session_affinity not in SESSION_AFFINITY_MODES:
+            raise ConfigurationError("ROUND2_SESSION_AFFINITY must be run or off.")
         return cls(model, url, key, integer("ROUND2_MAX_MODEL_CALLS", 20, 1),
                    integer("ROUND2_MAX_TOOL_CALLS", 20, 1), integer("ROUND2_MAX_GRAPH_CALLS", 40, 1),
                    integer("ROUND2_RETRIES", 3, 0), integer("ROUND2_MODEL_TIMEOUT", 60, 1),
@@ -132,7 +146,9 @@ class ModelSettings:
                    floating("ROUND2_INPUT_PRICE_PER_M", "0.30", 0.0, 1000.0),
                    floating("ROUND2_CACHE_HIT_PRICE_PER_M", "0.006", 0.0, 1000.0),
                    floating("ROUND2_OUTPUT_PRICE_PER_M", "1.20", 0.0, 1000.0),
-                   reasoning_effort, thinking_param)
+                   reasoning_effort, thinking_param, session_affinity,
+                   integer("ROUND2_RPM", 0, 0, maximum=100_000),
+                   integer("ROUND2_TPM", 0, 0, maximum=100_000_000))
 
 
 @dataclass(frozen=True)
@@ -173,6 +189,8 @@ def validate(schema, value):
                 continue
         raise InvalidDecision("The response did not match the requested union schema.")
     if kind == "object" and isinstance(value, dict):
+        if "properties" not in schema:
+            return  # a free-form object accepts any keys and values
         expected_keys = schema["properties"].keys()
         if value.keys() != expected_keys:
             extra = sorted(value.keys() - expected_keys)
@@ -237,11 +255,20 @@ def _thinking_param(cfg: ModelSettings, model: str) -> str:
     host = urlsplit(cfg.url).hostname or ""
     if host == "api.deepseek.com":
         return "thinking"
-    if host == "generativelanguage.googleapis.com":
+    if host in ("generativelanguage.googleapis.com", BASETEN_HOST):
         return "reasoning_effort"
     if "deepseek" in model.lower():
         return "chat_template_kwargs"
     return "none"
+
+
+def _reasoning_effort(cfg: ModelSettings, model: str) -> str | None:
+    """Gemini keeps its own mapping; other hosts (Baseten) reason by default, so "none" turns it off."""
+    if _is_gemini_host(cfg.url):
+        return _gemini_reasoning_effort(cfg, model)
+    if not cfg.thinking:
+        return "none"
+    return cfg.reasoning_effort or "high"
 
 
 def _provider_extra_params(cfg: ModelSettings, model_name: str | None = None) -> dict[str, Any]:
@@ -251,11 +278,28 @@ def _provider_extra_params(cfg: ModelSettings, model_name: str | None = None) ->
         # DeepSeek API form; OpenAI-compatible routers serving DeepSeek models can accept it too.
         return {"thinking": {"type": "enabled" if cfg.thinking else "disabled"}}
     if style == "reasoning_effort":
-        effort = _gemini_reasoning_effort(cfg, model)
+        effort = _reasoning_effort(cfg, model)
         return {"reasoning_effort": effort} if effort else {}
     if style == "chat_template_kwargs":
         return {"chat_template_kwargs": {"thinking": cfg.thinking}}
     return {}
+
+
+def _request_headers(cfg: ModelSettings, session_id: str | None = None) -> dict[str, str]:
+    headers = {"Authorization": f"Bearer {cfg.key}"} if cfg.key else {}
+    if session_id and cfg.session_affinity == "run" and (urlsplit(cfg.url).hostname or "") == BASETEN_HOST:
+        headers["x-session-affinity"] = session_id
+    return headers
+
+
+def _record_provenance(body: Any, response: Any, usage) -> None:
+    """Record which model answered, its fingerprint, and the rate-limit headers on the usage."""
+    if isinstance(body, dict):
+        if isinstance(body.get("model"), str):
+            usage.served_model = body["model"]
+        if isinstance(body.get("system_fingerprint"), str):
+            usage.system_fingerprint = body["system_fingerprint"]
+    usage.ratelimit = parse_ratelimit_headers(getattr(response, "headers", None))
 
 
 def _provider_supports_seed(url: str) -> bool:
@@ -316,31 +360,41 @@ def _record_usage(counts: dict[str, Any], usage: Any, *, thinking: bool = True) 
         usage.cache_hit_tokens = cached
 
 
+def _estimated_tokens(payload: dict[str, Any]) -> int:
+    """A conservative token estimate for the rate limiter: payload characters / 3.5 plus max_tokens."""
+    size = len(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
+    max_tokens = payload.get("max_tokens")
+    return math.ceil(size / 3.5) + (max_tokens if type(max_tokens) is int else 0)
+
+
 class Model:
-    def __init__(self, settings: ModelSettings, trace: TraceRecorder, session: requests.Session | None = None):
+    def __init__(self, settings: ModelSettings, trace: TraceRecorder, session: requests.Session | None = None,
+                 *, session_id: str | None = None, limiter: RateLimiter | None = None):
         self.settings = settings
         self.trace = trace
         self.calls = 0
         self._session = session or _http_session()
+        self.session_id = session_id
+        self.limiter = limiter
 
-    def _generate(self, name, instructions, prompt, schema, usage):
+    def _throttle(self, payload: dict[str, Any]) -> None:
+        """Wait for the rate limiter before a request; a wait is a trace stage so step times add up."""
+        limiter = self.limiter
+        if limiter is None or not limiter.enabled:
+            return
+        tokens = _estimated_tokens(payload)
+        delay = limiter.delay(1, tokens)
+        if delay > 0:
+            with self.trace.stage("rate_limit_wait", wait_ms=int(math.ceil(delay * 1000))):
+                limiter.acquire(1, tokens)
+        else:
+            limiter.acquire(1, tokens)
+
+    def _post(self, payload: dict[str, Any], usage) -> dict[str, Any]:
+        """Send one request; record usage and provenance on any response, then check the HTTP status."""
         cfg = self.settings
-        tools = _prepare_tools_for_provider(
-            cfg.url,
-            [{"type": "function", "function": {"name": name, "strict": True, "parameters": schema}}],
-        )
-        payload = {
-            "model": cfg.model, "temperature": 0, "max_tokens": 8192 if cfg.thinking else 2048,
-            **_provider_extra_params(cfg),
-            "messages": [{"role": "system", "content": instructions}, {"role": "user", "content": prompt}],
-            "tools": tools,
-            "tool_choice": {"type": "function", "function": {"name": name}},
-        }
-        if cfg.seed is not None and _provider_supports_seed(cfg.url):
-            payload["seed"] = cfg.seed
         response = self._session.post(cfg.url, timeout=cfg.timeout, allow_redirects=False,
-                                      headers={"Authorization": f"Bearer {cfg.key}"} if cfg.key else {},
-                                      json=payload)
+                                      headers=_request_headers(cfg, self.session_id), json=payload)
         try:
             body = response.json()
         except ValueError:
@@ -348,10 +402,38 @@ class Model:
         counts = body.get("usage") if isinstance(body, dict) else None
         if isinstance(counts, dict):
             _record_usage(counts, usage, thinking=cfg.thinking)
+        _record_provenance(body, response, usage)
+        if self.limiter is not None:
+            self.limiter.observe(response.headers)
+        if response.status_code == 402:
+            raise AgentError(BILLING_ERROR)
         if response.status_code in (408, 429) or response.status_code >= 500:
             raise RetryableProviderError(response.status_code, response.headers.get("Retry-After"))
         if response.status_code != 200:
             raise AgentError(f"Model endpoint returned HTTP {response.status_code}. Check model access and schema support.")
+        return body
+
+    def _ask_payload(self, name, instructions, prompt, schema, max_tokens=None) -> dict[str, Any]:
+        cfg = self.settings
+        tools = _prepare_tools_for_provider(
+            cfg.url,
+            [{"type": "function", "function": {"name": name, "strict": True, "parameters": schema}}],
+        )
+        payload = {
+            "model": cfg.model, "temperature": 0,
+            "max_tokens": max_tokens if max_tokens is not None else (8192 if cfg.thinking else 2048),
+            **_provider_extra_params(cfg),
+            "messages": [{"role": "system", "content": instructions}, {"role": "user", "content": prompt}],
+            "tools": tools,
+            "tool_choice": {"type": "function", "function": {"name": name}},
+        }
+        if cfg.seed is not None and _provider_supports_seed(cfg.url):
+            payload["seed"] = cfg.seed
+        return payload
+
+    def _generate(self, name, payload, usage):
+        cfg = self.settings
+        body = self._post(payload, usage)
         if not isinstance(body, dict) or not body.get("choices"):
             raise InvalidDecision("Model generation was refused or incomplete.")
         choice = body["choices"][0]
@@ -367,15 +449,17 @@ class Model:
         except json.JSONDecodeError as exc:
             raise InvalidDecision("Return valid JSON for the specified function.") from exc
 
-    def ask(self, name, instructions, data, schema, check=None):
+    def ask(self, name, instructions, data, schema, check=None, *, max_tokens: int | None = None):
         prompt = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
         for attempt in range(self.settings.retries + 1):
             if self.calls >= self.settings.max_model_calls:
                 raise AgentError("Question reached ROUND2_MAX_MODEL_CALLS.")
             self.calls += 1
             try:
+                payload = self._ask_payload(name, instructions, prompt, schema, max_tokens)
+                self._throttle(payload)
                 with self.trace.llm_call(name) as usage:
-                    value = self._generate(name, instructions, prompt, schema, usage)
+                    value = self._generate(name, payload, usage)
                     validate(schema, value)
                     return check(value) if check else value
             except (ValueError, KeyError, IndexError, TypeError, requests.RequestException) as exc:
@@ -394,14 +478,13 @@ class Model:
                         sleep(min(60, 5 * 2 ** min(attempt, 3)))
         raise AssertionError
 
-    def _chat_turn_request(
+    def _chat_payload(
         self,
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]],
         tool_choice: str | dict[str, Any],
         max_tokens: int | None,
-        usage,
-    ) -> ChatTurnResult:
+    ) -> dict[str, Any]:
         cfg = self.settings
         payload: dict[str, Any] = {
             "model": cfg.model,
@@ -415,24 +498,16 @@ class Model:
             payload["tool_choice"] = tool_choice
         if cfg.seed is not None and _provider_supports_seed(cfg.url):
             payload["seed"] = cfg.seed
-        response = self._session.post(
-            cfg.url,
-            timeout=cfg.timeout,
-            allow_redirects=False,
-            headers={"Authorization": f"Bearer {cfg.key}"} if cfg.key else {},
-            json=payload,
-        )
-        try:
-            body = response.json()
-        except ValueError:
-            body = {}
-        counts = body.get("usage") if isinstance(body, dict) else None
-        if isinstance(counts, dict):
-            _record_usage(counts, usage, thinking=cfg.thinking)
-        if response.status_code in (408, 429) or response.status_code >= 500:
-            raise RetryableProviderError(response.status_code, response.headers.get("Retry-After"))
-        if response.status_code != 200:
-            raise AgentError(f"Model endpoint returned HTTP {response.status_code}. Check model access and schema support.")
+        return payload
+
+    def _chat_turn_request(
+        self,
+        payload: dict[str, Any],
+        tool_choice: str | dict[str, Any],
+        usage,
+    ) -> ChatTurnResult:
+        cfg = self.settings
+        body = self._post(payload, usage)
         if not isinstance(body, dict) or not body.get("choices"):
             raise InvalidDecision("Model generation was refused or incomplete.")
         choice = body["choices"][0]
@@ -508,8 +583,10 @@ class Model:
                 raise AgentError("Question reached ROUND2_MAX_MODEL_CALLS.")
             self.calls += 1
             try:
+                payload = self._chat_payload(request_messages, tools, tool_choice, max_tokens)
+                self._throttle(payload)
                 with self.trace.llm_call(step_name) as usage:
-                    return self._chat_turn_request(request_messages, tools, tool_choice, max_tokens, usage)
+                    return self._chat_turn_request(payload, tool_choice, usage)
             except (ValueError, KeyError, IndexError, TypeError, requests.RequestException) as exc:
                 if attempt == self.settings.retries:
                     reason = str(exc) if isinstance(exc, (InvalidDecision, RetryableProviderError)) else type(exc).__name__
@@ -534,6 +611,29 @@ class BuildModelClient:
         self.settings = settings
         self.model_name = settings.build_model or settings.model
         self._session = session or _http_session()
+        # Provider-reported usage summed over every HTTP response, shared by threads using this client.
+        self.usage = {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0, "cached_tokens": 0}
+        self._usage_lock = threading.Lock()
+
+    def _add_usage(self, counts: Any) -> None:
+        with self._usage_lock:
+            self.usage["calls"] += 1
+            if not isinstance(counts, dict):
+                return
+            prompt, completion = counts.get("prompt_tokens"), counts.get("completion_tokens")
+            total = counts.get("total_tokens")
+            prompt = prompt if type(prompt) is int and prompt >= 0 else 0
+            completion = completion if type(completion) is int and completion >= 0 else 0
+            # As in _record_usage: tokens only in total_tokens (Gemini thinking) are billed as output.
+            unreported = max(0, total - prompt - completion) if type(total) is int else 0
+            cached = counts.get("prompt_cache_hit_tokens")
+            if type(cached) is not int:
+                details = counts.get("prompt_tokens_details")
+                cached = details.get("cached_tokens") if isinstance(details, dict) else None
+            self.usage["prompt_tokens"] += prompt
+            self.usage["completion_tokens"] += completion + unreported
+            if type(cached) is int and 0 <= cached <= prompt:
+                self.usage["cached_tokens"] += cached
 
     def _generate(self, name: str, instructions: str, prompt: str, schema: dict) -> dict:
         cfg = self.settings
@@ -556,13 +656,16 @@ class BuildModelClient:
             cfg.url,
             timeout=max(60, cfg.timeout),
             allow_redirects=False,
-            headers={"Authorization": f"Bearer {cfg.key}"} if cfg.key else {},
+            headers=_request_headers(cfg),
             json=payload,
         )
         try:
             body = response.json()
         except ValueError:
             body = {}
+        self._add_usage(body.get("usage") if isinstance(body, dict) else None)
+        if response.status_code == 402:
+            raise AgentError(BILLING_ERROR)
         if response.status_code in (408, 429) or response.status_code >= 500:
             raise RetryableProviderError(response.status_code, response.headers.get("Retry-After"))
         if response.status_code != 200:

@@ -12,6 +12,7 @@ from pathlib import Path
 from tempfile import mkdtemp
 from typing import Any, Callable
 from urllib.parse import parse_qs, urlsplit
+from uuid import uuid4
 
 from pyTigerGraph.common.exception import TigerGraphException
 from requests.exceptions import RequestException
@@ -23,6 +24,7 @@ from .graph import GraphError, connect
 from .grounding import normalize_typography
 from .local_models import warmup_local_models
 from .model import AgentError, Model, ModelSettings
+from .ratelimit import RateLimiter
 from .react_agent import ReActAgent
 from .source_records import EDGE_TO_RELATION
 from .tools import CorpusCatalog, load_corpus_catalog
@@ -163,6 +165,8 @@ def run_live_ask(
     model_cls: type[Model] = Model,
     agent_cls: type[ReActAgent] = ReActAgent,
     catalog: CorpusCatalog | None = None,
+    session_id: str | None = None,
+    limiter: RateLimiter | None = None,
 ) -> dict[str, Any]:
     """Run one question live against TigerGraph and return the full 9-field record + metrics."""
     if not isinstance(question, str) or not question.strip():
@@ -183,7 +187,11 @@ def run_live_ask(
         # Load catalog outside TraceRecorder so tigergraph.requests.jsonl matches trace steps 1-to-1.
         resolved_catalog = catalog if catalog is not None else catalog_loader(conn)
         trace = TraceRecorder(qid_text, request_log, max_graph_calls=model_cfg.max_graph_calls)
-        model = model_cls(model_cfg, trace)
+        if isinstance(model_cls, type) and issubclass(model_cls, Model):
+            # One affinity value per invocation unless the caller (the console server) shares its own.
+            model = model_cls(model_cfg, trace, session_id=session_id or uuid4().hex, limiter=limiter)
+        else:
+            model = model_cls(model_cfg, trace)
         record = agent_cls(conn, trace, model, catalog=resolved_catalog).answer(question_text)
 
     (run_dir / "answer.json").write_text(
@@ -576,6 +584,9 @@ class ConsoleService:
         self.evidence_cls = evidence_cls
         self._catalog_lock = threading.Lock()
         self._catalog_cache: CorpusCatalog | None = None
+        # One affinity value and one shared rate limiter per server start.
+        self.session_id = uuid4().hex
+        self.limiter = RateLimiter.from_settings(model_settings)
 
     def _get_catalog(self, conn: Any, *, refresh: bool = False) -> CorpusCatalog:
         with self._catalog_lock:
@@ -981,6 +992,8 @@ class ConsoleService:
             model_cls=self.model_cls,
             agent_cls=self.agent_cls,
             catalog=cached_catalog,
+            session_id=self.session_id,
+            limiter=self.limiter,
         )
 
     def handle_reproduce(self, body: dict[str, Any]) -> dict[str, Any]:
@@ -1010,6 +1023,8 @@ class ConsoleService:
             model_cls=self.model_cls,
             agent_cls=self.agent_cls,
             catalog=cached_catalog,
+            session_id=self.session_id,
+            limiter=self.limiter,
         )
         diff = compute_reproduce_diff(submitted, live)
         return {

@@ -34,6 +34,10 @@ class Usage:
     counts: tuple[int, int] | None = None
     reasoning_tokens: int | None = None
     cache_hit_tokens: int | None = None
+    # Provenance from the provider's response: the model that answered, its build, and rate-limit headers.
+    served_model: str | None = None
+    system_fingerprint: str | None = None
+    ratelimit: dict[str, int] | None = None
 
     def report(self, input_tokens: int, output_tokens: int) -> None:
         if any(type(n) is not int or n < 0 for n in (input_tokens, output_tokens)):
@@ -109,6 +113,10 @@ class TraceRecorder:
                 if usage.counts is None:
                     raise ValueError("Provider usage is missing from a completed LLM call.")
             finally:
+                for key in ("served_model", "system_fingerprint", "ratelimit"):
+                    value = getattr(usage, key)
+                    if value is not None:
+                        step[key] = deepcopy(value)
                 if usage.counts is None:
                     step["usage_reported"] = False
                     # No reported usage to add to the answer's totals for this attempt.
