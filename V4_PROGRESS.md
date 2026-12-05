@@ -448,3 +448,29 @@ Status: **done (small gain).**
 - **Docs:** the README is rewritten for v4, and CHANGELOG has a V4.0 section. The Results table has
   `TBD` cells for the final runs.
 - **Spend:** key 2 has about $0.26 used for this run, so about $0.51 is left.
+
+## Phase 7: final runs and bundle
+
+Status: **runs and bundle done; commit, tag and push are left for the user.**
+
+- **Code:** commit `d65f893`. Every run manifest records that `source_commit`, and every LLM step
+  was served by `deepseek-ai/DeepSeek-V4.1-Flash-1017-Fast`.
+- **Submitted runs:**
+
+  | Run | F1 | Status | Citation P / R | Tokens/q | Calls/q | p50 / p95 | Cost |
+  |---|---:|---:|---|---:|---:|---|---:|
+  | Public | 95.16 | 48/50 | 0.939 / 0.938 | 16,185 | 2.86 | 2.27 / 5.83 s | $0.222 |
+  | Hidden | not judged | 42 answered / 3 partial / 5 not_in_corpus | | 14,665 | 2.74 | 2.79 / 5.05 s | $0.260 |
+
+- **Repeat public run:** F1 95.34. Against the submitted run, statuses matched 50/50, TigerGraph
+  query sequences 47/50, citations 40/50 and answer text 30/50.
+- **Holdout on the same commit (not part of the submission):** F1 92.64, status 38/40, citation P/R
+  0.938 / 0.963, 22.9k tokens per question.
+- **Evaluation fixes, no runtime change:** `public_eval.py` and `check_submission.py` now count the
+  documents of rendered qualifiers (`verified_fact.qualifiers[].citations`) as fact citations.
+  `check_submission.py` passes with no errors or warnings.
+- **Bundle (`submission/round2/`):** answers, request logs, run manifests, `metrics.json`,
+  `public.judge.json` and `public.repeatability.json`. `graph_counts.json` is unchanged, because
+  the graph is unchanged since v3.7.
+- **Baseten spend in Phase 7:** about $0.95. Key 3 has about $0.30 left, key 4 about $0.76 and
+  key 5 $1.

@@ -14,17 +14,18 @@ and a live trace whose TigerGraph steps match the client query log one to one.
 ## Results
 
 Final v4.0 runs (tag `round2-submission-v4.0`, public and hidden from the same commit and
-settings, Baseten Fast):
+settings, Baseten Fast, commit `d65f893`). The repeat public run matched the submitted one on 50/50
+statuses and 47/50 TigerGraph query sequences (`submission/round2/public.repeatability.json`):
 
 | | Public (50) | Hidden (50) | Dev holdout (40, own) |
 |---|---:|---:|---:|
-| Accuracy, fact-level F1 (independent judge) | TBD | TBD | TBD |
-| Status correct (`answered` / `partial` / `not_in_corpus`) | TBD | TBD | TBD |
-| Citation precision / recall vs gold documents | TBD | TBD | TBD |
-| Tokens per question (input + output) | TBD | TBD | TBD |
-| LLM calls per question | TBD | TBD | TBD |
-| Latency p50 / p95 (s) | TBD | TBD | TBD |
-| Cost for the set (USD) | TBD | TBD | TBD |
+| Accuracy, fact-level F1 (independent judge) | **95.16%** (repeat run 95.34%) | scored by the organisers | **92.64%** |
+| Status correct (`answered` / `partial` / `not_in_corpus`) | 48 / 50 | scored by the organisers | 38 / 40 |
+| Citation precision / recall vs gold documents | 0.939 / 0.938 | scored by the organisers | 0.938 / 0.963 |
+| Tokens per question (input + output) | 16,185 | 14,665 | 22,944 |
+| LLM calls per question | 2.86 | 2.74 | 4.08 |
+| Latency p50 / p95 (s) | 2.27 / 5.83 | 2.79 / 5.05 | 4.11 / 8.44 |
+| Cost for the set (USD) | 0.222 | 0.260 | 0.240 |
 
 ### How accuracy is measured
 
@@ -557,7 +558,6 @@ bundle. `web/dist` is committed, so `./serve.sh` needs no Node toolchain;
 | Code | tag `round2-submission-v4.0` |
 
 `metrics.json` is recomputed from the answer files by `evaluation/submission_metrics.py`.
-TBD: until the v4.0 runs are copied in, `submission/round2/` still holds the v3.7 bundle.
 
 ## Rules we hold ourselves to
 

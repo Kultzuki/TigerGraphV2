@@ -295,6 +295,8 @@ def _validate_split(
             errors.append(f"{split}/{qid}: missing verified_fact trace step.")
         else:
             fact_cits = {d for f in verified_facts for d in (f.get("citations") or ())}
+            # Rendered qualifiers of a fact carry their own documents (verified_fact.qualifiers[].citations).
+            fact_cits |= {d for f in verified_facts for q in (f.get("qualifiers") or ()) for d in (q.get("citations") or ())}
             if set(citations) != fact_cits:
                 errors.append(
                     f"{split}/{qid}: citations {sorted(citations)} != verified_fact union {sorted(fact_cits)}."

@@ -1,16 +1,35 @@
 {
-  "answers": "/Users/gifty/Coding/TigerGraph/outputs/submission-round2-v3.7/answers_hidden.jsonl",
-  "archived_answers": "/Users/gifty/Coding/TigerGraph/outputs/submission-round2-v3.7/answers_hidden-run-1lvuqkns/answers.jsonl",
-  "request_log": "/Users/gifty/Coding/TigerGraph/outputs/submission-round2-v3.7/answers_hidden-run-1lvuqkns/tigergraph.requests.jsonl",
-  "metadata": "/Users/gifty/Coding/TigerGraph/outputs/submission-round2-v3.7/answers_hidden-run-1lvuqkns/run.json",
-  "source_sha256": "abb40be531e8801389b5b70c848876a8d22651c54b808685c85afeca51fd3636",
-  "source_commit": "eabda97d72b87d83f23c63571be60908e306a08d",
+  "answers": "/Users/gifty/Coding/TigerGraph/outputs/v4-final/answers_hidden.jsonl",
+  "archived_answers": "/Users/gifty/Coding/TigerGraph/outputs/v4-final/answers_hidden-run-7nspoknw/answers.jsonl",
+  "request_log": "/Users/gifty/Coding/TigerGraph/outputs/v4-final/answers_hidden-run-7nspoknw/tigergraph.requests.jsonl",
+  "metadata": "/Users/gifty/Coding/TigerGraph/outputs/v4-final/answers_hidden-run-7nspoknw/run.json",
+  "source_sha256": "dd527d2745736694b3cb8a604f4159b8188699f91950e969533d79d3e75bcbb9",
+  "source_commit": "d65f893c65deffb893e588f926975ffffa376ca8",
   "questions_file": "/Users/gifty/Coding/TigerGraph/hackathon-resources-round2/questions_hidden.jsonl",
   "graph": "Round2V3",
-  "model": "deepseek-flash",
+  "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017-Fast",
   "seed": 2028,
   "provider": "chat_completions",
-  "agent": "v3_react",
+  "model_host": "inference.baseten.co",
+  "temperature": 0.0,
+  "reasoning_effort": "none",
+  "thinking_param": "reasoning_effort",
+  "agent": "v4_react_composer",
+  "session_affinity": "run",
+  "session_id": "fffce500d57e41c8828418f46c6d2621",
+  "rate_limits": {
+    "rpm": 110,
+    "tpm": 2000000,
+    "observed_limit_requests": 120,
+    "observed_limit_tokens": 2097154,
+    "observed_min_remaining_requests": 59,
+    "observed_min_remaining_tokens": 2076255
+  },
+  "served_models": {
+    "deepseek-ai/DeepSeek-V4.1-Flash-1017-Fast": 137
+  },
+  "pacing_wait_ms": 0,
+  "rate_limit_wait_ms": 0,
   "thinking": false,
   "followups": true,
   "passage_rank": "diverse",
@@ -22,26 +41,26 @@
     "model_retries": 3,
     "timeout_s": 60
   },
-  "started_at": "2026-12-02T19:11:58.801175+00:00",
+  "started_at": "2026-12-05T11:02:53.488848+00:00",
   "questions": 50,
   "statuses": {
-    "answered": 43,
+    "answered": 42,
     "not_in_corpus": 5,
-    "partial": 2
+    "partial": 3
   },
-  "input_tokens": 976994,
-  "cache_hit_tokens": 758784,
-  "cache_miss_tokens": 218210,
-  "cache_hit_rate_pct": 77.67,
-  "output_tokens": 37621,
+  "input_tokens": 697542,
+  "cache_hit_tokens": 417280,
+  "cache_miss_tokens": 280262,
+  "cache_hit_rate_pct": 59.82,
+  "output_tokens": 35694,
   "pricing_usd_per_m": {
-    "input": 0.3,
-    "cache_hit": 0.006,
-    "output": 1.2
+    "input": 0.6,
+    "cache_hit": 0.014,
+    "output": 2.4
   },
-  "estimated_cost_usd": 0.115161,
-  "model_calls": 139,
-  "graph_calls": 153,
+  "estimated_cost_usd": 0.259665,
+  "model_calls": 137,
+  "graph_calls": 118,
   "state": "complete",
-  "elapsed_ms": 301342
+  "elapsed_ms": 145412
 }

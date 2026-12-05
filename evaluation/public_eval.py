@@ -151,7 +151,10 @@ def validate_run(path, corpus, *, allow_failed=False):
         require(type(row["latency_ms"]) is int and row["latency_ms"] >= sum(s["ms"] for s in trace),
                 f"{qid}: inconsistent timing.")
         facts = [s for s in trace if s["tool"] == "verified_fact"]
-        require(facts and set(citations) == {d for f in facts for d in f["citations"]},
+        # A fact's rendered qualifiers carry their own documents (verified_fact.qualifiers[].citations).
+        fact_docs = {d for f in facts for d in f["citations"]}
+        fact_docs |= {d for f in facts for q in f.get("qualifiers") or () for d in q.get("citations") or ()}
+        require(facts and set(citations) == fact_docs,
                 f"{qid}: citations do not match verified facts.")
         for key in TOKEN_FIELDS:
             require(type(row[key]) is int and row[key] == amounts[key], f"{qid}: token sum mismatch.")
