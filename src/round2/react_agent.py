@@ -13,7 +13,8 @@ from .composer import MIN_CALLS_TO_COMPOSE, compose, declared_asks, repair_messa
 
 # Retrieval rounds the model runs after a composition that could not settle, each followed by
 # another composition; the last one settles whatever the evidence supports.
-MAX_REPAIRS = 2
+# Measured on dev_quick (Phase 4): two rounds cost +5% tokens with no accuracy gain, so it is off.
+MAX_REPAIRS = 0
 from .evidence_refs import ItemCheck, TimePolicy, apply_policy
 from .evidence_tools import EvidenceTools
 from .executor import DATED_MODES, POLICY_TOOL, ToolExecutor  # noqa: F401  (re-exported)
@@ -300,7 +301,7 @@ class ReActAgent:
                         asks = declared_asks(tg_calls)
                     composed = compose(question, messages, ledger, asks,
                                        model=self.model, trace=self.trace, executor=self.executor,
-                                       settle_any=turn == 1 + MAX_REPAIRS)
+                                       settle_any=MAX_REPAIRS > 0 and turn == 1 + MAX_REPAIRS)
                     if composed.accepted is not None:
                         return self._finalize(question, composed.accepted, ledger, turns=turn)
                     if turn < 1 + MAX_REPAIRS:

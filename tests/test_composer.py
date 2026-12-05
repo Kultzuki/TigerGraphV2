@@ -179,20 +179,20 @@ class ComposerTests(unittest.TestCase):
         escalated, = self.steps(answer, "escalate_react")
         self.assertEqual(escalated["needs"], needs)
         self.assertEqual(answer["status"], "answered")
-        # Turn 2 is today's loop request plus one repair message naming what is missing; tools unchanged.
+        # Turn 2 is the request today's loop sends: same messages and tools as with the composer off.
         _, plain = self.run_agent([FILMS_CALL, GOOD], composer=False)
-        turn2 = model.requests[2]["messages"]
-        self.assertEqual(turn2[:-1], plain.requests[1]["messages"])
-        self.assertEqual(turn2[-1]["role"], "user")
-        self.assertIn("the film's runtime source", turn2[-1]["content"])
+        self.assertEqual(model.requests[2], plain.requests[1])
         self.assertEqual(model.requests[2]["tools"], ALL_TOOLS)
         # The composer saw the observation exactly as the turn-1 tool message carries it.
         payload = self.assert_compose_request(model.requests[1])
-        tool_msg = turn2[-2]
+        tool_msg = model.requests[2]["messages"][-1]
         self.assertEqual(tool_msg["role"], "tool")
         self.assertEqual(payload["observations"], [json.loads(tool_msg["content"])])
 
     def test_a_repair_round_is_composed_again(self):
+        import round2.react_agent as agent_module
+        self.addCleanup(setattr, agent_module, "MAX_REPAIRS", agent_module.MAX_REPAIRS)
+        agent_module.MAX_REPAIRS = 2
         needs = [{"what": "the film's runtime source", "why": "not shown"}]
         answer, model = self.run_agent([FILMS_CALL, submit([runtime()], needs=needs), FILMS_CALL_2, GOOD_COMPOSE])
         self.assertEqual([r["step"] for r in model.requests], ["agent_turn_1", "compose", "agent_turn_2", "compose"])
