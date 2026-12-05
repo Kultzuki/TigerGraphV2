@@ -78,6 +78,8 @@ def runtime(value=120, refs=("o1.1",)):
 FILMS_CALL = ("films", {"title": "Film A"})
 GOOD = submit([runtime()])
 BAD = submit([runtime(999)])
+FILMS_CALL_2 = ("films", {"film_id": "Q1"})
+GOOD_COMPOSE = GOOD
 
 
 class ComposerTests(unittest.TestCase):
@@ -177,15 +179,24 @@ class ComposerTests(unittest.TestCase):
         escalated, = self.steps(answer, "escalate_react")
         self.assertEqual(escalated["needs"], needs)
         self.assertEqual(answer["status"], "answered")
-        # Turn 2 is the request today's loop sends: same messages and tools as with the composer off.
+        # Turn 2 is today's loop request plus one repair message naming what is missing; tools unchanged.
         _, plain = self.run_agent([FILMS_CALL, GOOD], composer=False)
-        self.assertEqual(model.requests[2], plain.requests[1])
+        turn2 = model.requests[2]["messages"]
+        self.assertEqual(turn2[:-1], plain.requests[1]["messages"])
+        self.assertEqual(turn2[-1]["role"], "user")
+        self.assertIn("the film's runtime source", turn2[-1]["content"])
         self.assertEqual(model.requests[2]["tools"], ALL_TOOLS)
         # The composer saw the observation exactly as the turn-1 tool message carries it.
         payload = self.assert_compose_request(model.requests[1])
-        tool_msg = model.requests[2]["messages"][-1]
+        tool_msg = turn2[-2]
         self.assertEqual(tool_msg["role"], "tool")
         self.assertEqual(payload["observations"], [json.loads(tool_msg["content"])])
+
+    def test_a_repair_round_is_composed_again(self):
+        needs = [{"what": "the film's runtime source", "why": "not shown"}]
+        answer, model = self.run_agent([FILMS_CALL, submit([runtime()], needs=needs), FILMS_CALL_2, GOOD_COMPOSE])
+        self.assertEqual([r["step"] for r in model.requests], ["agent_turn_1", "compose", "agent_turn_2", "compose"])
+        self.assertEqual(answer["status"], "answered")
 
     def test_twice_rejected_falls_back(self):
         answer, model = self.run_agent([FILMS_CALL, BAD, BAD, GOOD])

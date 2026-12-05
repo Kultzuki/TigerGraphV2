@@ -186,6 +186,9 @@ class ComposeResult:
     accepted: dict[str, Any] | None = None
     fallback: str = ""
     needs: list[Any] = field(default_factory=list)
+    # Asked results the composition left unestablished, or the validator's reasons; they guide the
+    # next retrieval round.
+    missing: list[str] = field(default_factory=list)
 
 
 def _needs(arguments_raw: str) -> list[Any]:
@@ -224,7 +227,8 @@ def _request(question: str, asks: Sequence[str], ledger: EvidenceLedger,
 
 
 def compose(question: str, messages: Sequence[dict[str, Any]], ledger: EvidenceLedger, asks: Sequence[str], *,
-            model: Model, trace: TraceRecorder, executor: ToolExecutor | None = None) -> ComposeResult:
+            model: Model, trace: TraceRecorder, executor: ToolExecutor | None = None,
+            settle_any: bool = False) -> ComposeResult:
     """Up to two compose calls (the second with the first's rejection, or after an absence check);
     never edits `messages`."""
     shown = shown_observations(messages, ledger)
@@ -255,15 +259,19 @@ def compose(question: str, messages: Sequence[dict[str, Any]], ledger: EvidenceL
         accepted, error = validator.validate_submission(question, submit.arguments_raw, ledger,
                                                         final_chance=False, trace=trace)
         if accepted is not None:
-            if accepted.get("status") == "answered" or checked is not None:
+            if accepted.get("status") == "answered" or checked is not None or settle_any:
                 return ComposeResult(accepted=accepted)
-            # An asked result the turn-1 evidence does not establish may still be in the corpus: the
-            # ReAct loop retrieves further (passages, ledgers, broader searches) before settling.
-            result = ComposeResult(fallback=f"composer derived {accepted.get('status')}; retrieval continues")
+            # An asked result the evidence so far does not establish may still be in the corpus: one
+            # more retrieval round looks for it before settling.
+            missing = [c.item["item"] for c in accepted.get("checks") or ()
+                       if c.item.get("kind") != "context" and not (c.ok and c.item.get("established"))]
+            result = ComposeResult(fallback=f"composer derived {accepted.get('status')}; retrieval continues",
+                                   missing=missing)
             break
         error = error or "rejected"
         if NARROW_NOT_IN_CORPUS in error and not (ledger.broad_search_done or ledger.has_authoritative_unavailability):
-            result = ComposeResult(fallback="not_in_corpus needs a corpus-wide search")
+            result = ComposeResult(fallback="not_in_corpus needs a corpus-wide search",
+                                   missing=["a corpus-wide hipporag_search (no document_kind, no doc_ids)"])
             # Code runs the corpus-wide search and the second attempt composes with its result added.
             checked = (absence_check(question, ledger, executor, trace=trace)
                        if ABSENCE_CHECK_ENABLED and attempt == 0 and executor is not None else None)
@@ -275,7 +283,7 @@ def compose(question: str, messages: Sequence[dict[str, Any]], ledger: EvidenceL
         with trace.stage("compose_rejected", attempt=attempt + 1, reason=error):
             pass
         result = ComposeResult(fallback="compose rejected after the absence check" if checked else
-                               "compose rejected twice")
+                               "compose rejected twice", missing=[error[:600]])
         # The shared prefix (system, payload) stays identical, so the retry is served from cache. Each
         # tool call is answered, as chat APIs require before the next user turn.
         request = [
@@ -288,3 +296,13 @@ def compose(question: str, messages: Sequence[dict[str, Any]], ledger: EvidenceL
     with trace.stage("escalate_react", reason=result.fallback, **({"needs": result.needs} if result.needs else {})):
         pass
     return result
+
+
+def repair_message(result: ComposeResult) -> str:
+    """The user message that starts a retrieval round after a composition that could not settle."""
+    wanted = [f"{n.get('what')} ({n.get('why')})" if isinstance(n, dict) else str(n) for n in result.needs]
+    wanted += result.missing
+    lines = "\n".join(f"- {w}" for w in wanted[:8]) or "- the asked results above are not yet established"
+    return ("The answer could not be settled from the evidence so far. Retrieve what is missing with "
+            "retrieval tools (another phrasing, the event or person article, document_passages, "
+            "inspect_tables, get_claim_ledger, or a corpus-wide hipporag_search); do not submit yet:\n" + lines)

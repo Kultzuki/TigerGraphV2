@@ -9,7 +9,11 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from .composer import MIN_CALLS_TO_COMPOSE, compose, declared_asks
+from .composer import MIN_CALLS_TO_COMPOSE, compose, declared_asks, repair_message
+
+# Retrieval rounds the model runs after a composition that could not settle, each followed by
+# another composition; the last one settles whatever the evidence supports.
+MAX_REPAIRS = 2
 from .evidence_refs import ItemCheck, TimePolicy, apply_policy
 from .evidence_tools import EvidenceTools
 from .executor import DATED_MODES, POLICY_TOOL, ToolExecutor  # noqa: F401  (re-exported)
@@ -213,6 +217,7 @@ class ReActAgent:
         if max_turns is None:
             max_turns = cfg.max_agent_turns
 
+        asks: list[str] = []
         for turn in range(first_turn, max_turns + 1):
             force_submit = (
                 (turn == max_turns and (ledger.tool_calls_executed > 0 or max_turns == 1))
@@ -287,11 +292,19 @@ class ReActAgent:
                     if record is not None:
                         record.message_index = len(messages) - 1
 
-                if turn == 1 and not submit_calls and tg_calls and self._should_compose(ledger, turn_steps):
-                    composed = compose(question, messages, ledger, declared_asks(tg_calls),
-                                       model=self.model, trace=self.trace, executor=self.executor)
+                # Compose after turn 1 and after each repair round (turns 2..1+MAX_REPAIRS); the last
+                # round settles whatever the evidence supports.
+                if (turn <= 1 + MAX_REPAIRS and not submit_calls and tg_calls
+                        and self._should_compose(ledger, turn_steps)):
+                    if turn == 1:
+                        asks = declared_asks(tg_calls)
+                    composed = compose(question, messages, ledger, asks,
+                                       model=self.model, trace=self.trace, executor=self.executor,
+                                       settle_any=turn == 1 + MAX_REPAIRS)
                     if composed.accepted is not None:
                         return self._finalize(question, composed.accepted, ledger, turns=turn)
+                    if turn < 1 + MAX_REPAIRS:
+                        messages.append({"role": "user", "content": repair_message(composed)})
 
             if submit_calls:
                 last_submit = submit_calls[-1]
