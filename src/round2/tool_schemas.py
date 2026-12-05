@@ -84,7 +84,7 @@ _DIRECT_VIEW_SCHEMAS = {
     ),
     "olympic_medals": _direct_view_schema(
         "medal_results", "medal_counts",
-        description="results: winners, repeat_winners, athlete_counts; counts: maximum/minimum (which NOC won most/fewest and how many, ties), nations (how many different NOCs won, which), count (every NOC's tally).",
+        description="results: winners (gold per event), medallists (all podium places per event), repeat_winners (same event won at 2+ Games), athlete_counts (medals per athlete); counts: maximum/minimum (which NOC won most/fewest and how many, ties), nations (how many different NOCs won, which), count (every NOC's tally).",
     ),
     "athlete_results": _direct_view_schema(
         "athlete_results",
@@ -113,7 +113,7 @@ TIGERGRAPH_TOOLS: list[dict[str, Any]] = [
             **_EVENT_FILTER_SCOPE,
             **_ID_SCOPE,
             "by": {"type": "string", "enum": list(EVENT_GROUPS)},
-            "metric": {"type": "string", "enum": ["competitors", "nations", "teams"]},
+            "metric": {"type": "string", "enum": ["competitors", "nations", "teams", "winning_mark"]},
             "unit": {"type": "string"},
             "outputs": _DIRECT_VIEW_SCHEMAS["olympic_events"],
             "asks": _ASKS_SCHEMA,
@@ -383,8 +383,9 @@ def canonical_tool_call(name: str, raw_args: dict[str, Any]) -> tuple[dict[str, 
             tg_args["by"] = by
         elif mode in {"extrema", "trend"}:
             metric = raw_args.get("metric")
-            if not isinstance(metric, str) or metric not in {"competitors", "nations", "teams"}:
-                raise ValueError("olympic_events mode='extrema'|'trend' requires metric ('competitors', 'nations', or 'teams').")
+            if not isinstance(metric, str) or metric not in {"competitors", "nations", "teams", "winning_mark"}:
+                raise ValueError("olympic_events mode='extrema'|'trend' requires metric ('competitors', 'nations', "
+                                 "'teams', or 'winning_mark').")
             unit = raw_args.get("unit", "")
             if unit is not None and not isinstance(unit, str):
                 raise ValueError("unit must be a string.")
@@ -1054,7 +1055,9 @@ def format_tool_observation(
                     }
                 else:
                     ext_out[ep] = None
-            sorted_rows = sorted(rows, key=lambda r: (r["value"] is None, r["value"] or 0, r["year"], r["event_label"]))
+            # Winning marks sort by their number (`measure`, clock values in seconds), counts by value.
+            sorted_rows = sorted(rows, key=lambda r: (r["value"] is None, r.get("measure", r["value"]) or 0,
+                                                      r["year"], r["event_label"]))
             if len(sorted_rows) > 40:
                 shown = [*sorted_rows[:20], *sorted_rows[-20:]]
                 omitted = len(sorted_rows) - 40

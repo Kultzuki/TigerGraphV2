@@ -9,6 +9,9 @@ from fractions import Fraction
 from .tool_results import ToolResult
 from .values import APPROX_MONEY
 
+COLORS = ("gold", "silver", "bronze")
+MARK_METRIC = "winning_mark"
+
 
 DIRECT_VIEWS = {
     "events": {"list": "list", "count": "count", "nations": "nations", "competitors": "competitors"},
@@ -16,7 +19,8 @@ DIRECT_VIEWS = {
     "event_extrema": {"maximum": "maximum", "minimum": "minimum"},
     "series_trend": {"series": "series", "maximum": "maximum", "minimum": "minimum"},
     "medal_counts": {"count": "groups", "nations": "nations", "maximum": "maximum", "minimum": "minimum"},
-    "medal_results": {"winners": "awards", "repeat_winners": "repeated_winners", "athlete_counts": "athlete_counts"},
+    "medal_results": {"winners": "awards", "medallists": "medallists", "repeat_winners": "repeated_winners",
+                      "athlete_counts": "athlete_counts"},
     "athlete_results": {"athlete_career": "awards"},
     "films": {"film_filter": "film_filter", "film_ratio_max": "gross_budget_ratio_max"},
     "office_succession": {
@@ -359,6 +363,13 @@ def try_direct_projection(tool: str, result: ToolResult, *, filters: dict) -> Ch
             if any(v.get("color") == color for v in summary.get("vacancies", ())):
                 return None
             filters = {**filters, "color": color}
+        elif view == "medallists":
+            # Every podium place of the selected colour (all three when none is given); an explicitly
+            # vacant slot of a selected colour leaves the podium incomplete, as for winners.
+            color = coverage.scope.get("color") or filters.get("color") or ""
+            if any(not color or v.get("color") == color for v in summary.get("vacancies", ())):
+                return None
+            filters = {**filters, "color": color}
 
     try:
         choices = [choice for choice in structured_choices(tool, result, filters=filters, direct=True)
@@ -418,6 +429,8 @@ def display_value(tool: str, view: str, value, result: ToolResult, filters: dict
     """
     scope = result.coverage.scope if isinstance(result.coverage.scope, dict) else {}
     metric = str(scope.get("metric") or "")
+    if view == "medallists":
+        return None  # the podium rows stay a native list
     if view in {"maximum", "minimum"}:
         if tool in {"event_counts", "medal_counts"} and isinstance(value, dict) and set(value) == {"items", "value"}:
             if tool == "medal_counts":
@@ -432,12 +445,15 @@ def display_value(tool: str, view: str, value, result: ToolResult, filters: dict
             if entries and all(isinstance(e, dict) and set(e) == {"event", metric} for e in entries):
                 amounts = {e[metric] for e in entries}
                 if len(amounts) == 1:
-                    return f"{' and '.join(str(e['event']) for e in entries)}: {_counted(amounts.pop(), metric)}"
+                    # A winning mark reads as the source writes it ("1:43.14"), without a unit word.
+                    shown = str(amounts.pop()) if metric == MARK_METRIC else _counted(amounts.pop(), metric)
+                    return f"{' and '.join(str(e['event']) for e in entries)}: {shown}"
             return None
         if tool == "series_trend" and isinstance(value, dict) and {"value", "years"} <= set(value):
             years = value["years"] if isinstance(value["years"], list) else [value["years"]]
             unit = metric or str(value.get("unit") or "")
-            return f"{' and '.join(str(y) for y in years)}: {_counted(value['value'], unit)}" if years else None
+            shown = str(value["value"]) if metric == MARK_METRIC else _counted(value["value"], unit)
+            return f"{' and '.join(str(y) for y in years)}: {shown}" if years else None
         return None
     # A bare count (events count, one event's nations or competitors) is already readable.
     if tool == "medal_counts" and view == "nations" and isinstance(value, dict) and {"count", "nations"} <= set(value):
@@ -531,6 +547,15 @@ def award_views(tool, result, filters, *, direct=False):
         yield ("athlete_counts", "Distinct medals per athlete meeting the requested minimum",
                sorted(counts, key=lambda c: (-c["count"], c["athlete"])), evidence, full)
     yield "awards", "Documented medals of the selected scope", awards, rows, complete
+    if tool == "medal_results" and awards:
+        # Rows arrive grouped by event; keep that event order and put gold, silver, bronze within it.
+        order = {}
+        for row in rows:
+            order.setdefault(row.get("event_id", row["event_label"]), len(order))
+        ranked = sorted(zip(rows, awards), key=lambda pair: (order[pair[0].get("event_id", pair[0]["event_label"])],
+                                                             COLORS.index(pair[0]["color"])))
+        yield ("medallists", "All podium medallists (gold, silver, bronze) per event",
+               [award for _, award in ranked], rows, complete)
     if winners:
         value = winners[0]["gold"] if len(winners) == 1 and not any(
             g.reason == "missing_edition" for g in result.coverage.gaps) else winners

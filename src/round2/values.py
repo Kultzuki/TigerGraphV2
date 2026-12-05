@@ -303,3 +303,116 @@ def names_in_value(value: str, attested: Callable[[str], bool], *, group: bool =
     if not found and not unresolved:
         unresolved.append(Name(value, 0, len(value)))
     return ParsedNames(found, unresolved)
+
+
+# --------------------------------------------------------------------------------------------
+# Clock values (race times) and measured marks
+# --------------------------------------------------------------------------------------------
+
+# "1:45:01", "1:45:01.3", "1:39.47", "11:15": one or two leading digits, then two-digit minutes and
+# seconds fields, then optional fractional seconds. "3:1" (a ratio) has no two-digit field.
+CLOCK = re.compile(r"(?<![\d:.,])(\d{1,2}):([0-5]\d)(?::([0-5]\d))?(?:\.(\d+))?(?![\d:])")
+# The first number-like token of a text, to tell whether a value leads with a clock.
+_FIRST_NUMBER = re.compile(r"\d[\d,]*(?:[.:]\d+)*")
+_PLAIN_NUMBER = re.compile(r"-?\d[\d,]*(?:\.\d+)?")
+# Spelled duration units -> seconds. "m" is left out (metres).
+DURATION_UNITS = {"h": 3600, "hr": 3600, "hrs": 3600, "hour": 3600, "hours": 3600,
+                  "min": 60, "mins": 60, "minute": 60, "minutes": 60,
+                  "s": 1, "sec": 1, "secs": 1, "second": 1, "seconds": 1}
+DURATION_PART = re.compile(r"(?<![\d:.,])(\d+(?:\.\d+)?)\s*(" + "|".join(sorted(DURATION_UNITS, key=len, reverse=True))
+                            + r")(?![\w])", re.IGNORECASE)
+_DURATION_JOINER = re.compile(r"\s*(?:,|and)?\s*", re.IGNORECASE)
+# Units a plain-number mark may carry; marks compare only within one unit.
+_MARK_UNITS = {"m": "m", "cm": "cm", "km": "km", "kg": "kg", "ft": "ft", "points": "points", "pts": "points",
+               "pt": "points", "s": "time", "sec": "time", "secs": "time", "seconds": "time"}
+
+
+def _clock_parts(match: re.Match[str]) -> float:
+    lead, mid, last, fraction = match.groups()
+    seconds = (int(lead) * 3600 + int(mid) * 60 + int(last)) if last is not None else (int(lead) * 60 + int(mid))
+    return seconds + (float("0." + fraction) if fraction else 0.0)
+
+
+def clock_decimals(token: str) -> int:
+    """Fractional-second digits a clock token states ("1:39.47" -> 2)."""
+    return len(token.rsplit(".", 1)[1]) if "." in token.rsplit(":", 1)[-1] else 0
+
+
+def clock_seconds(text: object) -> float | None:
+    """Seconds of a text that is exactly one clock value ("1:45:01", "1:39.47", "11:15"), else None."""
+    if not isinstance(text, str):
+        return None
+    match = CLOCK.fullmatch(text.strip())
+    return _clock_parts(match) if match else None
+
+
+def leading_clock(text: object) -> tuple[float, str] | None:
+    """(seconds, token) when the first number a text states is a clock value ("1:45:01 (GBR)")."""
+    if not isinstance(text, str):
+        return None
+    first = _FIRST_NUMBER.search(text)
+    if not first or ":" not in first.group(0):
+        return None
+    match = CLOCK.match(text, first.start())
+    if not match or match.end() < first.end():
+        return None
+    return _clock_parts(match), match.group(0)
+
+
+def stated_clocks(text: str) -> list[tuple[float, str]]:
+    """Every clock value a text states, as (seconds, token)."""
+    return [(_clock_parts(m), m.group(0)) for m in CLOCK.finditer(text)]
+
+
+def stated_durations(text: str) -> list[tuple[float, float]]:
+    """Durations a text spells with units ("11 minutes 15 seconds", "11 min 15 s", "675 seconds"),
+    as (seconds, tolerance): adjacent number-unit parts add up; the tolerance is half the last
+    part's precision."""
+    out: list[tuple[float, float]] = []
+    total, tolerance, end = None, 0.0, -1
+    for m in DURATION_PART.finditer(text):
+        factor = DURATION_UNITS[m.group(2).casefold()]
+        number = m.group(1)
+        decimals = len(number.split(".")[1]) if "." in number else 0
+        joined = total is not None and _DURATION_JOINER.fullmatch(text[end:m.start()])
+        if not joined:
+            if total is not None:
+                out.append((total, tolerance))
+            total = 0.0
+        total += float(number) * factor
+        tolerance = 0.5 * 10 ** -decimals * factor
+        end = m.end()
+    if total is not None:
+        out.append((total, tolerance))
+    return out
+
+
+def format_clock(seconds: float) -> str:
+    """"675" -> "11:15", "6301" -> "1:45:01", "99.32" -> "1:39.32"."""
+    seconds = round(abs(float(seconds)), 6)
+    hours, rest = divmod(seconds, 3600)
+    minutes, secs = divmod(rest, 60)
+    whole = int(round(secs, 6))
+    fraction = f"{secs:.3f}".split(".")[1].rstrip("0") if not float(round(secs, 6)).is_integer() else ""
+    sec_text = f"{whole:02d}" + (f".{fraction}" if fraction else "")
+    return f"{int(hours)}:{int(minutes):02d}:{sec_text}" if hours else f"{int(minutes)}:{sec_text}"
+
+
+def mark_measure(text: object) -> tuple[float, str] | None:
+    """(number, unit) of a measured mark: a clock value in seconds with unit "time", or a plain
+    number with the unit that follows it ("8.95 m" -> (8.95, "m"); bare -> "number"). None when the
+    text states no number or is unknown."""
+    if not isinstance(text, str) or normalized(text) in UNKNOWN:
+        return None
+    if clock := leading_clock(text):
+        return clock[0], "time"
+    match = _PLAIN_NUMBER.search(text.replace("\u2212", "-"))
+    if not match:
+        return None
+    try:
+        number = float(match.group(0).replace(",", ""))
+    except ValueError:
+        return None
+    following = re.match(r"\s*([A-Za-z]+)\b", text[match.end():])
+    unit = _MARK_UNITS.get(following.group(1).casefold(), "number") if following else "number"
+    return number, unit

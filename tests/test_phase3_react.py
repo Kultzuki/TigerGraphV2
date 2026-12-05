@@ -523,7 +523,9 @@ class ToolSchemasAndFormattersTests(unittest.TestCase):
         # time policy tool, and (v4 Phase 3) the optional `qualifies` index on submit_answer items.
         # v4 Phase 3 added repeated outputs, the athlete-career, requested_items, qualifier and "why" rules.
         self.assertLessEqual(len(SYSTEM_PROMPT), 4650)
-        self.assertLess(len(json.dumps(ALL_TOOLS, separators=(",", ":"))), 8740)
+        # v4 Phase 5 (+137 chars): the `medallists` output, the `winning_mark` metric and a short meaning
+        # for each results view in the olympic_medals outputs description.
+        self.assertLess(len(json.dumps(ALL_TOOLS, separators=(",", ":"))), 8877)
         self.assertNotIn("R1, R2", SYSTEM_PROMPT)
         self.assertNotIn("repechage", SYSTEM_PROMPT)
 
@@ -550,7 +552,7 @@ class ToolSchemasAndFormattersTests(unittest.TestCase):
         self.assertEqual(set(view_tools), structured_tools)
         self.assertEqual({view for views in view_tools.values() for view in views}, {
             "list", "count", "maximum", "minimum", "nations", "competitors", "series", "winners", "repeat_winners",
-            "athlete_counts", "athlete_career", "film_filter", "film_ratio_max",
+            "medallists", "athlete_counts", "athlete_career", "film_filter", "film_ratio_max",
             "service_duration", "predecessors", "successors", "holders",
         })
         raw_args = {"mode": "counts", "sport": "rowing"}
@@ -1277,7 +1279,10 @@ class ReActAgentTests(unittest.TestCase):
         self.assertEqual((direct["input_tokens"], direct["output_tokens"]), (80, 25))
         review, = review_inputs
         self.assertEqual(review["question"], questions[1]["question"])
-        self.assertEqual(review["candidates"][0]["value"], [{"title": "Swades", "year": 2004}])
+        # A list output reaches the review as its meaning, entry count and first two entries.
+        self.assertEqual(review["candidates"][0]["first_entries"], [{"title": "Swades", "year": 2004}])
+        self.assertEqual(review["candidates"][0]["entries"], 1)
+        self.assertTrue(review["candidates"][0]["meaning"])
         self.assertNotIn("asks", review)
         self.assertEqual([s["tool"] for s in direct["trace"] if "input_tokens" in s],
                          ["agent_turn_1", "review_projection"])

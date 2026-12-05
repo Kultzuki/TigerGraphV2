@@ -13,7 +13,7 @@ from .graph import GraphError, installed_result
 from .tool_results import (DEFAULT_PAGE_SIZE, Coverage, Gap, ToolResult, extrema, field_references,
                            gap_order, pages, row_references, rows_by, source_references, vertices)
 from .trace import TraceRecorder
-from .values import OFFICE_QUALIFIER, normalized
+from .values import OFFICE_QUALIFIER, UNKNOWN, mark_measure, normalized
 
 EVENTS = "round2_events"
 MEDALS = "round2_medal_results"
@@ -25,6 +25,10 @@ QUERY_NAMES = (EVENTS, MEDALS, ATHLETES, FILMS, OFFICES)
 
 COLORS = ("gold", "silver", "bronze")
 METRIC_FIELDS = {"competitors": ("competitors",), "nations": ("nations",), "teams": ("teams", "num_teams")}
+# The winning mark (time, distance, score) of each edition, from the event record's infobox win_value.
+MARK_METRIC = "winning_mark"
+MARK_FIELD = "win_value"
+TREND_METRICS = (*METRIC_FIELDS, MARK_METRIC)
 SPORT_ALIASES = {
     "short track speed skating": ("short-track speed skating", ""),
     "long track speed skating": ("speed skating", ""),
@@ -283,6 +287,62 @@ def _measure(event: dict, metric: str, unit: str) -> tuple[dict, Gap | None]:
     return row, None if state == "reported" else Gap(event["id"], metric, state, refs)
 
 
+def _measure_mark(event: dict, unit: str) -> tuple[dict, Gap | None]:
+    """The winning mark (infobox win_value) of one event, as the source writes it, with its number
+    (clock values in seconds) under `measure`. A missing or unparseable mark is a gap."""
+    observations, values = [], {}
+    for record in event["records"]:
+        refs = [ref for ref in record["references"] if ref.get("field_key") == MARK_FIELD]
+        stated = str(record.get("winning_value") or "").strip()
+        parsed = mark_measure(stated)
+        state = "missing" if normalized(stated) in UNKNOWN else "unparsed" if parsed is None else "reported"
+        measure, reported_unit = parsed if parsed else (None, "")
+        if state == "reported" and unit and unit != reported_unit:
+            state, measure = "unit_not_reported", None
+        if state == "reported":
+            values.setdefault((measure, reported_unit), stated)
+        observations.append({"value": stated or None, "unit": reported_unit, "state": state,
+                             "references": refs or [{"doc_id": record["doc_id"]}]})
+    if len(values) == 1:
+        (measure, reported_unit), value = next(iter(values.items()))
+        state = "reported"
+        refs = row_references(obs for obs in observations if obs["state"] == state)
+    else:
+        measure, value, reported_unit = None, None, unit
+        state = "conflicting_values" if values else next(
+            (reason for reason in ("unparsed", "unit_not_reported") if any(o["state"] == reason for o in observations)),
+            "missing",
+        )
+        refs = row_references(observations)
+    row = {k: event[k] for k in ("id", "series_id", "year", "season", "sport", "event_name", "gender")}
+    row["event_label"] = event["records"][0]["source_label"]
+    row.update(metric=MARK_METRIC, value=value, measure=measure, unit=reported_unit, state=state,
+               observations=observations, references=refs)
+    return row, None if state == "reported" else Gap(event["id"], MARK_METRIC, state, refs)
+
+
+def _metric(metric: str) -> str:
+    metric = normalized(clean_text(metric, "metric"))
+    return METRIC_ALIASES.get(metric, metric)
+
+
+def _measure_any(event: dict, metric: str, unit: str) -> tuple[dict, Gap | None]:
+    return _measure_mark(event, unit) if metric == MARK_METRIC else _measure(event, metric, unit)
+
+
+def _bounds(rows: list[dict], metric: str, *, established: bool) -> dict:
+    """Extrema of measured rows, all ties kept. Winning marks compare by number (clock values in
+    seconds) and report the mark as the source writes it."""
+    if metric != MARK_METRIC:
+        return extrema(rows, key="id", value="value", established=established)
+    bounds = extrema(rows, key="id", value="measure", established=established)
+    by_id = {row["id"]: row for row in rows}
+    for endpoint in ("minimum", "maximum"):
+        if bounds[endpoint]:
+            bounds[endpoint]["value"] = by_id[bounds[endpoint]["items"][0]]["value"]
+    return bounds
+
+
 def _event_key(row: dict) -> tuple:
     return row["year"], row["season"], row["sport"], row["event_name"], row["gender"], row["id"]
 
@@ -431,20 +491,19 @@ class StructuredTools:
                                           "extrema": extrema(rows, key="group", value="count",
                                                              established=not events.coverage.truncated)})
 
-    def series_trend(self, scope: EventScope, *, metric: Literal["competitors", "nations", "teams"],
+    def series_trend(self, scope: EventScope, *, metric: Literal["competitors", "nations", "teams", "winning_mark"],
                      unit: str = "", page_size: int = DEFAULT_PAGE_SIZE) -> ToolResult:
         """Read source-specific series observations and compare like units across editions."""
-        metric = normalized(clean_text(metric, "metric"))
-        metric = METRIC_ALIASES.get(metric, metric)
-        if metric not in METRIC_FIELDS:
-            raise ValueError("metric must be competitors, nations, or teams.")
+        metric = _metric(metric)
+        if metric not in TREND_METRICS:
+            raise ValueError("metric must be competitors, nations, teams, or winning_mark.")
         if not (scope.series_id or scope.event_name):
             raise ValueError("Specify a series ID or an event name for a series trend.")
         unit = normalized(clean_text(unit, "unit"))
         events = self.events(scope, page_size=page_size)
         rows, gaps, summaries = [], list(events.coverage.gaps), []
         for event in events.rows:
-            row, gap = _measure(event, metric, unit)
+            row, gap = _measure_any(event, metric, unit)
             rows.append(row)
             if gap:
                 gaps.append(gap)
@@ -455,23 +514,22 @@ class StructuredTools:
             established = (len(groups) == 1 and not events.coverage.gaps and not events.coverage.truncated
                            and all(row["state"] == "reported" for row in members))
             summaries.append({"series_id": series_id, "extrema_by_unit": {
-                key: extrema(group, key="id", value="value", established=established)
+                key: _bounds(group, metric, established=established)
                 for key, group in sorted(groups.items())
             }})
         coverage = replace(events.coverage, scope={**events.coverage.scope, "metric": metric, "unit": unit},
                            gaps=gap_order(gaps))
         return ToolResult(rows, coverage, {**events.summary, "series": summaries})
 
-    def event_extrema(self, scope: EventScope, *, metric: Literal["competitors", "nations", "teams"],
+    def event_extrema(self, scope: EventScope, *, metric: Literal["competitors", "nations", "teams", "winning_mark"],
                       unit: str = "", page_size: int = DEFAULT_PAGE_SIZE) -> ToolResult:
-        metric = normalized(clean_text(metric, "metric"))
-        metric = METRIC_ALIASES.get(metric, metric)
-        if metric not in METRIC_FIELDS or not (scope.sport or scope.discipline or scope.event_name):
+        metric = _metric(metric)
+        if metric not in TREND_METRICS or not (scope.sport or scope.discipline or scope.event_name):
             raise ValueError("Specify a metric and the sport, discipline or event to compare.")
         events = self.events(scope, page_size=page_size)
         rows, gaps = [], list(events.coverage.gaps)
         for event in events.rows:
-            row, gap = _measure(event, metric, unit)
+            row, gap = _measure_any(event, metric, unit)
             rows.append(row)
             if gap:
                 gaps.append(gap)
@@ -486,7 +544,7 @@ class StructuredTools:
         # observation, and the fast path still declines it (coverage has gaps). A truncated scan or any
         # other gap (unparsed, conflicting, mixed units) establishes nothing.
         reported_only = metric == "nations" and all(g.reason == "missing" for g in gaps)
-        bounds = extrema(measured, key="id", value="value",
+        bounds = _bounds(measured, metric,
                          established=comparable and (not gaps or reported_only) and not events.coverage.truncated)
         return ToolResult(rows, coverage, {**events.summary, "extrema": bounds, "reported": len(measured),
                                           "omitted": len(rows) - len(measured)})

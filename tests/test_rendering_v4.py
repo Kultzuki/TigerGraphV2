@@ -326,8 +326,8 @@ class RenderedChoiceTests(unittest.TestCase):
         # Views outside the count and extremum shapes keep their native value as the rendered form.
         rendered = {"maximum", "minimum", "nations"}
         native = {view for views in DIRECT_VIEWS.values() for view in views.values()} - rendered
-        self.assertEqual(native, {"list", "count", "competitors", "groups", "series", "awards", "repeated_winners",
-                                  "athlete_counts", "film_filter", "gross_budget_ratio_max", "duration",
+        self.assertEqual(native, {"list", "count", "competitors", "groups", "series", "awards", "medallists",
+                                  "repeated_winners", "athlete_counts", "film_filter", "gross_budget_ratio_max", "duration",
                                   "predecessor", "successor", "holders"})
 
 

@@ -34,6 +34,7 @@ from .grounding import (
     states_number,
     subject_clauses,
 )
+from .values import DURATION_PART, DURATION_UNITS, clock_decimals, format_clock, leading_clock, stated_clocks, stated_durations
 
 DOC_LIST_KEYS = frozenset({"doc_ids", "supporting_doc_ids", "source_doc_ids"})
 DOC_KEYS = frozenset({"doc_id"})
@@ -568,6 +569,69 @@ def format_number(value: float) -> str:
     return str(int(value)) if float(value).is_integer() else f"{value:.6g}"
 
 
+# Ops whose result over clock operands is itself a time (a ratio of two times is a plain number).
+_CLOCK_OPS = frozenset({"difference", "min", "max", "sum", "mean"})
+# Unit words a computed time value may spell out ("11 minutes 15 seconds").
+TIME_UNIT_WORDS = frozenset(DURATION_UNITS)
+
+
+def _clock_stated(seconds: float, sources: Sequence[str]) -> bool:
+    """Whether a source states the same clock value ("1:45:01" and "1:45:01.0" are one value)."""
+    return any(abs(stated - seconds) <= 1e-6 for text in sources for stated, _ in stated_clocks(text))
+
+
+def time_matches(seconds: float, text: str, stated: str = "") -> bool:
+    """Whether a value states a computed time: as a clock ("11:15", "0:11:15"), with units
+    ("11 minutes 15 seconds", "675 seconds"), or, for min/max, as the operand's own clock text.
+    A clock or plain number is read to the precision it is written in."""
+    if stated and contains_literal(text, stated):
+        return True
+    for value, token in stated_clocks(text):
+        if abs(value - seconds) <= 0.5 * 10 ** -clock_decimals(token) + 1e-9:
+            return True
+    if any(abs(value - seconds) <= tolerance + 1e-9 for value, tolerance in stated_durations(text)):
+        return True
+    # A bare number of seconds ("22.55"), outside any clock token or spelled duration.
+    rest = DURATION_PART.sub(" ", text)
+    for _, token in stated_clocks(rest):
+        rest = rest.replace(token, " ")
+    return number_matches(seconds, rest)
+
+
+def time_text(seconds: float, stated: str = "") -> str:
+    """The forms a computed time takes, so the value's numbers ground against it: the operand's own
+    clock text (min/max), the clock, the zero-hour clock, the seconds and the spelled units."""
+    clock = format_clock(seconds)
+    total = round(abs(seconds), 6)
+    hours, rest = divmod(total, 3600)
+    minutes, secs = divmod(rest, 60)
+    units = " ".join(p for p in (f"{int(hours)} h" if hours else "", f"{int(minutes)} min" if hours or minutes else "",
+                                 f"{format_number(round(secs, 6))} s") if p)
+    forms = [stated] if stated else []
+    forms += [clock, *([f"0:{clock}"] if clock.count(":") == 1 else []), f"{format_number(total)} seconds", units]
+    return "; ".join(dict.fromkeys(forms))
+
+
+@dataclass
+class _Computed:
+    """A repeated computation: its number and, over clock values, the time it states."""
+
+    value: float
+    clock: bool = False
+    stated: str = ""  # min/max over clock values: the clock text of the chosen operand
+
+    def matches(self, text: str) -> bool:
+        return time_matches(self.value, text, self.stated) if self.clock else number_matches(self.value, text)
+
+    def shown(self) -> str:
+        if not self.clock:
+            return format_number(self.value)
+        return self.stated or f"{format_clock(self.value)} ({format_number(self.value)} seconds)"
+
+    def text(self) -> str:
+        return time_text(self.value, self.stated) if self.clock else format_number(self.value)
+
+
 @dataclass
 class ItemCheck:
     index: int
@@ -587,14 +651,20 @@ class ItemCheck:
     computation_ignored: bool = False
 
 
-def _run_computation(computation: dict[str, Any], found: Sequence[Evidence], sources: Sequence[str]) -> tuple[float | None, list[str]]:
-    """Repeat the declared computation over the supporting rows; return (result, problems)."""
+def _run_computation(computation: dict[str, Any], found: Sequence[Evidence],
+                     sources: Sequence[str]) -> tuple[_Computed | None, list[str]]:
+    """Repeat the declared computation over the supporting rows; return (result, problems).
+
+    Operands and field values that state a clock value ("1:45:01", "1:39.47") count in seconds,
+    and a difference, sum, mean, min or max over them is a time. Plain numbers count as before.
+    """
     op = str(computation.get("op") or "")
     if op not in COMPUTATION_OPS:
         return None, [f"computation op must be one of {', '.join(COMPUTATION_OPS)}"]
     rows = [e for e in found if e.is_row]
     problems: list[str] = []
     numbers: list[float] = []
+    clocks: list[tuple[float, str]] = []  # (seconds, clock text) of every clock operand
     operands = computation.get("operands")
     if op == "count":
         # Rows and code-computed list entries (oN.xK) are countable units; a summary (oN.s) is not.
@@ -602,9 +672,17 @@ def _run_computation(computation: dict[str, Any], found: Sequence[Evidence], sou
         if not units:
             return None, ["count counts the cited rows (o2.3, o2.c1) or list entries (o2.x4), one ref per "
                           "counted unit; a summary ref (o2.s) is not countable"]
-        return float(len(units)), []
+        return _Computed(float(len(units))), []
     if isinstance(operands, list) and operands:
         for operand in operands:
+            clock = leading_clock(operand) if op in _CLOCK_OPS else None
+            if clock is not None:
+                if _clock_stated(clock[0], sources) or not check_numeric_grounding(clock[1], "", sources, strict=True):
+                    numbers.append(clock[0])
+                    clocks.append(clock)
+                else:
+                    problems.append(f"operand {operand!r} is not stated in the supporting rows")
+                continue
             number = _as_number(operand)
             if number is None or check_numeric_grounding(str(operand), "", sources, strict=True):
                 problems.append(f"operand {operand!r} is not stated in the supporting rows")
@@ -613,7 +691,13 @@ def _run_computation(computation: dict[str, Any], found: Sequence[Evidence], sou
     elif computation.get("field"):
         name = str(computation["field"])
         for e in rows:
-            number = _as_number(_field(e.element, name))
+            value = _field(e.element, name)
+            clock = leading_clock(value) if op in _CLOCK_OPS else None
+            if clock is not None:
+                numbers.append(clock[0])
+                clocks.append(clock)
+                continue
+            number = _as_number(value)
             if number is None:
                 problems.append(f"row {e.ref} has no numeric `{name}`")
             else:
@@ -623,7 +707,12 @@ def _run_computation(computation: dict[str, Any], found: Sequence[Evidence], sou
     if problems:
         return None, problems
     result = compute(op, numbers, len(rows))
-    return result, ([] if result is not None else [f"code could not compute {op} from the supporting rows"])
+    if result is None:
+        return None, [f"code could not compute {op} from the supporting rows"]
+    if not clocks:
+        return _Computed(result), []
+    stated = next((text for seconds, text in clocks if seconds == result), "") if op in ("min", "max") else ""
+    return _Computed(result, clock=True, stated=stated), []
 
 
 _CLAIM_STATED = ("value_text", "topic_key", "population_scope", "published_at", "observed_at", "effective_from",
@@ -803,6 +892,7 @@ def check_item(index: int, item: dict[str, Any], registry: EvidenceRegistry, que
     if found and value_text.strip():
         numbers = check_numeric_grounding(value_text, question, sources, strict=True)
         computation = item.get("computation")
+        timed = False  # the value is a time code computed over clock values
         if isinstance(computation, dict) and computation.get("op") and isinstance(value, (list, dict)):
             # A computation derives one number; a list or dict value is checked against its support.
             check.computation_ignored = True
@@ -811,11 +901,12 @@ def check_item(index: int, item: dict[str, Any], registry: EvidenceRegistry, que
             result, problems = _run_computation(computation, found, sources)
             if problems:
                 reasons.extend(problems)
-            elif result is not None and not number_matches(result, value_text):
-                reasons.append(f"{computation['op']} over the supporting rows is {format_number(result)}, "
+            elif result is not None and not result.matches(value_text):
+                reasons.append(f"{computation['op']} over the supporting rows is {result.shown()}, "
                                "not what `value` states")
             elif result is not None:
-                check.computed = format_number(result)
+                timed = result.clock
+                check.computed = result.text()
                 numbers = check_numeric_grounding(value_text, question, [*sources, check.computed], strict=True)
                 if numbers:
                     reasons.append(f"numbers {numbers} are neither in the supporting rows nor the computed result")
@@ -834,7 +925,10 @@ def check_item(index: int, item: dict[str, Any], registry: EvidenceRegistry, que
             # Facts and affirmations must use the rows' words. A denial or an explanation may also use
             # the question's words and reasoning words: it relates the rows to what is asked.
             relating = item.get("kind") == "verdict" and not _affirms(value)
-            allowed = {*REASONING_WORDS, *content_words(question)} if relating else ()
+            allowed = {*REASONING_WORDS, *content_words(question)} if relating else set()
+            if timed:
+                # A computed time may spell its units ("11 minutes 15 seconds").
+                allowed |= TIME_UNIT_WORDS
             words = check_word_grounding(value, sources, allowed)
             if words:
                 reasons.append(f"words {words} are not stated by the supporting rows (state only what they say)")
