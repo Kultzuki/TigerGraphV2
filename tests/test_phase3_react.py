@@ -1271,7 +1271,7 @@ class ReActAgentTests(unittest.TestCase):
         self.assertEqual(rows[0]["answer"], 195)
         self.assertEqual(rows[0]["input_tokens"], 130)
         self.assertEqual(rows[0]["output_tokens"], 40)
-        self.assertEqual(manifest["agent"], "v3_react")
+        self.assertEqual(manifest["agent"], "v4_react_composer")
         direct = rows[1]
         self.assertEqual((direct["status"], direct["answer"], direct["citations"]),
                          ("answered", [{"title": "Swades", "year": 2004}], ["Q1759650"]))

@@ -94,7 +94,7 @@ def run_questions(settings, questions: Path, answers: Path):
             "model": cfg.model, "seed": cfg.seed, "provider": "chat_completions",
             "model_host": urlsplit(cfg.url).hostname, "temperature": cfg.temperature,
             "reasoning_effort": cfg.reasoning_effort or None, "thinking_param": cfg.thinking_param,
-            "agent": "v3_react",
+            "agent": "v4_react_composer",
             "session_affinity": cfg.session_affinity, "session_id": session_id,
             "rate_limits": {"rpm": cfg.rpm, "tpm": cfg.tpm,
                             "observed_limit_requests": None, "observed_limit_tokens": None,

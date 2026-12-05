@@ -1,10 +1,8 @@
-"""Compose the answer after turn 1 from the observations, instead of a second ReAct turn.
-
-One forced submit_answer call sees a short static prompt and the question's shown observations, with
-no retrieval tool schemas and no conversation history. It is validated like any submission and
-retried once with the reasons; when it asks for more evidence (`needs`) or still fails, the ReAct
-loop continues from turn 2 with its own messages unchanged. When the only obstacle is that
-not_in_corpus needs a corpus-wide search, code runs that one search and composes once more instead.
+"""Answer composer: after the first retrieval turn, one call writes submit_answer from the shown
+observations (no retrieval tool schemas, compact evidence), with one retry on a validation failure.
+Only a fully established answer is settled here; a partial or not_in_corpus result, `needs`, a second
+rejection, or a narrow not_in_corpus refusal hands the question back to the ReAct loop with its
+messages unchanged. The code-run absence check exists but is switched off (ABSENCE_CHECK_ENABLED).
 """
 
 from __future__ import annotations

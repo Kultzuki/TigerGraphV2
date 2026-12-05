@@ -427,3 +427,24 @@ n/m: not measured.
 - **Baseten keys 3–5:** untouched, $1 each.
 - **Phases 4–5 together:** about $1.75 of Baseten.
 - **Gemini:** about $11.3 of $30.
+
+## Phase 6: token compaction
+
+Status: **done (small gain).**
+
+- **Measured:**
+  - The tool schemas are 8,867 characters, about 2.2k tokens, on every agent turn.
+  - Passage text is 45% of observation size. Excerpt budgets were left unchanged, because
+    indirect-evidence answers depend on them.
+- **Change:** arguments that no model call used across about 2,100 v4 answers are no longer
+  advertised in the schemas (`UNADVERTISED_ARGS` in `tool_schemas.py`), though code still accepts
+  them. The schemas went from 8,867 to 8,257 characters.
+- **dev_quick:** 21.7k tokens per question against 23.0k (−5%), F1 94.5 against 97.0. The questions
+  that moved (dev-011, 012, 062, dev2-015) flipped both ways in earlier runs of unchanged code, so
+  this is noise.
+- **Also:** the manifest's agent label is now `v4_react_composer`; the composer docstring and the
+  `.env.example` comments match the code (the official DeepSeek alternative needs
+  `ROUND2_THINKING_PARAM=thinking`).
+- **Docs:** the README is rewritten for v4, and CHANGELOG has a V4.0 section. The Results table has
+  `TBD` cells for the final runs.
+- **Spend:** key 2 has about $0.26 used for this run, so about $0.51 is left.

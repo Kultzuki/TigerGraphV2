@@ -284,13 +284,38 @@ TIME_POLICY_TOOL: dict[str, Any] = _tool_def(
     required=["mode", "at"],
 )
 
-ALL_TOOLS: list[dict[str, Any]] = [*TIGERGRAPH_TOOLS, TIME_POLICY_TOOL, SUBMIT_ANSWER_TOOL]
 TIGERGRAPH_TOOL_NAMES: frozenset[str] = frozenset(t["function"]["name"] for t in TIGERGRAPH_TOOLS)
+# Every argument the tools accept (also from scripted and older callers), before pruning the schema.
 _TOOL_ALLOWED_KEYS: dict[str, frozenset[str]] = {
     t["function"]["name"]: frozenset(t["function"]["parameters"]["properties"])
     | ({"direct_view", "asks"} if "outputs" in t["function"]["parameters"]["properties"] else set())
     for t in TIGERGRAPH_TOOLS
 }
+# Arguments no model call used across about 2,100 v4 answers (public, dev and holdout runs). They stay
+# accepted but are not advertised, which shortens every request that carries the tool schemas.
+UNADVERTISED_ARGS: dict[str, frozenset[str]] = {
+    "olympic_events": frozenset({"year_from", "year_to", "event_id", "source_doc_id", "synthetic"}),
+    "olympic_medals": frozenset({"discipline", "event_class", "synthetic"}),
+    "athlete_results": frozenset({"year_from", "year_to", "discipline", "event_class", "synthetic"}),
+    "films": frozenset({"person_id"}),
+    "office_succession": frozenset({"office_id"}),
+    "get_claim_ledger": frozenset({"expand_cluster"}),
+    "hipporag_search": frozenset({"match", "rerank"}),
+    "inspect_tables": frozenset({"exclude_contains"}),
+}
+
+
+def _advertised(tool: dict[str, Any]) -> dict[str, Any]:
+    hidden = UNADVERTISED_ARGS.get(tool["function"]["name"], frozenset())
+    if not hidden:
+        return tool
+    params = tool["function"]["parameters"]
+    props = {k: v for k, v in params["properties"].items() if k not in hidden}
+    return {**tool, "function": {**tool["function"], "parameters": {**params, "properties": props}}}
+
+
+TIGERGRAPH_TOOLS = [_advertised(t) for t in TIGERGRAPH_TOOLS]
+ALL_TOOLS: list[dict[str, Any]] = [*TIGERGRAPH_TOOLS, TIME_POLICY_TOOL, SUBMIT_ANSWER_TOOL]
 
 
 def _reject_unknown_keys(name: str, raw_args: dict[str, Any]) -> None:

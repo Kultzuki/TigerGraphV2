@@ -3,6 +3,81 @@
 Each submission tag names the code that produced its answer files. Numbers are from the runs
 recorded under `outputs/` at the time (public accuracy is our own measurement).
 
+## V4.0 (round2-submission-v4.0)
+
+Provider, evaluation and answer-composition release. The runtime model is DeepSeek V4.1 Flash
+1017 on Baseten (the weights official DeepSeek serves as `deepseek-flash`); after turn 1, one
+composer call writes the answer from the rows already fetched, and the ReAct loop runs only when
+that answer is not fully established. Every change was decided by an independent Gemini judge on
+public 50 and a new dev set. The graph data is unchanged since v3.7. Measurements per phase are in
+`V4_PROGRESS.md`; final results: see "Results" in `README.md`.
+
+- **Phase 0: provider, rate limiter, judge.**
+  - Runtime `deepseek-ai/DeepSeek-V4.1-Flash-1017-Fast` on `inference.baseten.co`. With thinking
+    off the client sends `reasoning_effort: "none"` (Baseten reasons by default) and still rejects
+    any reasoning in a response. Prices $0.60 / $0.014 / $2.40 per million input / cached / output
+    tokens.
+  - One `x-session-affinity` UUID per run (`ROUND2_SESSION_AFFINITY=run`) so Baseten can reuse the
+    prompt cache; the manifest reports `cache_hit_rate_pct`.
+  - New `src/round2/ratelimit.py`: client-side requests and tokens per minute (`ROUND2_RPM=110`,
+    `ROUND2_TPM=2000000`), lowered by the `x-ratelimit-*` headers. Pacing between questions runs
+    before the latency clock (`pacing_wait_ms`); a wait inside a question is a `rate_limit_wait`
+    step.
+  - Every LLM step records `served_model`, `system_fingerprint` and the rate-limit headers. HTTP
+    402 stops the run without retrying. `Model.ask` takes `max_tokens`.
+  - Independent judge (`evaluation/judge_settings.py`): `judge_public.py` and `paired_public.py`
+    read the `ROUND2_JUDGE_*` keys (Gemini 4 Neon by default), never the runtime model, and cache
+    verdicts in `evaluation/.judge_cache.jsonl`. `scripts/probe_provider.py` probes reasoning,
+    strict tools, JSON schema, caching, seed and limits.
+- **Phase 1: evaluation harness.** Dev set v2 (`tests/fixtures/dev_v2*.jsonl`): 120 questions,
+  the 55 v3 dev questions plus 65 written from corpus documents by `evaluation/dev_author.py`,
+  each fact backed by a verbatim quote code found in its document and no 6-word span shared with a
+  public question; splits tune 80, holdout 40 (all new) and quick 41. `evaluation/scorecard.py`
+  reports judge F1, status confusion, `not_in_corpus` precision and recall, citations, tokens by
+  step, calls, cache hits, latency and path rates. Compliance tests fail on public-question spans
+  or public gold names in runtime sources, and on dev fixtures that overlap the public questions.
+- **Phase 2: refactor, no behaviour change.** `react_agent.py` split into `ledger.py`,
+  `executor.py`, `projection.py` and `validator.py`. New `evaluation/replay.py` records model
+  responses and replays them through changed code; the refactor replayed with 0 request misses and
+  0 differing answers or traces.
+- **Phase 3: composer, qualifiers, rendering.**
+  - New `composer.py`: after turn 1, one forced `submit_answer` call with no retrieval tool
+    schemas writes the answer from the shown observations (capped at 48,000 characters, the first
+    observation always whole), retried once on rejection. It settles only fully established
+    answers; `partial`, `not_in_corpus`, `needs` or a second rejection return to the ReAct loop
+    with its messages unchanged.
+  - New `prompts.py`: repeated outputs (one output may answer several asks), individual-medal
+    careers, premises as context, complete lists instead of counts, qualifiers, one item per
+    reason in "why" answers.
+  - Qualifiers: a context item's `qualifies` index attaches it to an asked item, and code renders
+    validated qualifiers after the value (in the explanation for list answers). Premise demotion:
+    an asked number the question already states becomes context. An unattached failing context
+    item is dropped instead of rejecting the submission. A count computation on a list value is
+    ignored.
+  - Readable fast-path values ("Japan (JPN): 8 golds"); film money filters show their figures.
+  - Refs, hex ids and snake_case names are stripped from the model's explanation before its
+    sentences are checked.
+- **Phase 4: token reduction, reduced scope.** Repair rounds (a targeted retrieval turn after a
+  composition that cannot settle, then another composition) were built and measured on dev_quick:
+  +5% tokens and no accuracy gain, so they are off (`MAX_REPAIRS = 0`); the code and its test stay.
+  The code-run absence check is also off (`ABSENCE_CHECK_ENABLED = False`). The typed multi-step
+  planner from the plan was not built.
+- **Phase 5: accuracy.**
+  - Clock times are numbers in computations (`h:mm:ss`, `m:ss.ff`, unit forms): difference, min,
+    max, sum and mean over times; unit words allowed for computed times only.
+  - New `medallists` output (every podium place, optional colour) and `winning_mark` metric for
+    trends and extrema (marks compared by number, gaps for missing or unparseable marks, ties
+    kept). Output meanings in the `olympic_medals` schema.
+  - `review_projection` sees each output's meaning and short lists whole, and names for each
+    request the `attribute` asked and the output `field` that states it; code checks the field
+    exists in the output's entries, so a list of names no longer answers a score or a reason.
+- **Phase 6: unadvertised arguments.** Arguments no model call used across about 2,100 v4 answers
+  are left out of the tool schemas the model sees but still accepted by code (`UNADVERTISED_ARGS`
+  in `tool_schemas.py`). The 11 schemas shrink from 8,867 to 8,257 characters as compact JSON.
+- **Tests:** 199 → 371 offline tests.
+- **New trace steps:** `compose` (LLM), `compose_rejected`, `escalate_react`, `rate_limit_wait`;
+  LLM steps carry `served_model`.
+
 ## V3.8 (uncommitted; tag pending)
 
 Model switch and answer-rendering release: the runtime model is Google Gemini 4 Neon, code
