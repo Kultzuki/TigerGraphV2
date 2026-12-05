@@ -1202,7 +1202,7 @@ class ReActAgentTests(unittest.TestCase):
                         "tool_calls": [{"id": "r1", "type": "function", "function": {
                             "name": "review_projection", "arguments": json.dumps({"requirements": [
                                 {"request": "films titled Swades released from 2000 with years",
-                                 "output": "film_filter"}]}),
+                                 "attribute": "", "output": "film_filter", "field": ""}]}),
                         }}],
                     }}],
                 }
@@ -1763,7 +1763,7 @@ class AgentLoopTuningTests(unittest.TestCase):
             _turn(_tool_call("good", "films", good)),
         ], structured=structured)
         model.ask = MagicMock(return_value={"requirements": [
-            {"request": "films directed by Ron Howard released by 1994", "output": "film_filter"}]})
+            {"request": "films directed by Ron Howard released by 1994", "attribute": "", "output": "film_filter", "field": ""}]})
         ans = agent.answer("Which films directed by Ron Howard were released by 1994?")
         self.assertEqual(model.chat_turn.call_count, 2)
         self.assertEqual(model.ask.call_count, 1)

@@ -279,8 +279,8 @@ class RepeatedOutputTests(unittest.TestCase):
                             composer=composer)
         call = ("olympic_medals", {"mode": "counts", "sport": "rowing", "outputs": outputs,
                                    "asks": ["nation with the most medals", "how many medals it won"]})
-        review = {"requirements": [{"request": "which nation won the most", "output": "maximum"},
-                                   {"request": "how many it won", "output": "maximum"}]}
+        review = {"requirements": [{"request": "which nation won the most", "attribute": "", "output": "maximum", "field": ""},
+                                   {"request": "how many it won", "attribute": "", "output": "maximum", "field": ""}]}
         model = ScriptedModel(trace, cfg, [call], reviews=[review])
         structured = MagicMock()
         structured.medal_counts.side_effect = lambda **_: trace.graph_call(

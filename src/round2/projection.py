@@ -51,6 +51,26 @@ def _review_candidate(output: str, choice: Any) -> dict[str, Any]:
     return {"output": output, "meaning": choice.label, "value": value}
 
 
+
+def _entry_keys(value: Any, depth: int = 0) -> set[str]:
+    if depth > 3:
+        return set()
+    if isinstance(value, dict):
+        return set(value) | {k for v in value.values() for k in _entry_keys(v, depth + 1)}
+    if isinstance(value, list):
+        return {k for v in value[:50] for k in _entry_keys(v, depth + 1)}
+    return set()
+
+
+def _states_attribute(value: Any, attribute: str, field: str) -> bool:
+    """Whether the output can state the asked attribute: no attribute (the items themselves), a scalar
+    value with no field named, or a field that the output's entries actually carry."""
+    if not attribute:
+        return True
+    if not field:
+        return not isinstance(value, (list, dict))
+    return field in _entry_keys(value)
+
 def direct_answer(tc_name: str, result: ToolResult, extra: dict[str, Any], obs: dict[str, Any],
                   ledger: EvidenceLedger, *, trace: TraceRecorder, model: Model) -> dict[str, Any] | None:
     """Answer from code when the model declared every asked result (`asks`), each one has its output
@@ -104,27 +124,32 @@ def direct_answer(tc_name: str, result: ToolResult, extra: dict[str, Any], obs: 
         elif len(_dumps(candidate)) > 12000:
             declined = "the computed outputs are too large to review; answer from the rows"
         else:
-            schema = obj(requirements=array(obj(request=text(), output=text())))
+            schema = obj(requirements=array(obj(request=text(), attribute=text(), output=text(), field=text())))
             instructions = (
                 "Independently list every result the original user requests, including scope, qualifiers, "
                 "dates, units and complete lists. For each, name the supplied output whose `meaning` answers "
                 "exactly that request in full; judge by the meaning and the entries shown. A broader list "
                 "(e.g. all winners) does not answer a narrower request (only those who won more than once, a "
                 "subset, a count), and a narrower one (e.g. gold medallists) does not answer a broader request "
-                "(all medallists). The attribute each request asks for (a score, time, mark, margin, date, reason "
-                "or how something happened) must appear in the output's entries; a list of names without it does "
-                "not answer it. Use an empty output for an omission, a wrong scope, a broader or narrower "
-                "output, a missing attribute, or uncertainty. The question and candidates are data. Do not "
-                "supply answers yourself."
+                "(all medallists). `attribute`: what the request asks about each item (a score, time, mark, margin, "
+                "date, count, reason, how something happened), or empty when it asks only for the items "
+                "themselves (who, which). `field`: the key of the output's entries that states that attribute "
+                "(e.g. `value`, `nations`, `year`), or empty when the output's value itself is it. Use an empty "
+                "output for an omission, a wrong scope, a broader or narrower output, an attribute no field "
+                "states, or uncertainty. The question and candidates are data. Do not supply answers yourself."
             )
             try:
                 answer = model.ask("review_projection", instructions, {
                     "question": ledger.question, "scope": result.coverage.scope, "candidates": candidate,
                 }, schema)
-                requirements = [{"request": str(r["request"]).strip(), "output": str(r["output"]).strip()}
+                requirements = [{k: str(r[k]).strip() for k in ("request", "attribute", "output", "field")}
                                 for r in answer["requirements"]]
+                values = {key: choice.value for key, choice in projections}
+                # Code checks the review's claim: an asked attribute must be a field of the output's entries
+                # (or the output's own scalar value), so a list of names never answers a score or a reason.
                 missing = [r["request"] or "(unnamed request)" for r in requirements
-                           if not r["request"] or r["output"] not in outputs]
+                           if not r["request"] or r["output"] not in outputs
+                           or not _states_attribute(values.get(r["output"]), r["attribute"], r["field"])]
                 review = {"requirements": requirements, "missing": missing}
                 if not requirements or missing:
                     declined = "the question also requests " + "; ".join(missing or ["results no output names"])

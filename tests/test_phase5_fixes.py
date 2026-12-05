@@ -333,7 +333,7 @@ class FakeModel:
     def ask(self, name, instructions, data, schema, check=None, **_):
         self.calls += 1
         self.requests.append((name, instructions, data))
-        return {"requirements": [{"request": "the asked result", "output": self.output}]}
+        return {"requirements": [{"request": "the asked result", "attribute": "", "output": self.output, "field": ""}]}
 
 
 class ReviewPayloadTests(unittest.TestCase):
@@ -371,3 +371,15 @@ class ReviewPayloadTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AttributeCheckTests(unittest.TestCase):
+    def test_states_attribute(self):
+        from round2.projection import _states_attribute
+        medallists = [{"year": 2012, "event": "Men's 73 kg", "medal": "gold", "recipients": ["A"], "noc": "RUS"}]
+        self.assertTrue(_states_attribute(medallists, "", ""))            # who won: the items themselves
+        self.assertFalse(_states_attribute(medallists, "score", ""))      # a list cannot be a score
+        self.assertFalse(_states_attribute(medallists, "score", "score"))  # no such field in the entries
+        self.assertTrue(_states_attribute(medallists, "year", "year"))
+        self.assertTrue(_states_attribute({"items": ["JPN"], "value": 8}, "count", "value"))
+        self.assertTrue(_states_attribute(42, "count", ""))

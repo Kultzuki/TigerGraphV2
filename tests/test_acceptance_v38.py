@@ -398,8 +398,8 @@ class CoverageReviewTests(Harness):
             fact("Venue of each", [{"event": "Coastal relay", "venue": "River Hall"},
                                    {"event": "River sprint", "venue": "Lake Dock"}], ["o1.1", "o1.2"]),
         ])
-        review = {"requirements": [{"request": "number of rowing events", "output": "count"},
-                                   {"request": "venue where each event was held", "output": ""}]}
+        review = {"requirements": [{"request": "number of rowing events", "attribute": "", "output": "count", "field": ""},
+                                   {"request": "venue where each event was held", "attribute": "", "output": "", "field": ""}]}
         agent = self.agent(graph, [plan, answer], reviews=[review])
         ans = agent.answer(ROWING_Q)
         projection, = self.steps(ans, "direct_projection")
@@ -422,7 +422,7 @@ class CoverageReviewTests(Harness):
     def test_a_count_only_question_keeps_the_deterministic_answer(self):
         graph = FixtureGraph(events=EVENTS)
         plan = call("olympic_events", mode="list", sport="rowing", outputs=["count"], asks=["number of rowing events"])
-        review = {"requirements": [{"request": "number of rowing events", "output": "count"}]}
+        review = {"requirements": [{"request": "number of rowing events", "attribute": "", "output": "count", "field": ""}]}
         agent = self.agent(graph, [plan], reviews=[review])
         ans = agent.answer("How many rowing events were held?")
         self.assertEqual((ans["status"], ans["answer"], ans["citations"]), ("answered", 2, ["doc-0", "doc-1"]))
