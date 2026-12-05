@@ -103,10 +103,10 @@ export function MetricsStrip({ site }: { site: Site }) {
     { label: "Status correct", value: num(quality?.status_correct) ? `${quality.status_correct}` : "—", unit: of, hint: "answered · partial · not_in_corpus, public set" },
     { label: "Citation recall", value: fixed(quality?.citation_recall, 2), hint: `precision ${fixed(quality?.citation_precision, 2)} against the gold documents, public set` },
     {
-      label: "Dev accuracy",
+      label: site.dev?.label ? `${site.dev.label.replace(/\s*\(\d+\)$/, "")} F1` : "Dev accuracy",
       value: fixed(site.dev?.accuracy_pct, 1),
       unit: num(site.dev?.accuracy_pct) ? "%" : undefined,
-      hint: `${num(site.dev?.questions) ? `${site.dev.questions} questions` : "Questions"} written from the corpus, none from the public set`,
+      hint: `${site.dev?.label ?? "Dev"}: ${num(site.dev?.questions) ? `${site.dev.questions} questions` : "questions"} written from the corpus, none from the public set${num(site.dev?.status_correct) ? ` · status correct ${site.dev.status_correct}` : ""}`,
     },
     { label: "Used TigerGraph", value: num(pub?.answers_with_tigergraph_step) ? `${pub.answers_with_tigergraph_step}` : "—", unit: of, hint: "public answers with at least one installed-query step" },
     { label: "Tokens / q", value: num(pub?.tokens_per_question_avg) ? compact(pub.tokens_per_question_avg) : "—", hint: `${int(pub?.tokens_per_question_avg)} input + output, public set` },

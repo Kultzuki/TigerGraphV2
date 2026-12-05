@@ -4,7 +4,9 @@
 //   supported=true             validated, established, and backed by the cited rows
 //   kind="context"             background the model gave, validated but not a requested item
 //   otherwise                  validated but not established (the corpus does not state it)
-import type { TraceStep } from "../lib/types";
+// v4 steps may carry qualifiers: context items the validator attached to the fact they qualify,
+// each with its value and documents; they render under their fact.
+import type { Qualifier, TraceStep } from "../lib/types";
 import { Value } from "./AnswerBody";
 
 export type FactState = "supported" | "not_established" | "failed" | "context";
@@ -19,6 +21,7 @@ export interface FactRow {
   computation: string | null;
   state: FactState;
   reason?: string;
+  qualifiers: Qualifier[];
 }
 
 function computationText(value: unknown): string | null {
@@ -51,6 +54,9 @@ export function factsOf(trace: TraceStep[]): FactRow[] {
         computation: computationText(s.computation),
         state,
         reason: typeof s.reason === "string" && s.reason.trim() ? s.reason.trim() : undefined,
+        qualifiers: (Array.isArray(s.qualifiers) ? s.qualifiers : [])
+          .filter((q): q is Qualifier => !!q && typeof q === "object" && typeof q.item === "string")
+          .map((q) => ({ item: q.item, value: q.value, citations: Array.isArray(q.citations) ? q.citations.map(String) : [] })),
       };
     });
 }
@@ -101,6 +107,32 @@ export function Facts({ facts, explanation, titleOf, onCitation, onTrace }: Prop
               <div className="fact-value">
                 <Value value={f.value} depth={1} />
               </div>
+              {f.qualifiers.length > 0 && (
+                <ul className="fact-qualifiers" aria-label="Qualifiers of this fact">
+                  {f.qualifiers.map((q, i) => (
+                    <li key={i} className="fact-qualifier">
+                      <span className="fact-qualifier-item">{q.item}</span>
+                      {q.value !== undefined && q.value !== null && (
+                        <span className="fact-qualifier-value">
+                          <Value value={q.value} depth={2} />
+                        </span>
+                      )}
+                      {(q.citations ?? []).map((doc) => (
+                        <button
+                          key={doc}
+                          type="button"
+                          className="fact-doc"
+                          title={titleOf(doc)}
+                          aria-label={`Show document ${doc}: ${titleOf(doc)}`}
+                          onClick={() => onCitation?.(doc)}
+                        >
+                          <span className="mono">{doc}</span>
+                        </button>
+                      ))}
+                    </li>
+                  ))}
+                </ul>
+              )}
               <div className="fact-sources">
                 <span className="fact-sources-label">Sources</span>
                 {f.citations.map((doc) => (

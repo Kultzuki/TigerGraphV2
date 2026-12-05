@@ -16,6 +16,10 @@ export interface TraceStep {
   input_tokens?: number;
   output_tokens?: number;
   cache_hit_tokens?: number;
+  /** v4 LLM steps: the model id the provider reports, reasoning tokens and rate-limit headers. */
+  served_model?: string;
+  reasoning_tokens?: number;
+  ratelimit?: Record<string, number>;
   tool_name?: string;
   arguments?: Record<string, unknown>;
   cached?: boolean;
@@ -34,7 +38,15 @@ export interface TraceStep {
   supported?: boolean;
   complete?: boolean;
   citations?: string[] | number;
+  /** v4 verified_fact: context items attached to the fact they qualify. */
+  qualifiers?: Qualifier[];
   [key: string]: unknown;
+}
+
+export interface Qualifier {
+  item: string;
+  value?: unknown;
+  citations?: string[];
 }
 
 export interface Gold {
@@ -83,6 +95,18 @@ export interface AnswerLine {
 
 export interface RunMeta {
   model?: string;
+  /** Display name, e.g. "DeepSeek V4.1 Flash 1017 Fast on Baseten". */
+  model_label?: string | null;
+  model_host?: string;
+  agent?: string;
+  /** Display name of the split, e.g. "Dev holdout (40)". */
+  label?: string;
+  session_affinity?: string;
+  rate_limits?: Record<string, number>;
+  served_models?: Record<string, number>;
+  pacing_wait_ms?: number;
+  rate_limit_wait_ms?: number;
+  cache_hit_tokens?: number;
   graph?: string;
   seed?: number;
   source_commit?: string;
@@ -123,6 +147,31 @@ export interface SplitMetrics {
   cost_usd_total: number;
 }
 
+/** One pipeline of submission/round2/pipelines/summary.json (same keys). */
+export interface PipelineMetrics {
+  questions: number;
+  accuracy_pct: number;
+  status_correct: number;
+  citation_precision: number;
+  citation_recall: number;
+  tokens_per_question_avg: number;
+  llm_calls_per_question_avg: number;
+  latency_ms_p50: number;
+  latency_ms_p95: number;
+  cost_usd_total: number;
+  /** "baseline_rag", "baseline_graphrag" or the submitted agent, e.g. "v4_react_composer". */
+  agent: string;
+  source_sha256?: string;
+}
+
+/** RAG, GraphRAG and Agentic GraphRAG on the public 50, keyed by the summary.json names, in file order. */
+export interface Pipelines {
+  source: string;
+  /** summary.json's `_method`. */
+  note: string | null;
+  results: Record<string, PipelineMetrics>;
+}
+
 export interface Example {
   qid: string;
   split: Split;
@@ -134,8 +183,13 @@ export interface Site {
   name: string;
   repo: string;
   tag: string;
+  version?: string;
   commit: string | null;
   model: string | null;
+  model_label?: string | null;
+  model_host?: string | null;
+  agent?: string | null;
+  judge_model?: string | null;
   graph: {
     name: string;
     engine: string;
@@ -155,7 +209,9 @@ export interface Site {
     citation_recall: number;
   };
   dev: {
+    label?: string;
     questions: number;
+    fully_correct?: number;
     accuracy_pct: number;
     status_correct: number;
     citation_recall_pct: number;
@@ -165,6 +221,8 @@ export interface Site {
     cost_usd_total: number;
   };
   accuracy_method: string;
+  /** Absent in exports made before the baselines existed. */
+  pipelines?: Pipelines | null;
   runs: Partial<Record<Split, number>>;
   examples: { label: string; items: Example[] }[];
 }

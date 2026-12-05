@@ -1,0 +1,66 @@
+{
+  "answers": "/Users/gifty/Coding/TigerGraph/outputs/baselines/graphrag_public.jsonl",
+  "archived_answers": "/Users/gifty/Coding/TigerGraph/outputs/baselines/graphrag_public-run-9dilir55/answers.jsonl",
+  "request_log": "/Users/gifty/Coding/TigerGraph/outputs/baselines/graphrag_public-run-9dilir55/tigergraph.requests.jsonl",
+  "metadata": "/Users/gifty/Coding/TigerGraph/outputs/baselines/graphrag_public-run-9dilir55/run.json",
+  "source_sha256": "c943e06c67c0fe7193dc55c95d907e6fd61f15a6fd1c92679a84b950332c4f9a",
+  "source_commit": null,
+  "questions_file": "/Users/gifty/Coding/TigerGraph/hackathon-resources-round2/questions_public.jsonl",
+  "graph": "Round2V3",
+  "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017-Fast",
+  "seed": 2028,
+  "provider": "chat_completions",
+  "model_host": "inference.baseten.co",
+  "temperature": 0.0,
+  "reasoning_effort": "none",
+  "thinking_param": "reasoning_effort",
+  "agent": "baseline_graphrag",
+  "session_affinity": "run",
+  "session_id": "b1207d50cd1547bf9c87ee79135729bb",
+  "rate_limits": {
+    "rpm": 110,
+    "tpm": 2000000,
+    "observed_limit_requests": 120,
+    "observed_limit_tokens": 2097154,
+    "observed_min_remaining_requests": 59,
+    "observed_min_remaining_tokens": 2093647
+  },
+  "served_models": {
+    "deepseek-ai/DeepSeek-V4.1-Flash-1017-Fast": 50
+  },
+  "pacing_wait_ms": 0,
+  "rate_limit_wait_ms": 0,
+  "thinking": false,
+  "followups": true,
+  "passage_rank": "diverse",
+  "limits": {
+    "agent_turns": 7,
+    "model_calls": 20,
+    "tool_calls": 20,
+    "graph_calls": 40,
+    "model_retries": 3,
+    "timeout_s": 60
+  },
+  "started_at": "2026-12-05T11:43:55.173354+00:00",
+  "questions": 50,
+  "statuses": {
+    "not_in_corpus": 12,
+    "partial": 9,
+    "answered": 29
+  },
+  "input_tokens": 121414,
+  "cache_hit_tokens": 12800,
+  "cache_miss_tokens": 108614,
+  "cache_hit_rate_pct": 10.54,
+  "output_tokens": 13526,
+  "pricing_usd_per_m": {
+    "input": 0.6,
+    "cache_hit": 0.014,
+    "output": 2.4
+  },
+  "estimated_cost_usd": 0.09781,
+  "model_calls": 50,
+  "graph_calls": 76,
+  "state": "complete",
+  "elapsed_ms": 95657
+}

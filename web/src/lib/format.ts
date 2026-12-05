@@ -43,6 +43,10 @@ export interface TraceSummary {
   /** The turn-1 fast path: whether code answered, why it declined, and whether a model review ran. */
   fastPath: { passed: boolean; declined: string | null; reviewed: boolean } | null;
   graphCacheHits: number;
+  /** v4 composer: rejected compose attempts and hand-backs to the agent loop. */
+  composeRejections: number;
+  escalations: string[];
+  servedModels: Set<string>;
 }
 
 export interface TimePolicy {
@@ -53,7 +57,7 @@ export interface TimePolicy {
 
 export const isLLM = (s: TraceStep) => typeof s.input_tokens === "number";
 
-// ---- v3.7 step helpers. Every field is optional: older runs lack these steps entirely and newer
+// ---- v3.7 and v4 step helpers. Every field is optional: older runs lack these steps entirely and newer
 // ones may add fields, so each reader falls back instead of assuming a shape.
 
 const strings = (value: unknown): string[] =>
@@ -80,6 +84,9 @@ export interface ValidationItem {
   kind?: string;
   ok: boolean;
   reasons: string[];
+  /** v4: index of the asked item this context item qualifies, and whether its computation was ignored. */
+  qualifies?: number;
+  computationIgnored?: boolean;
 }
 
 export function validationItems(step: TraceStep): ValidationItem[] {
@@ -89,6 +96,8 @@ export function validationItems(step: TraceStep): ValidationItem[] {
     kind: typeof i.kind === "string" ? i.kind : undefined,
     ok: i.ok === true,
     reasons: strings(i.reasons),
+    qualifies: typeof i.qualifies === "number" ? i.qualifies : undefined,
+    computationIgnored: i.computation_ignored === true,
   }));
 }
 
@@ -103,6 +112,41 @@ export function droppedItems(step: TraceStep): string[] {
 export function droppedSentences(step: TraceStep): string[] {
   return firstList(step, ["explanation_dropped", "dropped_sentences", "dropped_explanation_sentences", "dropped_explanation"]) ?? [];
 }
+
+/** v4 validate_answer notes: premises demoted to context, ignored qualifier links, dropped context items. */
+export function validatorNotes(step: TraceStep): { label: string; items: string[] }[] {
+  const withReason = (value: unknown): string[] =>
+    Array.isArray(value)
+      ? value.map((v) => {
+          if (!v || typeof v !== "object") return String(v);
+          const o = v as Record<string, unknown>;
+          const why = typeof o.reason === "string" ? o.reason : strings(o.reasons).join("; ");
+          return `${String(o.item ?? "")}${why ? ` (${why})` : ""}`;
+        })
+      : [];
+  const notes = [
+    { label: "Treated as a premise of the question, not an asked item", items: strings(step.demoted_premise) },
+    { label: "Qualifier link ignored", items: withReason(step.qualifies_ignored) },
+    { label: "Unsupported context dropped", items: withReason(step.context_dropped) },
+    { label: "Computation ignored, value checked against the rows", items: validationItems(step).filter((i) => i.computationIgnored).map((i) => i.item) },
+  ];
+  if (step.computation_ignored === true) notes[3]!.items.push("submitted computation");
+  return notes.filter((n) => n.items.length);
+}
+
+/** v4 escalate_react: what the composer still needs from retrieval. */
+export function escalationNeeds(step: TraceStep): { what: string; why?: string }[] {
+  if (!Array.isArray(step.needs)) return [];
+  return (step.needs as unknown[]).map((n) => {
+    if (n && typeof n === "object") {
+      const o = n as Record<string, unknown>;
+      return { what: String(o.what ?? o.item ?? JSON.stringify(o)), why: typeof o.why === "string" ? o.why : undefined };
+    }
+    return { what: String(n) };
+  });
+}
+
+const bulletsOf = (reason: string) => reason.split("\n").filter((l) => l.trim().startsWith("- ")).map((l) => l.trim().slice(2));
 
 export function timePolicyOf(step: TraceStep): TimePolicy | null {
   // verify_answer carries the policy as "known_by 2028-07-25T06:59:59+00:00"; set_time_policy as fields.
@@ -140,8 +184,14 @@ export function stepState(step: TraceStep): "ok" | "warn" | "fail" | null {
       if (step.passed === true) return "ok";
       return step.rebuilt === true ? "warn" : "fail";
     case "submit_rejected":
+    case "compose_rejected":
     case "tool_error":
       return "fail";
+    case "escalate_react":
+    case "model_backoff":
+      return "warn";
+    case "absence_check":
+      return typeof step.error === "string" ? "fail" : "ok";
     case "coverage_check":
       return coveragePassed(step) ? "ok" : "warn";
     case "grounding_check":
@@ -156,7 +206,10 @@ export function stepState(step: TraceStep): "ok" | "warn" | "fail" | null {
   }
 }
 
-/** One-line summary for the v3.7 steps; null for steps the trace renders its own way. */
+/** Short display name of a model id: "deepseek-ai/DeepSeek-V4.1-Flash-1017-Fast" -> "DeepSeek-V4.1-Flash-1017-Fast". */
+export const modelName = (id: string) => id.split("/").pop() || id;
+
+/** One-line summary for the v3.7 and v4 steps; null for steps the trace renders its own way. */
 export function stepSummary(step: TraceStep): string | null {
   switch (step.tool) {
     case "validate_answer": {
@@ -177,6 +230,7 @@ export function stepSummary(step: TraceStep): string | null {
       if (ignored.length) parts.push(`model wording not used (${ignored.join(", ")} not in the cited rows)`);
       const problems = strings(step.answer_problems);
       if (problems.length) parts.push(problems.join("; "));
+      for (const note of validatorNotes(step)) parts.push(`${note.label.toLowerCase()}: ${note.items.length}`);
       if (step.passed !== true && !dropped.length) {
         const failing = items.find((i) => !i.ok);
         if (failing) parts.push(`${failing.item}: ${failing.reasons[0] ?? "not supported"}`);
@@ -186,9 +240,34 @@ export function stepSummary(step: TraceStep): string | null {
     case "submit_rejected": {
       const reason = String(step.reason ?? "").trim();
       if (!reason) return "Rejected";
-      const bullets = reason.split("\n").filter((l) => l.trim().startsWith("- ")).map((l) => l.trim().slice(2));
+      const bullets = bulletsOf(reason);
       return `Rejected — ${bullets.length ? bullets.join("; ") : reason.split("\n")[0]}`;
     }
+    case "compose_rejected": {
+      const reason = String(step.reason ?? "").trim();
+      const attempt = typeof step.attempt === "number" ? `Attempt ${step.attempt} rejected` : "Composition rejected";
+      if (!reason) return attempt;
+      const bullets = bulletsOf(reason);
+      return `${attempt} — ${bullets.length ? bullets.join("; ") : reason.split("\n")[0]}`;
+    }
+    case "escalate_react": {
+      const needs = escalationNeeds(step);
+      const reason = String(step.reason ?? "").trim();
+      const why = reason && reason !== "needs" ? reason : "";
+      const asked = needs.length ? `composer needs ${needs.map((n) => n.what).join("; ")}` : "";
+      return `Back to the agent loop${[why, asked].filter(Boolean).length ? ` — ${[why, asked].filter(Boolean).join(" · ")}` : ""}`;
+    }
+    case "absence_check": {
+      if (typeof step.error === "string") return `Corpus-wide search failed: ${step.error}`;
+      const rows = typeof step.rows === "number" ? `${int(step.rows)} rows` : "searched";
+      return `Corpus-wide search for the question text before answering not in corpus · ${rows}${typeof step.ref_prefix === "string" ? ` · ${step.ref_prefix}` : ""}`;
+    }
+    case "rate_limit_wait": {
+      const wait = typeof step.wait_ms === "number" ? step.wait_ms : step.ms;
+      return `Paced ${seconds(wait)} to stay inside the provider's rate limit`;
+    }
+    case "model_backoff":
+      return `Model call retried${typeof step.error === "string" ? ` after ${step.error}` : ""}`;
     case "set_time_policy": {
       const policy = timePolicyOf(step);
       const withheld = countOf(step, ["withheld_docs", "excluded_docs", "excluded_doc_ids"], ["withheld", "excluded", "excluded_count"]);
@@ -241,12 +320,16 @@ export function summarize(row: AnswerLine): TraceSummary {
     coverage: null,
     fastPath: null,
     graphCacheHits: 0,
+    composeRejections: 0,
+    escalations: [],
+    servedModels: new Set(),
   };
   for (const step of row.trace) {
     if (isLLM(step)) {
       out.llmCalls += 1;
       out.llmMs += step.ms;
       out.cacheHitTokens += Number(step.cache_hit_tokens ?? 0);
+      if (typeof step.served_model === "string" && step.served_model) out.servedModels.add(step.served_model);
     } else if (step.tigergraph && step.tool !== "graph_cache_hit") {
       out.graphQueries += 1;
       out.graphMs += step.ms;
@@ -281,6 +364,12 @@ export function summarize(row: AnswerLine): TraceSummary {
       out.coverage = { passed: (out.coverage?.passed ?? true) && passed, outputs: [...new Set([...(out.coverage?.outputs ?? []), ...outputs])] };
     }
     if (step.tool === "graph_cache_hit") out.graphCacheHits += 1;
+    if (step.tool === "compose_rejected") out.composeRejections += 1;
+    if (step.tool === "escalate_react") {
+      const needs = escalationNeeds(step).map((n) => n.what);
+      const reason = String(step.reason ?? "").trim();
+      out.escalations.push(needs.length ? needs.join("; ") : reason || "composer handed back");
+    }
     if (step.tool === "verified_fact") {
       out.verifiedFacts += 1;
       if (Array.isArray(step.citations)) for (const doc of step.citations) out.factCitations.add(doc);
@@ -302,6 +391,7 @@ export function costOf(row: AnswerLine, meta?: RunMeta): number | null {
 export function stepTitle(step: TraceStep): string {
   if (isLLM(step)) {
     if (step.tool === "review_projection") return "Coverage review (independent model call)";
+    if (step.tool === "compose") return "Compose answer";
     return step.tool.replace(/_/g, " ").replace("agent turn", "Agent turn");
   }
   const names: Record<string, string> = {
@@ -328,6 +418,13 @@ export function stepTitle(step: TraceStep): string {
     tool_error: "Tool error",
     broaden_search: "Search broadened",
     model_backoff: "Model retry",
+    compose_rejected: "Composition rejected",
+    escalate_react: "Back to agent loop",
+    absence_check: "Absence check",
+    rate_limit_wait: "Rate-limit wait",
+    // An LLM step recorded without token counts still gets its label.
+    compose: "Compose answer",
+    review_projection: "Coverage review (independent model call)",
   };
   return names[step.tool] ?? step.tool.replace(/_/g, " ");
 }

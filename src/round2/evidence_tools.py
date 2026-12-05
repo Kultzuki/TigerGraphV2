@@ -372,8 +372,11 @@ class EvidenceTools:
         num_iters: int = 4,
         damping: float = 0.85,
         rerank: bool = True,
+        enrich: bool = True,
     ) -> ToolResult:
-        """Hybrid TigerGraph HNSW vector + lexical-seeded PPR + cross-encoder reranking."""
+        """Hybrid TigerGraph HNSW vector + lexical-seeded PPR + cross-encoder reranking.
+
+        With enrich=False the linked film credits and claim events/ledger are not fetched."""
         if not isinstance(query, str) or not query.strip() or len(query) > 1024:
             raise ValueError("HippoRAG search requires a nonempty query string of at most 1024 characters.")
         if type(limit) is not int or not 1 <= limit <= 32:
@@ -605,7 +608,7 @@ class EvidenceTools:
             summary["low_confidence_hits"] = True
 
         max_calls = self.trace.max_graph_calls if self.trace.max_graph_calls is not None else 40
-        if selected and self.trace.graph_calls < max_calls - 2:
+        if enrich and selected and self.trace.graph_calls < max_calls - 2:
             src_doc_ids = list(
                 dict.fromkeys(
                     row["doc_id"]

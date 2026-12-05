@@ -13,7 +13,7 @@ A React + TypeScript app (Vite) over the Round 2 system. It works in two modes:
 | Page | What it shows |
 |---|---|
 | Ask | The corpus as a star map: one node per document, event series and claim, clustered by sport, films, officeholders and LA 2028 source records. Ask a question; retrieved documents brighten, cited ones pulse, the camera flies to them. The answer card has the answer, explanation, citations (click to fly), cost, a timed trace waterfall grouped by agent turn, and the checks the validator ran. |
-| Results | Public, hidden and dev runs: status mix, accuracy, tokens, latency and cost; latency and token distributions; every question with its judge score; a drawer with the full answer line, the published answer, the judge's facts and a **Reproduce live** button that re-runs the question and diffs status, citations, TigerGraph query sequence and answer. |
+| Results | Public and dev runs: status mix, accuracy, tokens, latency and cost; on the public set, RAG, GraphRAG and Agentic GraphRAG side by side; latency and token distributions; every question with its judge score; a drawer with the full answer line, the published answer, the judge's facts and a **Reproduce live** button that re-runs the question and diffs status, citations, TigerGraph query sequence and answer. |
 | Ledger | The bi-temporal claim ledger per LA 2028 event: a lane per source (ordered by authority tier), claims at their publication time, lineage edges (supersedes, repeats, corroborates, contradicts, clarifies), an as-of scrubber, verdicts and resolution notes. |
 | Explore | Live hybrid search (HNSW + lexical seeds → Personalized PageRank in GSQL → rerank) and `EventSeries.emb` vector search, with scores, bridge entities and the TigerGraph calls. |
 | Docs | Pipeline diagram, how documents become graph data, the tools, how the agent decides, live vertex and edge counts, rules, commands. |
@@ -39,8 +39,11 @@ uv run --locked python scripts/export_web_data.py --no-claims
 ```
 
 It writes the constellation layout (`graph.json`, computed from the corpus and the committed claim
-cache), the recorded runs (`runs/*.json` from `submission/round2/` and the dev run), the headline
-metrics (`site.json`) and the claim ledger resolved at every publication time (`claims.json`,
+cache), the recorded runs (`runs/*.json` from `submission/round2/` and the dev holdout run in
+`outputs/v4-final/holdout/`; when that folder is missing the committed `runs/dev.json` is kept;
+hidden-set answers are never exported), the headline
+metrics and the RAG / GraphRAG / Agentic GraphRAG comparison copied from
+`submission/round2/pipelines/summary.json` (`site.json`, `pipelines`) and the claim ledger resolved at every publication time (`claims.json`,
 through the agent's own `get_claim_ledger` tool). Nothing in `web/` or these scripts is imported by
 the answering system.
 

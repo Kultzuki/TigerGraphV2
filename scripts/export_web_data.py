@@ -2,7 +2,9 @@
 
 Usage: uv run --locked python scripts/export_web_data.py [--no-claims]
 
-Writes web/public/data/{site,graph,claims}.json and public and dev run recordings.
+Writes web/public/data/{site,graph,claims}.json and the public (submission/round2) and dev holdout
+(outputs/v4-final/holdout, when present) run recordings, plus the three-pipeline comparison from
+submission/round2/pipelines/summary.json. Hidden-set answers are never exported.
 The constellation and runs need no TigerGraph. The claim ledger snapshots are resolved live on
 TigerGraph (the same code path as /api/claims); pass --no-claims when the graph is not running.
 Everything here is presentation: nothing is imported by the answering system.
@@ -19,6 +21,7 @@ import sys
 from collections import defaultdict
 from datetime import UTC, datetime
 from pathlib import Path
+from statistics import mean, median
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -31,11 +34,20 @@ from round2.dataset import CorpusModel  # noqa: E402
 
 OUT = ROOT / "web" / "public" / "data"
 SUBMISSION = ROOT / "submission" / "round2"
+# RAG, GraphRAG and Agentic GraphRAG on the public 50 (src/round2/baselines.py, ./run_baseline.sh).
+PIPELINES = SUBMISSION / "pipelines" / "summary.json"
 RESOURCES = ROOT / "hackathon-resources-round2"
-DEV_FIXTURE = ROOT / "tests" / "fixtures" / "dev_generalization.jsonl"
-DEV_RUN = ROOT / "outputs" / "v37f-dev55"
+DEV_FIXTURE = ROOT / "tests" / "fixtures" / "dev_v2_holdout.jsonl"
+# The v4 dev holdout run (outputs/ is not committed). When it is absent the committed dev data
+# (runs/dev.json, the dev block and dev examples of site.json) is kept as it is.
+DEV_RUN = ROOT / "outputs" / "v4-final" / "holdout"
+DEV_LABEL = "Dev holdout (40)"
 REPO_URL = "https://github.com/Kultzuki/TigerGraphV2"
-TAG = "round2-submission-v3.7"
+TAG = "round2-submission-v4.0"
+VERSION = "v4.0"
+# Display names for the model ids and hosts in the run manifests.
+MODEL_NAMES = {"deepseek-ai/DeepSeek-V4.1-Flash-1017-Fast": "DeepSeek V4.1 Flash 1017 Fast"}
+HOST_NAMES = {"inference.baseten.co": "Baseten"}
 GOLDEN = math.pi * (3 - math.sqrt(5))
 
 NODE_KINDS = ["event", "la28", "series", "film", "person", "source", "claim", "other"]
@@ -43,12 +55,14 @@ EDGE_KINDS = ["series", "about", "source", "succession", "director",
               "supersedes", "repeats", "corroborates", "contradicts", "clarifies"]
 LINEAGE = {"ClaimSupersedes": "supersedes", "ClaimRepeats": "repeats", "ClaimCorroborates": "corroborates",
            "ClaimContradicts": "contradicts", "ClaimClarifies": "clarifies"}
+# Category prefixes of tests/fixtures/dev_v2_holdout.jsonl.
 EXAMPLE_GROUPS = (
-    ("Sources disagree", ("la28_", "temporal_cutoff")),
-    ("Olympics", ("olympic_", "repeat_champions", "relative_edition", "paraphrased_event", "near_miss_partial")),
-    ("Films & offices", ("film_", "office_")),
-    ("Tables", ("table_",)),
-    ("Not in corpus", ("unanswerable", "near_miss_trap")),
+    ("Sources disagree", ("la28_", "revised_results")),
+    ("Olympics", ("athlete_career", "trend_across_games", "count_compare", "complete_list", "edition_near_miss",
+                  "indirect_evidence")),
+    ("Films & offices", ("films", "officeholders")),
+    ("Article details", ("short_factual", "why_article_text")),
+    ("Not in corpus", ("not_in_corpus", "partial")),
 )
 
 
@@ -105,6 +119,12 @@ def phyllotaxis(n: int, spacing: float) -> list[tuple[float, float]]:
             for i in range(n)]
 
 
+def edges_of(store: dict[str, Any], name: str) -> list[tuple[str, ...]]:
+    """An edge list in sorted order: the graph stores some edge collections as sets, whose order
+    changes with the string hash seed, and the layout must not."""
+    return sorted(tuple(map(str, e)) for e in store.get(name, ()))
+
+
 def build_graph(documents: list[Any]) -> tuple[dict[str, Any], dict[str, str], dict[str, Any]]:
     corpus = CorpusModel(documents).graph
     schema_sha = hashlib.sha256((ROOT / "graph/evidence_schema.gsql").read_bytes()).hexdigest()
@@ -113,12 +133,12 @@ def build_graph(documents: list[Any]) -> tuple[dict[str, Any], dict[str, str], d
     docs = V["Document"]
     titles = {doc_id: str(attrs.get("title") or doc_id) for doc_id, attrs in docs.items()}
     games = V["GamesEdition"]
-    record_doc = {record: doc for doc, record in E.get("DocumentHasRecord", ())}
-    event_doc = {event: record_doc.get(record, record) for event, record in E.get("EventHasRecord", ())}
+    record_doc = {record: doc for doc, record in edges_of(E, "DocumentHasRecord")}
+    event_doc = {event: record_doc.get(record, record) for event, record in edges_of(E, "EventHasRecord")}
     events = V["Event"]
     series = V["EventSeries"]
     series_events: dict[str, list[str]] = defaultdict(list)
-    for s_id, e_id in E.get("SeriesHasEvent", ()):
+    for s_id, e_id in edges_of(E, "SeriesHasEvent"):
         series_events[s_id].append(e_id)
 
     rng = random.Random(2028)
@@ -150,8 +170,8 @@ def build_graph(documents: list[Any]) -> tuple[dict[str, Any], dict[str, str], d
     people = Cluster("people", "Officeholders", "person", 9.5)
     office_of: dict[str, str] = {}
     office_name = {o_id: str(a.get("name") or "") for o_id, a in V.get("Office", {}).items()}
-    term_office = {term: office for office, term in E.get("OfficeHasTerm", ())}
-    for person, term in E.get("PersonHasTerm", ()):
+    term_office = {term: office for office, term in edges_of(E, "OfficeHasTerm")}
+    for person, term in edges_of(E, "PersonHasTerm"):
         office_of.setdefault(person, office_name.get(term_office.get(term, ""), ""))
     person_docs = [doc_id for doc_id, a in docs.items() if a.get("kind") == "person"]
     people.items = sorted(((d, {}) for d in person_docs), key=lambda item: (office_of.get(item[0], "~"), item[0]))
@@ -230,20 +250,20 @@ def build_graph(documents: list[Any]) -> tuple[dict[str, Any], dict[str, str], d
     for s_id, e_ids in series_events.items():
         for e_id in e_ids:
             link(f"s:{s_id}", event_doc.get(e_id) or f"e:{e_id}", "series")
-    for doc_id, c_id in claims.edges.get("DocumentHasEvidenceClaim", ()):
+    for doc_id, c_id in edges_of(claims.edges, "DocumentHasEvidenceClaim"):
         link(doc_id, f"c:{c_id}", "source")
-    for e_id, c_id in claims.edges.get("EventHasEvidenceClaim", ()):
+    for e_id, c_id in edges_of(claims.edges, "EventHasEvidenceClaim"):
         link(f"c:{c_id}", event_doc.get(e_id) or f"e:{e_id}", "about")
     for edge, kind in LINEAGE.items():
-        for a, b in claims.edges.get(edge, ()):
+        for a, b in edges_of(claims.edges, edge):
             link(f"c:{a}", f"c:{b}", kind)
-    term_person = {term: person for person, term in E.get("PersonHasTerm", ())}
-    for term, person in E.get("TermHasPredecessor", ()):
+    term_person = {term: person for person, term in edges_of(E, "PersonHasTerm")}
+    for term, person in edges_of(E, "TermHasPredecessor"):
         link(person, term_person.get(term, ""), "succession")
     credits = V.get("FilmCredit", {})
-    credit_person = dict(E.get("CreditIsPerson", ()))
+    credit_person = dict(edges_of(E, "CreditIsPerson"))
     director_films: dict[str, list[str]] = defaultdict(list)
-    for film, credit in E.get("FilmHasCredit", ()):
+    for film, credit in edges_of(E, "FilmHasCredit"):
         if credits.get(credit, {}).get("role") == "director" and credit in credit_person:
             director_films[credit_person[credit]].append(film)
     film_doc = {f_id: str(a.get("doc_id") or f_id) for f_id, a in V.get("Film", {}).items()}
@@ -278,19 +298,31 @@ def build_graph(documents: list[Any]) -> tuple[dict[str, Any], dict[str, str], d
 # --------------------------------------------------------------------------------------------
 
 
-# Trace steps added in v3.7. The app reads validate_answer items/passed/rebuilt/dropped_*,
-# submit_rejected reason, set/apply_time_policy mode/at/implicit/policy/withheld_docs,
-# coverage_check outputs/asks/gaps/complete/editions_*, graph_cache_hit query/rows. v3.6 runs have
-# none of them; every field is optional in the app.
-V37_STEPS = ("validate_answer", "submit_rejected", "set_time_policy", "apply_time_policy", "coverage_check",
-             "graph_cache_hit")
-V37_LIST_FIELDS = ("items", "answer_problems", "withheld_docs", "excluded_docs", "outputs", "asks", "gaps",
-                   "dropped", "dropped_items", "dropped_sentences", "dropped_explanation_sentences")
+# Trace steps the app renders with their own fields. v3.7 added the checks (validate_answer,
+# submit_rejected, set/apply_time_policy, coverage_check, graph_cache_hit). v4 adds the composer
+# (compose and review_projection are LLM steps; compose_rejected reason/attempt; escalate_react
+# reason/needs), absence_check query/rows, rate_limit_wait wait_ms and model_backoff error; LLM steps
+# carry served_model, ratelimit, reasoning_tokens and cache_hit_tokens; validate_answer adds
+# demoted_premise, qualifies_ignored, context_dropped and per-item computation_ignored; verified_fact
+# adds qualifiers [{item, value, citations}]. Every field is optional in the app.
+CHECK_STEPS = ("validate_answer", "submit_rejected", "set_time_policy", "apply_time_policy", "coverage_check",
+               "graph_cache_hit", "verified_fact", "escalate_react", "compose_rejected", "absence_check")
+NEW_STEPS = (*CHECK_STEPS, "compose", "review_projection", "rate_limit_wait", "model_backoff")
+LIST_FIELDS = ("items", "answer_problems", "withheld_docs", "excluded_docs", "outputs", "asks", "gaps",
+               "dropped", "dropped_items", "dropped_sentences", "dropped_explanation_sentences",
+               "answer_text_ignored", "explanation_dropped", "demoted_premise", "qualifies_ignored",
+               "context_dropped", "qualifiers", "needs")
+# Lists of objects: keep the object entries only.
+OBJECT_LISTS = ("items", "qualifiers", "needs", "qualifies_ignored", "context_dropped")
+RUN_META = ("model", "model_host", "agent", "graph", "seed", "source_commit", "source_sha256", "started_at",
+            "elapsed_ms", "model_calls", "graph_calls", "estimated_cost_usd", "cache_hit_rate_pct",
+            "cache_hit_tokens", "statuses", "limits", "pricing_usd_per_m", "session_affinity", "rate_limits",
+            "served_models", "pacing_wait_ms", "rate_limit_wait_ms")
 
 
 def trace_steps(trace: Any) -> list[dict[str, Any]]:
     """Keep every field of every step; default only what the app indexes on (step, tool, tigergraph,
-    ms), and drop null list fields of the v3.7 steps so the app's fallbacks apply."""
+    ms), and normalise the list fields of the check steps so the app's fallbacks apply."""
     steps: list[dict[str, Any]] = []
     for index, step in enumerate(trace if isinstance(trace, list) else (), start=1):
         if not isinstance(step, dict):
@@ -300,85 +332,149 @@ def trace_steps(trace: Any) -> list[dict[str, Any]]:
         out["tool"] = str(step.get("tool") or "unknown")
         out["tigergraph"] = bool(step.get("tigergraph"))
         out["ms"] = step["ms"] if isinstance(step.get("ms"), (int, float)) else 0
-        if out["tool"] in V37_STEPS:
-            for key in V37_LIST_FIELDS:
+        if out["tool"] in CHECK_STEPS:
+            for key in LIST_FIELDS:
                 if key in out and not isinstance(out[key], list):
                     if out[key] is None:
                         del out[key]
                     else:
                         out[key] = [out[key]]
-            if "items" in out:
-                out["items"] = [item for item in out["items"] if isinstance(item, dict)]
+            for key in OBJECT_LISTS:
+                if key in out:
+                    out[key] = [item for item in out[key] if isinstance(item, dict)]
         steps.append(out)
     return steps
 
 
+def model_label(meta: dict[str, Any]) -> str | None:
+    model = meta.get("model")
+    if not model:
+        return None
+    name = MODEL_NAMES.get(model, str(model))
+    host = HOST_NAMES.get(str(meta.get("model_host") or ""), meta.get("model_host"))
+    return f"{name} on {host}" if host else name
+
+
+def run_file(path: Path) -> Path | None:
+    """The run manifest: <dir>/run.json, else the newest answers-run-*/run.json beside the answers."""
+    if (path / "run.json").is_file():
+        return path / "run.json"
+    found = sorted(path.glob("answers-run-*/run.json"), key=lambda p: p.stat().st_mtime)
+    return found[-1] if found else None
+
+
+def dev_available() -> bool:
+    return (DEV_RUN / "answers.jsonl").is_file() and DEV_FIXTURE.is_file()
+
+
 def export_runs(titles: dict[str, str]) -> dict[str, Any]:
     public_q = {r["qid"]: r for r in read_jsonl(RESOURCES / "questions_public.jsonl")}
-    dev_q = {r["qid"]: r for r in read_jsonl(DEV_FIXTURE)}
-    judged = {
-        "public": {r["qid"]: r for r in json.loads((SUBMISSION / "public.judge.json").read_text())["rows"]},
-        "dev": {r["qid"]: r for r in json.loads((DEV_RUN / "dev.judge.json").read_text())["rows"]}
-        if (DEV_RUN / "dev.judge.json").is_file() else {},
+    sources: dict[str, tuple[Path, Path | None, Path, dict[str, Any]]] = {
+        "public": (SUBMISSION / "answers_public.jsonl", SUBMISSION / "public.run.json", SUBMISSION / "public.judge.json",
+                   public_q),
     }
-    sources = {
-        "public": (SUBMISSION / "answers_public.jsonl", SUBMISSION / "public.run.json", public_q),
-        "dev": (DEV_RUN / "answers_dev.jsonl", DEV_RUN / "dev.run.json", dev_q),
-    }
+    if dev_available():
+        dev_q = {r["qid"]: r for r in read_jsonl(DEV_FIXTURE)}
+        sources["dev"] = (DEV_RUN / "answers.jsonl", run_file(DEV_RUN), DEV_RUN / "judge.json", dev_q)
+    else:
+        print(f"  dev: {DEV_RUN.relative_to(ROOT)} not found; keeping the committed runs/dev.json")
     summary: dict[str, Any] = {}
-    for split, (answers_path, run_path, questions) in sources.items():
+    for split, (answers_path, run_path, judge_path, questions) in sources.items():
         if not answers_path.is_file():
             continue
-        run = json.loads(run_path.read_text()) if run_path.is_file() else {}
+        run = json.loads(run_path.read_text()) if run_path and run_path.is_file() else {}
+        judged = {r["qid"]: r for r in json.loads(judge_path.read_text())["rows"]} if judge_path.is_file() else {}
         rows = []
         new_steps: dict[str, int] = defaultdict(int)
         for row in read_jsonl(answers_path):
             q = questions.get(row["qid"], {})
             trace = trace_steps(row.get("trace"))
             for step in trace:
-                if step["tool"] in V37_STEPS:
+                if step["tool"] in NEW_STEPS:
                     new_steps[step["tool"]] += 1
             out = {**row, "question": q.get("question", ""), "trace": trace,
                    "citations": row.get("citations") or [], "input_tokens": row.get("input_tokens") or 0,
                    "output_tokens": row.get("output_tokens") or 0, "latency_ms": row.get("latency_ms") or 0}
             if split == "public":
                 out["gold"] = {k: q.get(k) for k in ("status", "answer", "note", "gold_doc_ids")}
-            elif split == "dev":
+            else:
                 out["gold"] = {"status": q.get("expected_status"), "answer": q.get("expected_facts"),
                                "note": q.get("category", ""), "gold_doc_ids": q.get("gold_doc_ids")}
-            if row["qid"] in judged.get(split, {}):
-                j = judged[split][row["qid"]]
+            if row["qid"] in judged:
+                j = judged[row["qid"]]
                 out["judge"] = {k: j.get(k) for k in ("score", "method", "facts", "extra_items")}
             rows.append(out)
-        meta = {k: run.get(k) for k in ("model", "graph", "seed", "source_commit", "source_sha256", "started_at",
-                                        "elapsed_ms", "model_calls", "graph_calls", "estimated_cost_usd",
-                                        "cache_hit_rate_pct", "statuses", "limits", "pricing_usd_per_m")}
+        meta = {k: run.get(k) for k in RUN_META if k in run}
+        meta["model_label"] = model_label(run)
+        if split == "dev":
+            meta["label"] = DEV_LABEL
         write(OUT / "runs" / f"{split}.json", {"split": split, "meta": meta, "rows": rows})
-        print(f"  {split}: {len(rows)} answers from {answers_path.relative_to(ROOT)}; v3.7 steps: "
+        print(f"  {split}: {len(rows)} answers from {answers_path.relative_to(ROOT)}; v3.7/v4 steps: "
               + (", ".join(f"{k} {v}" for k, v in sorted(new_steps.items())) or "none"))
-        summary[split] = {"questions": len(rows), "meta": meta}
+        summary[split] = {"questions": len(rows), "meta": meta, "rows": rows,
+                          "judge": json.loads(judge_path.read_text()) if judge_path.is_file() else {}}
     return summary
 
 
-def examples() -> list[dict[str, Any]]:
-    dev = read_jsonl(DEV_FIXTURE)
-    groups = []
-    for label, prefixes in EXAMPLE_GROUPS:
-        items = [{"qid": r["qid"], "split": "dev", "question": r["question"]}
-                 for r in dev if r["category"].startswith(prefixes)]
-        groups.append({"label": label, "items": items})
+def examples(dev_run: bool, previous: dict[str, Any]) -> list[dict[str, Any]]:
+    if dev_run:
+        dev = read_jsonl(DEV_FIXTURE)
+        groups = []
+        for label, prefixes in EXAMPLE_GROUPS:
+            items = [{"qid": r["qid"], "split": "dev", "question": r["question"]}
+                     for r in dev if str(r.get("category", "")).startswith(prefixes)]
+            if items:
+                groups.append({"label": label, "items": items})
+    else:
+        # Keep the dev examples that match the committed runs/dev.json.
+        groups = [g for g in previous.get("examples") or () if all(i.get("split") == "dev" for i in g["items"])]
     public = [{"qid": r["qid"], "split": "public", "question": r["question"]}
               for r in read_jsonl(RESOURCES / "questions_public.jsonl")]
     groups.append({"label": "Public set", "items": public})
     return groups
 
 
+def dev_block(run: dict[str, Any]) -> dict[str, Any]:
+    """Headline dev numbers, recomputed from the dev answers the same way as submission metrics."""
+    rows, judge, meta = run["rows"], run["judge"], run["meta"]
+    count = len(rows)
+    latency = sorted(r["latency_ms"] for r in rows)
+    labeled = [r for r in rows if (r.get("gold") or {}).get("gold_doc_ids")]
+    recall = [len(set(r["gold"]["gold_doc_ids"]) & set(r["citations"])) / len(set(r["gold"]["gold_doc_ids"]))
+              for r in labeled]
+    return {
+        "label": DEV_LABEL, "questions": count, "accuracy_pct": judge.get("accuracy_pct"),
+        "status_correct": judge.get("status_correct"),
+        "fully_correct": judge.get("fully_correct"),
+        "citation_recall_pct": round(100 * mean(recall), 2) if recall else None,
+        "tokens_per_question_avg": round(sum(r["input_tokens"] + r["output_tokens"] for r in rows) / count, 2),
+        "latency_ms_p50": median(latency), "latency_ms_p95": latency[math.ceil(0.95 * count) - 1],
+        "cost_usd_total": meta.get("estimated_cost_usd"),
+    }
+
+
+def pipelines_block(previous: dict[str, Any]) -> dict[str, Any] | None:
+    """RAG, GraphRAG and Agentic GraphRAG on the public 50, copied from pipelines/summary.json.
+
+    Each pipeline keeps its summary.json name and fields; `_method` becomes the note. When the
+    file is absent, the block already in site.json is kept.
+    """
+    if not PIPELINES.is_file():
+        print(f"  pipelines: {PIPELINES.relative_to(ROOT)} not found; keeping the committed block")
+        return previous.get("pipelines")
+    summary = json.loads(PIPELINES.read_text())
+    results = {name: entry for name, entry in summary.items() if not name.startswith("_") and isinstance(entry, dict)}
+    note = summary.get("_method")
+    print(f"  pipelines: {len(results)} from {PIPELINES.relative_to(ROOT)}")
+    return {"source": str(PIPELINES.relative_to(ROOT)), "note": note if isinstance(note, str) else None,
+            "results": results}
+
+
 def site(run_summary: dict[str, Any]) -> dict[str, Any]:
+    previous = json.loads((OUT / "site.json").read_text()) if (OUT / "site.json").is_file() else {}
     metrics = json.loads((SUBMISSION / "metrics.json").read_text())
     counts = json.loads((SUBMISSION / "graph_counts.json").read_text())
     judge_public = json.loads((SUBMISSION / "public.judge.json").read_text())
-    judge_dev = json.loads((DEV_RUN / "dev.judge.json").read_text()) if (DEV_RUN / "dev.judge.json").is_file() else {}
-    dev_summary = json.loads((DEV_RUN / "summary.json").read_text()) if (DEV_RUN / "summary.json").is_file() else {}
     gold = {r["qid"]: set(r.get("gold_doc_ids") or ()) for r in read_jsonl(RESOURCES / "questions_public.jsonl")}
     answers = {r["qid"]: set(r["citations"]) for r in read_jsonl(SUBMISSION / "answers_public.jsonl")}
     labeled = [q for q in gold if gold[q]]
@@ -386,13 +482,23 @@ def site(run_summary: dict[str, Any]) -> dict[str, Any]:
     cited = [q for q in labeled if answers.get(q)]
     precision = sum(len(gold[q] & answers[q]) / len(answers[q]) for q in cited) / len(cited)
     vertices = {k: v for k, v in counts["vertices"].items() if v and not k.startswith("Round2")}
+    public_meta = run_summary.get("public", {}).get("meta") or {}
+    dev_run = "dev" in run_summary
+    runs = {split: s["questions"] for split, s in run_summary.items()}
+    if not dev_run and (previous.get("runs") or {}).get("dev"):
+        runs["dev"] = previous["runs"]["dev"]
     return {
         "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "name": "Meridian",
         "repo": REPO_URL,
         "tag": TAG,
-        "commit": (run_summary.get("public", {}).get("meta") or {}).get("source_commit"),
-        "model": (run_summary.get("public", {}).get("meta") or {}).get("model"),
+        "version": VERSION,
+        "commit": public_meta.get("source_commit"),
+        "model": public_meta.get("model"),
+        "model_label": public_meta.get("model_label"),
+        "model_host": public_meta.get("model_host"),
+        "agent": public_meta.get("agent"),
+        "judge_model": judge_public.get("judge_model"),
         "graph": {
             "name": counts.get("graph"), "engine": counts.get("engine_version"),
             "vertices": vertices, "edges": counts["edges"],
@@ -407,17 +513,11 @@ def site(run_summary: dict[str, Any]) -> dict[str, Any]:
             "fully_correct": judge_public["fully_correct"], "citation_precision": round(precision, 4),
             "citation_recall": round(recall, 4),
         },
-        "dev": {
-            "questions": dev_summary.get("total_questions"), "accuracy_pct": judge_dev.get("accuracy_pct"),
-            "status_correct": dev_summary.get("status_correct"),
-            "citation_recall_pct": (dev_summary.get("citations") or {}).get("mean_recall_pct"),
-            "tokens_per_question_avg": dev_summary.get("avg_tokens_per_question"),
-            "latency_ms_p50": dev_summary.get("latency_ms_p50"), "latency_ms_p95": dev_summary.get("latency_ms_p95"),
-            "cost_usd_total": dev_summary.get("estimated_cost_usd"),
-        },
+        "dev": dev_block(run_summary["dev"]) if dev_run else previous.get("dev"),
         "accuracy_method": metrics["public"].get("accuracy_method"),
-        "runs": {split: s["questions"] for split, s in run_summary.items()},
-        "examples": examples(),
+        "pipelines": pipelines_block(previous),
+        "runs": runs,
+        "examples": examples(dev_run, previous),
     }
 
 

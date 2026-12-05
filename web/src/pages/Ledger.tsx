@@ -19,6 +19,7 @@ const DISPOSITION: Record<string, string> = {
   conflicting: "Conflicting",
   outside_valid_time: "Outside valid time",
   valid_time_unknown: "Valid time unknown",
+  announced_future: "Announced, not yet in force",
   unpublished: "Not yet published",
 };
 const RELATIONS = ["supersedes", "repeats", "corroborates", "contradicts", "clarifies"];
@@ -30,6 +31,7 @@ const STATE_LABEL: Record<string, string> = {
   unconfirmed_or_unavailable: "Unconfirmed",
   no_authoritative_evidence: "No authoritative evidence",
   no_applicable_claims: "No applicable claims",
+  announced_future: "Announced, not yet in force",
 };
 
 const epoch = (iso: string) => {

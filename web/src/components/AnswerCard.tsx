@@ -97,7 +97,7 @@ export function AnswerCard({ row, meta, source, split, titleOf, onCitation, acti
           <StatusBadge status={row.status} />
           <span
             className={`source-tag source-${source}`}
-            title={source === "live" ? "Answered just now by the agent against TigerGraph" : `Replayed from a recorded run${meta?.model ? ` (${meta.model})` : ""}; nothing was re-run`}
+            title={source === "live" ? "Answered just now by the agent against TigerGraph" : `Replayed from a recorded run${meta?.model_label || meta?.model ? ` (${meta.model_label || meta.model})` : ""}; nothing was re-run`}
           >
             <span aria-hidden>{source === "live" ? "●" : "⟲"}</span>
             {source === "live" ? " Live answer · TigerGraph" : ` Recorded run · replay${split ? ` · ${split} set` : ""}`}
@@ -313,6 +313,17 @@ export function AnswerCard({ row, meta, source, split, titleOf, onCitation, acti
             label={s.rejections === 0 ? "First submission accepted" : `Validator sent ${s.rejections} submission(s) back`}
             detail={s.rejections ? "see submit_rejected in the trace" : undefined}
           />
+          {(s.composeRejections > 0 || s.escalations.length > 0) && (
+            <Check
+              ok={null}
+              label={
+                s.escalations.length
+                  ? `Composer handed the question back to the agent loop${s.escalations.length > 1 ? ` ${s.escalations.length} times` : ""}`
+                  : `Validator sent ${s.composeRejections} composed answer(s) back`
+              }
+              detail={[s.composeRejections ? `${s.composeRejections} compose attempt(s) rejected` : "", ...s.escalations].filter(Boolean).join("; ")}
+            />
+          )}
           {s.validations > 0 && (
             <Check
               ok={s.validatorDrops.length === 0}
@@ -348,6 +359,7 @@ export function AnswerCard({ row, meta, source, split, titleOf, onCitation, acti
           />
           <div className="checks-foot dim">
             LLM {seconds(s.llmMs)} · TigerGraph {seconds(s.graphMs)} · local {seconds(s.localMs)} · cache hits {int(s.cacheHitTokens)} tokens
+            {s.servedModels.size > 0 && <> · served by {[...s.servedModels].join(", ")}</>}
           </div>
         </div>
       )}

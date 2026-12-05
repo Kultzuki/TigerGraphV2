@@ -1885,6 +1885,50 @@ kbd {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+/* results: RAG, GraphRAG and Agentic GraphRAG on the public 50 */
+.pipelines-panel {
+  margin-bottom: 14px;
+}
+.pipelines-table {
+  min-width: 900px;
+}
+.pipelines-table th.num {
+  text-align: right;
+}
+.pipelines-table tbody th {
+  min-width: 260px;
+  max-width: 420px;
+  padding: 10px;
+  border-bottom: 1px solid var(--hair);
+  font-size: 13px;
+  font-weight: 400;
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--soft);
+  vertical-align: top;
+}
+.pipelines-table tbody tr:last-child th {
+  border-bottom: 0;
+}
+.pipeline-name {
+  display: block;
+  font-weight: 600;
+  color: var(--text);
+}
+.pipeline-note {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+.pipelines-table tr.is-ours td {
+  color: var(--text);
+  font-weight: 600;
+}
+.pipelines-foot {
+  margin-top: 10px;
+}
 .score {
   display: inline-block;
   min-width: 34px;
@@ -2139,7 +2183,8 @@ kbd {
 .disp-superseded {
   --c: var(--d-superseded);
 }
-.disp-provisional {
+.disp-provisional,
+.disp-announced_future {
   --c: var(--d-provisional);
 }
 .disp-stale_repetition {
@@ -2894,6 +2939,32 @@ kbd {
   color: var(--text);
   min-width: 0;
   overflow-wrap: anywhere;
+}
+/* v4 qualifiers: context items attached to the fact they qualify */
+.fact-qualifiers {
+  list-style: none;
+  margin: 0;
+  padding: 0 0 0 10px;
+  border-left: 2px solid var(--hair-2);
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.fact-qualifier {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  align-items: baseline;
+  font-size: 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.fact-qualifier-item {
+  color: var(--soft);
+}
+.fact-qualifier-value {
+  color: var(--text);
+  font-weight: 600;
 }
 .fact-sources {
   display: flex;

@@ -11,6 +11,11 @@ submitted value against the rows it cites, then writes the answer, explanation a
 itself from the values that pass. Every answer line carries its citations, token counts, latency
 and a live trace whose TigerGraph steps match the client query log one to one.
 
+**Live demo:** [kultzuki.github.io/TigerGraphV2](https://kultzuki.github.io/TigerGraphV2/) replays the
+submitted public run and the dev holdout run with their full traces, per-fact validation, the
+three-pipeline comparison and the LA 2028 claim ledger. Hidden-set answers are not published there.
+`./serve.sh` runs the same site locally with the live agent answering new questions.
+
 ## Results
 
 Final v4.0 runs (tag `round2-submission-v4.0`, public and hidden from the same commit and
@@ -26,6 +31,29 @@ statuses and 47/50 TigerGraph query sequences (`submission/round2/public.repeata
 | LLM calls per question | 2.86 | 2.74 | 4.08 |
 | Latency p50 / p95 (s) | 2.27 / 5.83 | 2.79 / 5.05 | 4.11 / 8.44 |
 | Cost for the set (USD) | 0.222 | 0.260 | 0.240 |
+
+### RAG, GraphRAG and Agentic GraphRAG on the public 50
+
+All three use the same model (DeepSeek V4.1 Flash 1017 Fast on Baseten), the same TigerGraph graph and
+the same independent judge. RAG and GraphRAG make one retrieval and one LLM call each
+(`src/round2/baselines.py`, `./run_baseline.sh rag|graphrag <questions> <answers>`):
+
+- **RAG:** TigerGraph HNSW vector search over passages only (`hipporag_search` with no lexical seeds,
+  no PageRank iterations, no reranking, no claim or film enrichment), top 8 passages, then one answer call.
+- **GraphRAG:** the full `hipporag_search`: vector plus lexical seeds, Personalized PageRank over the
+  mention graph, cross-encoder reranking, and the linked claim ledger and film credits, then one answer call.
+- **Agentic GraphRAG:** the submitted system described below.
+
+| Pipeline | Accuracy (F1) | Status correct | Citation P / R | Tokens per question | LLM calls per question | Latency p50 / p95 (s) | Cost for 50 (USD) |
+|---|---:|---:|---|---:|---:|---|---:|
+| RAG | 57.42% | 25 / 50 | 0.681 / 0.576 | 2,217 | 1.00 | 0.83 / 1.74 | 0.082 |
+| GraphRAG | 70.73% | 33 / 50 | 0.694 / 0.721 | 2,699 | 1.00 | 1.88 / 3.03 | 0.098 |
+| **Agentic GraphRAG** | **95.16%** | **48 / 50** | **0.939 / 0.938** | 16,185 | 2.86 | 2.27 / 5.83 | 0.222 |
+
+The graph adds 13.3 points over vector RAG; the agent (structured graph tools, the claim ledger, the
+time policy and per-fact validation) adds another 24.4. The answers, judge files, run manifests and
+TigerGraph request logs of both baselines are in `submission/round2/pipelines/`, with the numbers
+above in `submission/round2/pipelines/summary.json` (p95 is nearest-rank).
 
 ### How accuracy is measured
 
@@ -58,7 +86,7 @@ pass over the set; two public-50 runs of the same code differ by about 2.5 point
 
 The v3.7 submission scored 99.58% under its own judge (the run's model); the 99.18 above is the
 same answers re-judged by Gemini 4 Neon. The two Phase 5 public runs (98.3 and 95.9) bracket the
-run-to-run noise. Details are in `V4_PROGRESS.md`.
+run-to-run noise. Details are in `docs/V4_PROGRESS.md`.
 
 **Repeatability.** `evaluation/repeatability.py` compares two runs on statuses, citation sets,
 TigerGraph query sequences (names and parameters, in order) and answer wording.
@@ -555,7 +583,8 @@ bundle. `web/dist` is committed, so `./serve.sh` needs no Node toolchain;
 | Run manifests (commit, settings, totals, cache-hit rate, served models, pacing) | `submission/round2/public.run.json`, `submission/round2/hidden.run.json` |
 | Graph counts | [`submission/round2/graph_counts.json`](submission/round2/graph_counts.json) |
 | Public accuracy detail | `submission/round2/public.judge.json` |
-| Code | tag `round2-submission-v4.0` |
+| RAG, GraphRAG and Agentic GraphRAG on the public 50 | [`submission/round2/pipelines/summary.json`](submission/round2/pipelines/summary.json), with each baseline's answers, judge file, run manifest and TigerGraph request log |
+| Code | tag `round2-submission-v4.0` (the commit that produced both answer files). The baseline pipelines were added after the tag, on the same agent code; their manifests record the source digest. |
 
 `metrics.json` is recomputed from the answer files by `evaluation/submission_metrics.py`.
 
@@ -594,7 +623,7 @@ bundle. `web/dist` is committed, so `./serve.sh` needs no Node toolchain;
   public and about 25 thousand on the dev holdout in the Phase 5 runs, against about 3.8
   thousand for the leanest entry we know of. Questions that leave the composer for the ReAct loop
   use 31 to 38 thousand tokens each, and they are also the most accurate ones, so cutting turns
-  costs accuracy. The typed multi-step planner in `ROUND2_V4_PLAN.md` was not built.
+  costs accuracy. The typed multi-step planner in `docs/ROUND2_V4_PLAN.md` was not built.
 - The model is not deterministic on Baseten, even at temperature 0 with a seed, so the tools
   chosen, the fast-path output choice and the explanation wording vary between runs. On public
   50 this alone moves the score by about 2.5 points.
@@ -623,6 +652,7 @@ bundle. `web/dist` is committed, so `./serve.sh` needs no Node toolchain;
 | Path | What it is |
 |---|---|
 | `build.sh`, `run.sh`, `ask.sh`, `serve.sh` | build the graph, answer a question file, ask one question, web app with the live agent |
+| `run_baseline.sh`, `src/round2/baselines.py` | the RAG and GraphRAG baseline pipelines |
 | `src/round2/react_agent.py` | the turn loop |
 | `src/round2/executor.py`, `ledger.py` | tool execution, time policy, per-question cache and budgets; the evidence ledger |
 | `src/round2/projection.py`, `answer_views.py` | the turn-1 fast path, `review_projection`, and the computed outputs |
@@ -637,6 +667,6 @@ bundle. `web/dist` is committed, so `./serve.sh` needs no Node toolchain;
 | `tests/` | offline unit, boundary, compliance and acceptance tests; `tests/fixtures/dev_v2*.jsonl` (dev v2 and its splits) |
 | `web/` | the Meridian web app (React + TypeScript + Vite); data exported by `scripts/export_web_data.py` |
 | `scripts/` | `check.sh`, `verify_build_cache.py`, `probe_provider.py`, web server and export |
-| `submission/round2/` | the submitted bundle |
-| `V4_PROGRESS.md`, `ROUND2_V4_PLAN.md` | v4 measurements per phase, and the plan |
+| `submission/round2/` | the submitted bundle; `pipelines/` holds the RAG and GraphRAG runs |
+| `docs/` | `V4_PROGRESS.md` (v4 measurements per phase) and `ROUND2_V4_PLAN.md` (the v4 plan) |
 | `CHANGELOG.md` | what changed in each tagged version |

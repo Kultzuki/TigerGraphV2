@@ -1,8 +1,9 @@
-// Recorded runs: headline numbers per set, distributions, every question with its score, and a
-// drawer with the full answer line, the published answer, the judge's facts and a live re-run.
+// Recorded runs: headline numbers per set, the RAG / GraphRAG / Agentic GraphRAG comparison on the
+// public set (site.pipelines), distributions, every question with its score, and a drawer with the
+// full answer line, the published answer, the judge's facts and a live re-run.
 import { useEffect, useMemo, useState } from "react";
 import { reproduceLive } from "../lib/api";
-import { costOf, int, percentile, seconds, STATUS_LABEL, summarize, usd } from "../lib/format";
+import { costOf, int, pct, percentile, seconds, STATUS_LABEL, summarize, usd } from "../lib/format";
 import type { AnswerLine, ReproduceResult, RunFile, Site, Split, Status } from "../lib/types";
 import { AnswerBody } from "../components/AnswerBody";
 import { AnswerCard } from "../components/AnswerCard";
@@ -62,6 +63,78 @@ function Bars({ rows, value, format, label }: { rows: AnswerLine[]; value: (r: A
         ))}
       </div>
     </figure>
+  );
+}
+
+// What each pipeline does, by the agent id in summary.json. The numbers come from site.pipelines.
+const PIPELINE_NOTES: Record<string, string> = {
+  baseline_rag: "TigerGraph HNSW vector search over passages only, then one LLM call.",
+  baseline_graphrag:
+    "Vector and lexical seeds, Personalized PageRank over the mention graph, reranking, claim and film enrichment, then one LLM call.",
+};
+const SUBMITTED_NOTE = "The submitted system: graph tools, then the fast path, the composer or more agent turns, with every fact checked in code.";
+
+function PipelinesTable({ site }: { site: Site }) {
+  const block = site.pipelines;
+  const rows = Object.entries(block?.results ?? {});
+  if (!block || !rows.length) return null;
+  const fixed = (n: number | null | undefined, digits: number) => (typeof n === "number" ? n.toFixed(digits) : "—");
+  const secs = (ms: number | null | undefined) => fixed(typeof ms === "number" ? ms / 1000 : null, 2);
+  return (
+    <section className="panel table-panel pipelines-panel">
+      <div className="panel-head">
+        <h3>Three pipelines on the public 50</h3>
+        <span className="dim small">Same model, graph and judge</span>
+      </div>
+      <div className="table-scroll">
+        <table className="doc-table pipelines-table">
+          <thead>
+            <tr>
+              <th scope="col">Pipeline</th>
+              <th scope="col" className="num">Accuracy (F1)</th>
+              <th scope="col" className="num">Status correct</th>
+              <th scope="col" className="num">Citation P / R</th>
+              <th scope="col" className="num">Tokens / q</th>
+              <th scope="col" className="num">LLM calls / q</th>
+              <th scope="col" className="num">Latency p50 / p95</th>
+              <th scope="col" className="num">Cost</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map(([name, p]) => {
+              const agent = String(p.agent ?? "");
+              const ours = !agent.startsWith("baseline");
+              const label = name.replace(/\s*\(.*\)\s*$/, "") || name;
+              const note = PIPELINE_NOTES[agent] ?? (ours ? SUBMITTED_NOTE : null);
+              return (
+                <tr key={name} className={ours ? "is-ours" : ""}>
+                  <th scope="row">
+                    <span className="pipeline-name">{label}</span>
+                    {note && <span className="pipeline-note">{note}</span>}
+                  </th>
+                  <td className="num">{pct(p.accuracy_pct, 2)}</td>
+                  <td className="num">
+                    {p.status_correct} / {p.questions}
+                  </td>
+                  <td className="num">
+                    {fixed(p.citation_precision, 3)} / {fixed(p.citation_recall, 3)}
+                  </td>
+                  <td className="num">{int(p.tokens_per_question_avg)}</td>
+                  <td className="num">{fixed(p.llm_calls_per_question_avg, 2)}</td>
+                  <td className="num">
+                    {secs(p.latency_ms_p50)} / {secs(p.latency_ms_p95)} s
+                  </td>
+                  <td className="num">{usd(p.cost_usd_total)}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      <p className="dim small pipelines-foot">
+        {block.note ? `${block.note} ` : ""}Cost is for the whole set. Source: <span className="mono">{block.source}</span>.
+      </p>
+    </section>
   );
 }
 
@@ -155,14 +228,17 @@ export function ResultsPage({ site, runs, runErrors, loadRun, live, titleOf, onC
     <div className="page results-page">
       <div className="page-head">
         <div>
-          <div className="eyebrow">Recorded runs · tag {site.tag} · commit {site.commit?.slice(0, 7)}</div>
+          <div className="eyebrow">
+            Recorded runs · {site.version ? `${site.version} · ` : ""}tag {site.tag} · commit {site.commit?.slice(0, 7)}
+            {run?.meta.model_label || run?.meta.model ? ` · ${run.meta.model_label || run.meta.model}` : ""}
+          </div>
           <h1>Results</h1>
           <p className="lede">Every number here is recomputed from the answer files that were submitted. Open a question to see its full trace, or re-run it live.</p>
         </div>
         <div className="seg seg-lg" role="tablist" aria-label="Question set">
           {SPLITS.map((s) => (
             <button key={s.id} type="button" role="tab" aria-selected={split === s.id} className={split === s.id ? "is-on" : ""} onClick={() => setSplit(s.id)}>
-              {s.label} {site.runs[s.id] ?? runs[s.id]?.rows.length ?? ""}
+              {s.id === "dev" && (site.dev?.label || runs.dev?.meta.label) ? (site.dev?.label || runs.dev!.meta.label)!.replace(/\s*\(\d+\)$/, "") : s.label} {site.runs[s.id] ?? runs[s.id]?.rows.length ?? ""}
               <small>{s.note}</small>
             </button>
           ))}
@@ -208,6 +284,8 @@ export function ResultsPage({ site, runs, runErrors, loadRun, live, titleOf, onC
               <Bars rows={rows} value={(r) => r.input_tokens + r.output_tokens} format={(n) => int(n)} label="Tokens per question" />
             </div>
           </section>
+
+          {split === "public" && <PipelinesTable site={site} />}
 
           <section className="panel table-panel">
             <div className="table-tools">

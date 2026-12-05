@@ -365,7 +365,8 @@ export function App() {
       <footer className="footer">
         {site && (
           <span>
-            {site.tag} · {site.commit?.slice(0, 7)} · {site.model} · data exported {new Date(site.generated_at).toLocaleDateString("en-GB")}
+            {site.version ? `${site.version} · ` : ""}
+            {site.tag} · {site.commit?.slice(0, 7)} · {site.model_label ?? site.model} · data exported {new Date(site.generated_at).toLocaleDateString("en-GB")}
           </span>
         )}
       </footer>

@@ -10,7 +10,7 @@ Provider, evaluation and answer-composition release. The runtime model is DeepSe
 composer call writes the answer from the rows already fetched, and the ReAct loop runs only when
 that answer is not fully established. Every change was decided by an independent Gemini judge on
 public 50 and a new dev set. The graph data is unchanged since v3.7. Measurements per phase are in
-`V4_PROGRESS.md`; final results: see "Results" in `README.md`.
+`docs/V4_PROGRESS.md`; final results: see "Results" in `README.md`.
 
 - **Phase 0: provider, rate limiter, judge.**
   - Runtime `deepseek-ai/DeepSeek-V4.1-Flash-1017-Fast` on `inference.baseten.co`. With thinking

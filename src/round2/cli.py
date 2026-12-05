@@ -34,6 +34,11 @@ def main(argv: list[str] | None = None) -> int:
     runner.add_argument("questions", type=input_file)
     runner.add_argument("answers", type=Path)
     runner.add_argument("--structured", action="store_true", help="Read explicit JSONL tool plans.")
+    baseline = commands.add_parser("baseline", prog="./run_baseline.sh",
+                                   description="One-retrieval, one-call RAG or GraphRAG baseline runner.")
+    baseline.add_argument("--pipeline", choices=("rag", "graphrag"), required=True)
+    baseline.add_argument("questions", type=input_file)
+    baseline.add_argument("answers", type=Path)
     asker = commands.add_parser("ask", prog="./ask.sh", description="Ask a single live question against TigerGraph.")
     asker.add_argument("question", type=str, help="Question text to answer live.")
     asker.add_argument("--qid", type=str, default="live-001", help="Optional question ID for trace logs.")
@@ -75,6 +80,15 @@ def main(argv: list[str] | None = None) -> int:
         if args.questions.resolve() == args.answers.resolve() or args.answers.is_dir():
             raise ValueError("Choose an answer file distinct from the questions file.")
         settings = Settings.load()
+        if args.command == "baseline":
+            from .baselines import AGENT_NAMES, baseline_factory
+            from .runner import run_questions
+
+            result = run_questions(settings, args.questions, args.answers,
+                                   agent_factory=baseline_factory(args.pipeline),
+                                   agent_name=AGENT_NAMES[args.pipeline])
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return 0
         if args.structured:
             from .structured import run_structured as run
         else:

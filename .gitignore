@@ -24,3 +24,6 @@ evaluation/.judge_cache.jsonl
 !/submission/round2/*.json
 !/submission/round2/logs/
 !/submission/round2/logs/*.jsonl
+!/submission/round2/pipelines/
+!/submission/round2/pipelines/*.jsonl
+!/submission/round2/pipelines/*.json

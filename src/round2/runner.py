@@ -73,7 +73,15 @@ def _absorb_steps(meta: dict, steps: list[dict]) -> None:
                 limits[field] = value if limits[field] is None else pick(limits[field], value)
 
 
-def run_questions(settings, questions: Path, answers: Path):
+def _default_agent(conn, trace, model, catalog):
+    return Agent(conn, trace, model, catalog=catalog)
+
+
+def run_questions(settings, questions: Path, answers: Path, *,
+                  agent_factory=None, agent_name: str = "v4_react_composer"):
+    """`agent_factory(conn, trace, model, catalog)` returns an object whose `.answer(question)` gives
+    one answer line; the default is the ReAct agent that ./run.sh uses."""
+    make_agent = agent_factory or _default_agent
     cfg = ModelSettings.load()
     # One affinity value per run, so the provider can reuse the shared prompt prefix across questions.
     session_id = uuid4().hex
@@ -94,7 +102,7 @@ def run_questions(settings, questions: Path, answers: Path):
             "model": cfg.model, "seed": cfg.seed, "provider": "chat_completions",
             "model_host": urlsplit(cfg.url).hostname, "temperature": cfg.temperature,
             "reasoning_effort": cfg.reasoning_effort or None, "thinking_param": cfg.thinking_param,
-            "agent": "v4_react_composer",
+            "agent": agent_name,
             "session_affinity": cfg.session_affinity, "session_id": session_id,
             "rate_limits": {"rpm": cfg.rpm, "tpm": cfg.tpm,
                             "observed_limit_requests": None, "observed_limit_tokens": None,
@@ -137,7 +145,7 @@ def run_questions(settings, questions: Path, answers: Path):
                     meta["pacing_wait_ms"] += int(round(waited * 1000))
                     trace = TraceRecorder(qid, log, max_graph_calls=cfg.max_graph_calls)
                     model = Model(cfg, trace, session_id=session_id, limiter=limiter)
-                    answer = Agent(conn, trace, model, catalog=catalog).answer(question)
+                    answer = make_agent(conn, trace, model, catalog).answer(question)
                     append_jsonl(staged, answer)
                     meta["questions"] += 1
                     meta["statuses"][answer["status"]] += 1

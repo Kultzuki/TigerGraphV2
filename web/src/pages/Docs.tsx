@@ -1,5 +1,6 @@
-// How it works: the pipeline, how documents become graph data, the tools, how the agent decides,
-// how code resolves disagreeing sources and checks every answer, the live graph counts, the rules
+// How it works: the pipeline, how documents become graph data, the tools, how the agent decides
+// (turn 1, fast path, composer, ReAct turns, per-fact validation; README "How the agent decides what
+// to do next" is the source), how code resolves disagreeing sources, the live graph counts, the rules
 // we hold ourselves to, and the commands to reproduce. Counts, the model name and the agent's limits
 // are read from the exported data (site.json, the run meta); a missing value shows "—".
 import { int } from "../lib/format";
@@ -22,13 +23,15 @@ function Pipeline({ site, tools }: { site: Site; tools: number }) {
     </g>
   );
   const arrow = (d: string) => <path className="pipe-arrow" d={d} markerEnd="url(#pipe-head)" />;
-  const model = site.model ? (site.model.length > 22 ? `${site.model.slice(0, 21)}…` : site.model) : "configurable model";
+  // The display label without its host ("DeepSeek V4.1 Flash 1017 Fast"), else the model id.
+  const name = site.model_label?.replace(/ on .*$/, "") || site.model;
+  const model = name ? (name.length > 22 ? `${name.slice(0, 21)}…` : name) : "configurable model";
   return (
     <svg
       className="pipeline"
-      viewBox="0 0 980 300"
+      viewBox="0 0 980 320"
       role="img"
-      aria-label="Pipeline: the corpus is parsed by code, claim extraction and mention linking into TigerGraph; a tool-calling agent queries it through TigerGraph tools, with claims resolved and the time policy applied by code; code validates the submitted answer and writes the answer line with its trace."
+      aria-label="Pipeline: the corpus is parsed by code, claim extraction and mention linking into TigerGraph. On turn 1 the model calls tools, which query TigerGraph, with claims resolved and the time policy applied by code. Code then answers from a structured tool's computed outputs after a review call (the fast path), or one composer call writes the answer, or more agent turns call the tools again. Code checks each fact against its cited rows and writes the answer line with its trace."
     >
       <defs>
         <marker id="pipe-head" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
@@ -40,21 +43,25 @@ function Pipeline({ site, tools }: { site: Site; tools: number }) {
       {box(230, 76, 210, "Claim extractor + linker", "LLM at build · cached in git", "warm")}
       {box(230, 152, 210, "Mentions + vectors", "Aho-Corasick · HNSW index")}
       {box(490, 76, 190, `TigerGraph ${g?.engine ?? ""}`.trim(), `${kilo(g?.total_vertices)} vertices · ${kilo(g?.total_edges)} edges`, "accent")}
-      {box(730, 0, 240, "ReAct agent", `${model} · tool calling`)}
-      {box(730, 92, 240, `${tools} tools + 2 control tools`, "claim resolver, time policy: code")}
-      {box(730, 184, 240, "submit_answer validator", "items vs. cited rows · code only", "warm")}
-      {box(490, 220, 190, "Answer line + trace", "every step, timed, logged")}
+      {box(722, 0, 236, model, "turn 1: tool call, asks + outputs")}
+      {box(722, 86, 236, `${tools} tools + 2 control tools`, "claim resolver, time policy: code")}
+      {box(722, 172, 236, "Fast path, composer, ReAct", "code + review, 1 call, turns 2–7")}
+      {box(722, 258, 236, "Checks + finalize (code)", "each fact vs. its cited rows", "warm")}
+      {box(490, 258, 190, "Answer line + trace", "every step, timed, logged")}
       {arrow("M180 51 C205 51 205 31 228 31")}
       {arrow("M180 51 C205 51 205 107 228 107")}
       {arrow("M180 51 C205 51 205 183 228 183")}
       {arrow("M440 31 C465 31 465 100 488 100")}
       {arrow("M440 107 L488 107")}
       {arrow("M440 183 C465 183 465 114 488 114")}
-      {arrow("M850 62 L850 90")}
-      {arrow("M850 154 L850 182")}
-      {arrow("M728 123 L682 112")}
-      {arrow("M682 100 L728 120")}
-      {arrow("M728 215 C700 240 700 251 682 251")}
+      {arrow("M840 62 L840 84")}
+      {arrow("M840 148 L840 170")}
+      {arrow("M840 234 L840 256")}
+      {arrow("M682 104 L720 104")}
+      {arrow("M720 122 L682 122")}
+      {/* ReAct turns call the tools again. */}
+      {arrow("M958 203 C976 203 976 117 960 117")}
+      {arrow("M720 289 L682 289")}
     </svg>
   );
 }
@@ -107,30 +114,43 @@ export function DocsPage({ site, graph, meta }: { site: Site; graph?: GraphData 
     ["Passages and event series", "Qwen3-Embedding-0.6B, 512-d prefix", "HNSW vector attributes Passage.emb and EventSeries.emb"],
   ];
 
+  // Follows "How the agent decides what to do next" in the README, step for step.
   const steps: [string, string][] = [
     [
-      "One bounded loop",
-      `A single ReAct loop with native tool calling. The model sees the question, the tool schemas and a catalog of the Games editions and sports in the graph, and chooses its own calls: ${TOOLS.length} TigerGraph tools, set_time_policy and submit_answer. Limits per question: ${limits}; the last turn may only submit.`,
+      "Turn 1",
+      `The model sees the system prompt, a catalog of the Games editions and sports in the graph, the question and ${TOOLS.length + 2} tool schemas: ${TOOLS.length} TigerGraph tools, set_time_policy and submit_answer. It must call at least one tool. If one structured tool answers every result the question asks for, the model calls only that tool with asks (each requested result, in order) and outputs (outputs[i] computes asks[i]).`,
     ],
     [
       "Fast path",
-      "If one structured tool covers every result the question asks for, the model calls only that tool, naming each requested result (asks) and the output that computes it. Code computes the outputs with ties and checks coverage. A separate model call then sees the question and the computed results, not the planner's asks, and maps every requested result to an output. Only when that review covers the whole question does code write the answer; otherwise the loop continues with the rows already fetched.",
+      "Code computes the outputs only when this is the question's first and only retrieval call, every ask has an output, coverage is complete (all editions, ties kept, no truncation, no linked claim) and the time policy hides no cited source. A separate model call, review_projection, then sees the question and the computed outputs, not the asks. For each request it names the output, the attribute asked about each item (a time, a score, a reason) and the field that states it. Code checks that the output was declared and that the field exists, so a list of names never answers a request for scores. If anything is unmapped, the agent goes on with the rows already fetched and the graph is not queried again.",
     ],
     [
       "Time policy",
-      "When the question fixes an instant and asks what was known or in force then, the model calls set_time_policy (known_by or valid_at). Sources published after the instant, or not in force at it, are hidden from every observation, earlier ones included, and can neither support the answer nor be cited. The instant's year must be grounded in the question or in dated evidence already shown.",
+      "When the question fixes an instant and asks what was known or in force then, the model calls set_time_policy (known_by or valid_at). Code applies it before any other call in the same turn. Sources published after the instant, or not in force at it, are hidden from every observation, earlier ones included, and can neither support the answer nor be cited. The instant's year must be grounded in the question or in dated evidence already shown.",
     ],
     [
-      "More turns",
-      "Every row the model sees has a reference (o2.3 = row 3 of observation 2, o2.s = its code-computed summary). The model can search text (vector and lexical seeds, Personalized PageRank over mentions), read a document, parse its tables or pull a claim ledger. An identical TigerGraph request within one question is served from a per-question cache, logged as a cache hit, not a query.",
+      "Composer",
+      "If turn 1 fetched evidence and the fast path did not answer, one composer call writes the answer instead of a second turn. It gets no retrieval tool schemas, only a forced submit_answer with an optional needs list. Its one message is compact: the question, the turn-1 asks, the time policy, the observations as shown (at most 48,000 characters) and code notes. Code validates the submission like any other, with one retry. The composer settles only fully established answers. It runs only when a tool call succeeded, no time-policy call failed, graph budget is left and at least 4 model calls remain.",
+    ],
+    [
+      "ReAct turns",
+      "If the composer derives partial or not_in_corpus, asks for more rows, is rejected twice or fails, the trace shows \"Back to agent loop\" and the ReAct loop continues at turn 2 with the same messages. The composer's calls are not added to them. Every row has a ref (o2.3 = row 3 of observation 2, o2.s = its code-computed summary). The model can search text, read a document, inspect a table, pull the claim ledger or retry a structured tool. An empty filtered search is repeated once over the whole corpus. An identical TigerGraph request within one question comes from a per-question cache, logged as a cache hit, not a query.",
     ],
     [
       "Submit and validate",
-      "submit_answer lists every requested item with its value and the row references that state it, or a computation over them. Code checks each item against its own cited rows: numbers, names, proper and content words, the subject a number is stated about, and computations it repeats itself. A value whose own supporting claim is typed unavailable or unconfirmed cannot be established. Failing items go back to the model with reasons; after 2 rejections, on the last turn or on an identical resubmission, they are dropped.",
+      "submit_answer carries one item per asked fact, plus context items. Each item has a value, the refs that state it, established true or false, an optional computation (count, sum, min, max, mean, difference, ratio) and, for a context item, an optional qualifies index. Code checks each item against its own cited rows: numbers, names and content words must be stated there, a number must be stated about the same subject, and code repeats every computation. Clock times such as 1:43.14 or \"11 minutes 15 seconds\" are read as seconds, so a difference, min, max, sum or mean of times is a time; a ratio of two times is a plain number. A value whose own claim is typed unavailable or unconfirmed cannot be established.",
+    ],
+    [
+      "Qualifiers and premises",
+      "An asked fact whose value is only a number the question states (2 for \"which two\") becomes context, so it cannot make the answer partial. A validated context item with a valid qualifies index is attached to that asked item; a bad index is ignored and recorded. A failing context item that qualifies nothing is dropped; a failing qualifier still rejects. Refs, long hex ids and tool or field names are stripped from the explanation before its sentences are checked. Failing items go back to the model with reasons. After 2 rejections, on the last turn or on an identical resubmission, they are dropped.",
     ],
     [
       "Answer, status, abstention",
-      "Code renders the answer and explanation from the validated items only, one item: value line each, with asked items that are not established stated as missing. Citations are the union of the per-item documents. The status is the more conservative of the model's claim and the one the items support. not_in_corpus also needs a corpus-wide search or an authoritative record that the value is unavailable.",
+      "Code writes the answer from the validated asked items: one \"item: value\" line each, or the value itself when one item is asked. Qualifiers follow their value in parentheses, or go into the explanation for a list or table. Asked items that are not established are stated as missing. The explanation keeps only the model's sentences that the evidence states. Citations are the union of the item and qualifier documents. The status is the more conservative of the model's claim and the one the items support: all established is answered, some is partial, none is not_in_corpus. not_in_corpus also needs a corpus-wide search or an authoritative record that the value is unavailable.",
+    ],
+    [
+      "Limits",
+      `At most ${limits} per question. The fast-path review and the composer count as model calls. The last turn may only call submit_answer, and so may any turn once a budget is nearly spent. A tool that runs out of graph budget returns an error with nothing shown (event scans return the pages read, marked truncated), and the next turn must submit.`,
     ],
   ];
 
@@ -138,6 +158,7 @@ export function DocsPage({ site, graph, meta }: { site: Site; graph?: GraphData 
     "Conflicts between sources are settled by deterministic code, not by the model: the claim resolver applies the rules above and the model reads its verdicts and resolution notes.",
     "A time policy (known_by or valid_at an instant) hides every source not yet published, or not in force, at that instant: in later and earlier observations alike, and in the citations.",
     "The model's own answer text is not emitted: code writes the answer and explanation from the items that pass validation.",
+    "Every LLM call is counted, including the fast-path review, the composer calls and retries.",
     "not_in_corpus is accepted only after a corpus-wide search or an authoritative record that the value is unavailable; a narrow lookup that finds nothing is not enough. Absence of a record never proves a negative.",
     "No question-specific rules: code runs no regex on the question's wording, and no question ids, benchmark file names or answers appear in runtime code; tests/test_boundaries.py checks both. The question grounds no value; code reads it only as a literal string.",
     "The dev set was written from the corpus and shares no question with the public set.",
@@ -159,11 +180,14 @@ export function DocsPage({ site, graph, meta }: { site: Site; graph?: GraphData 
           <div className="eyebrow">Architecture</div>
           <h1>Every answer, traced to the graph</h1>
           <p className="lede">
-            {site.name} turns the corpus into a typed TigerGraph graph and lets one tool-calling agent plan its own lookups over installed GSQL queries.
-            Code then resolves disagreeing sources, applies any time cut-off, and accepts only the requested items it can check against the rows they cite.
+            {site.name} turns the corpus into a typed TigerGraph graph. On the first turn a tool-calling model looks up what the question needs through
+            installed GSQL queries. Code then answers from the computed outputs, or one composer call writes the answer from the rows already fetched, or
+            the agent takes more turns. Code resolves disagreeing sources, applies any time cut-off, and accepts only the facts it can check against the
+            rows they cite.
           </p>
           <p className="dim small">
-            Model in the exported runs: <span className="mono">{site.model ?? meta?.model ?? "—"}</span> (configurable). Graph <span className="mono">{g?.name ?? "—"}</span>.
+            Model in the exported runs: <span className="mono">{site.model_label ?? site.model ?? meta?.model_label ?? meta?.model ?? "—"}</span>
+            {site.model && site.model_label ? <> (<span className="mono">{site.model}</span>)</> : null} (configurable).{site.judge_model ? <> Judge <span className="mono">{site.judge_model}</span>.</> : null} Graph <span className="mono">{g?.name ?? "—"}</span>.
             {site.repo && (
               <>
                 {" "}
@@ -207,8 +231,9 @@ export function DocsPage({ site, graph, meta }: { site: Site; graph?: GraphData 
       </section>
       <section className="doc-section">
         <SectionTitle eyebrow="Answer" title="The tools">
-          {TOOLS.length} tools read TigerGraph through installed queries. Two more are control tools: set_time_policy fixes the instant the question asks about, and
-          submit_answer hands the answer to the validator.
+          {TOOLS.length} tools read TigerGraph through installed queries. The five structured tools (olympic_events, olympic_medals, athlete_results, films,
+          office_succession) also take asks and outputs for the turn-1 fast path. Two more are control tools: set_time_policy fixes the instant the question asks about, and submit_answer hands
+          the answer to the validator.
         </SectionTitle>
         <div className="panel table-scroll">
           <table className="doc-table">
@@ -232,7 +257,10 @@ export function DocsPage({ site, graph, meta }: { site: Site; graph?: GraphData 
         </div>
       </section>
       <section className="doc-section">
-        <SectionTitle eyebrow="Decide" title="How the agent decides what to do next" />
+        <SectionTitle eyebrow="Decide" title="How the agent decides what to do next">
+          After turn 1, code answers from a structured tool's computed outputs when it can (the fast path). Otherwise one composer call writes the answer
+          from the rows already fetched. Only when that answer is not fully established does the agent take more turns.
+        </SectionTitle>
         <div className="steps-grid decide-grid">
           {steps.map(([title, text], i) => (
             <div key={title} className="panel step-card">

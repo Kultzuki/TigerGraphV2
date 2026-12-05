@@ -1,0 +1,45 @@
+{
+ "RAG (vector search only)": {
+  "questions": 50,
+  "accuracy_pct": 57.42,
+  "status_correct": 25,
+  "citation_precision": 0.681,
+  "citation_recall": 0.576,
+  "tokens_per_question_avg": 2216.7,
+  "llm_calls_per_question_avg": 1.0,
+  "latency_ms_p50": 825.5,
+  "latency_ms_p95": 1739,
+  "cost_usd_total": 0.082295,
+  "agent": "baseline_rag",
+  "source_sha256": "c943e06c67c0fe7193dc55c95d907e6fd61f15a6fd1c92679a84b950332c4f9a"
+ },
+ "GraphRAG (vector + lexical seeds + PPR, reranked)": {
+  "questions": 50,
+  "accuracy_pct": 70.73,
+  "status_correct": 33,
+  "citation_precision": 0.694,
+  "citation_recall": 0.721,
+  "tokens_per_question_avg": 2698.8,
+  "llm_calls_per_question_avg": 1.0,
+  "latency_ms_p50": 1878.0,
+  "latency_ms_p95": 3025,
+  "cost_usd_total": 0.09781,
+  "agent": "baseline_graphrag",
+  "source_sha256": "c943e06c67c0fe7193dc55c95d907e6fd61f15a6fd1c92679a84b950332c4f9a"
+ },
+ "Agentic GraphRAG (submitted)": {
+  "questions": 50,
+  "accuracy_pct": 95.16,
+  "status_correct": 48,
+  "citation_precision": 0.939,
+  "citation_recall": 0.938,
+  "tokens_per_question_avg": 16185.1,
+  "llm_calls_per_question_avg": 2.86,
+  "latency_ms_p50": 2271.5,
+  "latency_ms_p95": 5825,
+  "cost_usd_total": 0.221647,
+  "agent": "v4_react_composer",
+  "source_sha256": "dd527d2745736694b3cb8a604f4159b8188699f91950e969533d79d3e75bcbb9"
+ },
+ "_method": "All three answered the 50 public questions with the same model (DeepSeek V4.1 Flash 1017 Fast on Baseten), graph and judge (Gemini 4 Neon, evaluation/judge_public.py). RAG and GraphRAG make one retrieval and one LLM call (src/round2/baselines.py, ./run_baseline.sh); p95 is nearest-rank."
+}

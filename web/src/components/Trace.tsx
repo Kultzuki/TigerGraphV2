@@ -1,20 +1,25 @@
 // The answer's trace: a waterfall of every step's time, then the steps grouped under the agent
 // turn that issued them. TigerGraph steps expand to show the installed query's parameters; the
-// validator, coverage and time-policy steps expand to show their item checks and withheld docs.
+// validator, coverage and time-policy steps expand to show their item checks and withheld docs; the
+// v4 composer steps (compose, compose_rejected, escalate_react) show why the composer was rejected or
+// handed the question back to the agent loop.
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   compactArgs,
   droppedItems,
   droppedSentences,
+  escalationNeeds,
   int,
   isLLM,
+  modelName,
   seconds,
   shortJSON,
   stepState,
   stepSummary,
   stepTitle,
   validationItems,
+  validatorNotes,
 } from "../lib/format";
 import type { TraceStep } from "../lib/types";
 import { Value } from "./AnswerBody";
@@ -65,8 +70,14 @@ function StateChip({ step }: { step: TraceStep }) {
   const label =
     step.tool === "validate_answer" && state === "warn"
       ? "rebuilt"
-      : step.tool === "submit_rejected"
+      : step.tool === "submit_rejected" || step.tool === "compose_rejected"
         ? "rejected"
+        : step.tool === "escalate_react"
+          ? "handed back"
+          : step.tool === "model_backoff"
+            ? "retried"
+            : step.tool === "absence_check" && state === "ok"
+              ? "searched"
         : step.tool === "set_time_policy" || step.tool === "apply_time_policy"
           ? "applied"
           : step.tool === "graph_cache_hit"
@@ -86,7 +97,7 @@ function Detail({ step }: { step: TraceStep }) {
     return (
       <>
         <StateChip step={step} />
-        <span className={tone === "fail" || tone === "warn" ? "warn-text" : "dim"} title={step.tool === "submit_rejected" ? String(step.reason ?? "") : undefined}>
+        <span className={tone === "fail" || tone === "warn" ? "warn-text" : "dim"} title={step.tool === "submit_rejected" || step.tool === "compose_rejected" ? String(step.reason ?? "") : undefined}>
           {shortJSON(summary, 240)}
         </span>
       </>
@@ -158,7 +169,8 @@ function checkBody(step: TraceStep): ReactNode | null {
     const items = validationItems(step);
     const sentences = droppedSentences(step);
     const dropped = droppedItems(step);
-    if (!items.length && !sentences.length && !dropped.length) return null;
+    const notes = validatorNotes(step);
+    if (!items.length && !sentences.length && !dropped.length && !notes.length) return null;
     return (
       <>
         {items.length > 0 && (
@@ -169,6 +181,8 @@ function checkBody(step: TraceStep): ReactNode | null {
                 <span>
                   {item.item || `item ${i + 1}`}
                   {item.kind && item.kind !== "fact" && <span className="dim"> · {item.kind}</span>}
+                  {item.qualifies !== undefined && <span className="dim"> · qualifies item {item.qualifies + 1}</span>}
+                  {item.computationIgnored && <span className="dim"> · computation ignored</span>}
                   {item.reasons.length > 0 && <span className="warn-text"> · {item.reasons.join("; ")}</span>}
                 </span>
               </li>
@@ -176,6 +190,11 @@ function checkBody(step: TraceStep): ReactNode | null {
           </ul>
         )}
         {dropped.length > 0 && <div className="warn-text">Dropped from the answer: {dropped.join("; ")}</div>}
+        {notes.map((note) => (
+          <div key={note.label} className="dim">
+            {note.label}: {note.items.join("; ")}
+          </div>
+        ))}
         {sentences.length > 0 && (
           <div className="warn-text">
             Dropped from the explanation:
@@ -200,11 +219,20 @@ function checkBody(step: TraceStep): ReactNode | null {
     if (step.computation) rows.push(["computation", <span className="mono">{JSON.stringify(step.computation)}</span>]);
     if (typeof step.computed === "string") rows.push(["code computed", step.computed]);
     if (Array.isArray(step.citations)) rows.push(["documents", <span className="mono">{step.citations.length ? step.citations.join(", ") : "none"}</span>]);
+    for (const q of Array.isArray(step.qualifiers) ? step.qualifiers : [])
+      rows.push([
+        "qualifier",
+        <>
+          {q.item}
+          {q.value !== undefined && q.value !== null && <> · <Value value={q.value} depth={2} /></>}
+          {Array.isArray(q.citations) && q.citations.length > 0 && <span className="mono dim"> · {q.citations.join(", ")}</span>}
+        </>,
+      ]);
     if (typeof step.reason === "string" && step.reason) rows.push(["reason", step.reason]);
     return (
       <dl className="trace-kv">
-        {rows.map(([k, v]) => (
-          <div key={k} className="trace-kv-row">
+        {rows.map(([k, v], i) => (
+          <div key={`${k}${i}`} className="trace-kv-row">
             <dt>{k}</dt>
             <dd>{v}</dd>
           </div>
@@ -240,8 +268,50 @@ function checkBody(step: TraceStep): ReactNode | null {
       </>
     );
   }
-  if (step.tool === "submit_rejected") {
+  if (step.tool === "submit_rejected" || step.tool === "compose_rejected") {
     return step.reason ? <pre>{String(step.reason)}</pre> : null;
+  }
+  if (step.tool === "escalate_react") {
+    const needs = escalationNeeds(step);
+    const reason = String(step.reason ?? "").trim();
+    if (!needs.length && !reason) return null;
+    return (
+      <>
+        {reason && reason !== "needs" && <div className="dim">Reason: {reason}</div>}
+        {needs.length > 0 && (
+          <>
+            <div className="dim">The composer asked the agent loop to retrieve:</div>
+            <ul className="trace-checks">
+              {needs.map((n, i) => (
+                <li key={i} className="is-bad">
+                  <span className="trace-check-icon" aria-hidden>→</span>
+                  <span>
+                    {n.what}
+                    {n.why && <span className="dim"> · {n.why}</span>}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+      </>
+    );
+  }
+  if (step.tool === "absence_check" && typeof step.query === "string") {
+    return (
+      <dl className="trace-kv">
+        <div className="trace-kv-row">
+          <dt>query</dt>
+          <dd>{step.query}</dd>
+        </div>
+        {typeof step.ref_prefix === "string" && (
+          <div className="trace-kv-row">
+            <dt>observation</dt>
+            <dd className="mono">{step.ref_prefix}</dd>
+          </div>
+        )}
+      </dl>
+    );
   }
   if (step.tool === "coverage_check") {
     const rows: [string, string[]][] = [
@@ -374,8 +444,16 @@ export function Trace({ steps, latency, focus }: { steps: TraceStep[]; latency: 
                 <span className="turn-badge">{stepTitle(group.head)}</span>
                 <span className="dim">
                   {int(group.head.input_tokens)} in · {int(group.head.output_tokens)} out
-                  {group.head.cache_hit_tokens ? ` · ${Math.round((100 * Number(group.head.cache_hit_tokens)) / Math.max(1, Number(group.head.input_tokens)))}% cached` : ""}
+                  {group.head.cache_hit_tokens
+                    ? ` · ${int(Number(group.head.cache_hit_tokens))} cache-hit (${Math.round((100 * Number(group.head.cache_hit_tokens)) / Math.max(1, Number(group.head.input_tokens)))}%)`
+                    : ""}
+                  {group.head.reasoning_tokens ? ` · ${int(group.head.reasoning_tokens)} reasoning` : ""}
                 </span>
+                {typeof group.head.served_model === "string" && group.head.served_model && (
+                  <span className="chip chip-muted mono" title={`Model the provider reports serving this call: ${group.head.served_model}`}>
+                    {modelName(group.head.served_model)}
+                  </span>
+                )}
                 <span className="trace-ms">{seconds(group.head.ms)}</span>
               </div>
             )}

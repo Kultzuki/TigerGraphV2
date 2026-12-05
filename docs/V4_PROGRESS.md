@@ -474,3 +474,57 @@ Status: **runs and bundle done; commit, tag and push are left for the user.**
   the graph is unchanged since v3.7.
 - **Baseten spend in Phase 7:** about $0.95. Key 3 has about $0.30 left, key 4 about $0.76 and
   key 5 $1.
+
+## After the tag: three pipelines, web app, cleanup
+
+- **Why:** the submission form asks for accuracy, tokens and latency of three pipelines (RAG,
+  GraphRAG, Agentic GraphRAG) on the public 50.
+- **What was added:** `src/round2/baselines.py` and `./run_baseline.sh`. Each baseline makes one
+  retrieval and one LLM call, with the same model, graph and judge as the agent.
+  - **RAG:** HNSW vector search only.
+  - **GraphRAG:** vector plus lexical seeds, PageRank, reranking, and claim and film enrichment.
+  - **Agent unchanged:** `hipporag_search(enrich=...)` and `run_questions(agent_factory=...)`
+    default to the old behaviour.
+
+  | Pipeline | F1 | Status | Tokens/q | p50 / p95 | Cost for 50 |
+  |---|---:|---:|---:|---|---:|
+  | RAG | 57.42 | 25/50 | 2,217 | 0.83 / 1.74 s | $0.082 |
+  | GraphRAG | 70.73 | 33/50 | 2,699 | 1.88 / 3.03 s | $0.098 |
+  | Agentic GraphRAG (submitted) | 95.16 | 48/50 | 16,185 | 2.27 / 5.83 s | $0.222 |
+
+  Artifacts are in `submission/round2/pipelines/`.
+- **Web app:**
+  - Labels for the v4 trace steps, served model and cache hits on LLM steps, and qualifiers under
+    each fact.
+  - Data re-exported from the v4.0 bundle, with the holdout as the dev run.
+  - `web/dist` rebuilt with bun; it serves no hidden data.
+- **Cleanup:**
+  - Removed the v3 plan, the old live validators (`tests/validate_phase*.py`,
+    `tests/probe_phase0.py`) and their fixtures.
+  - Moved the v4 plan and this log to `docs/`.
+- **Checks:** 378 tests pass, `check_submission.py --tag round2-submission-v4.0` passes, and the
+  build caches are verified.
+- **Baseten:** key 4 has about $0.58 left and key 5 $1.
+
+## Same-judge comparison with other entries (public 50)
+
+Every entry's submitted public answers were graded by the same Gemini 4 Neon judge
+(`evaluation/judge_public.py`, judge files in `outputs/competitors/`, not committed). Judge cost
+was $1.32.
+
+| Entry | F1 | Status | Fully correct | Tokens/q | Latency p50 / p95 | Cost for 50 |
+|---|---:|---:|---:|---:|---|---:|
+| AgentNinja | 99.18 | 50/50 | 47 | 8.5k | 13.4 / 37.6 s | $0.38 |
+| Ours v3.7 (official DeepSeek) | 99.18 | 50/50 | 47 | 14.7k | 3.7 / 11.8 s | $0.06 |
+| chittor | 98.81 | 50/50 | 47 | 5.8k | 10.2 / 17.6 s | $1.03 |
+| Stellium | 97.18 | 49/50 | 44 | 3.8k | 3.1 / 7.0 s | $0.56 |
+| **Ours v4 (submitted)** | **95.16** | 48/50 | 42 | 16.2k | **2.3 / 5.8 s** | $0.22 |
+| harsh | 93.60 | 48/50 | 39 | 18.6k | 8.1 / 22.0 s | $0.44 |
+
+- **Accuracy:** on public, v4 ranks fifth of these six.
+- **Speed:** v4 has the best latency of all six.
+- **Cost:** v4 is the cheapest of the five teams' current entries (v3.7's $0.06 was cheaper still).
+- **Tokens:** v4 uses the second-most tokens per question.
+- **Public is a seen set.** Competitors' prompts quote public question wording, and every team
+  developed against it.
+- **Only one other unseen measure exists:** our dev holdout, which competitors cannot be run on.
