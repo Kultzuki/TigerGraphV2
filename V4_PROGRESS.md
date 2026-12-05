@@ -370,3 +370,60 @@ n/m: not measured.
   About $2 is left: roughly 3 public runs or one full dev run. Phase 4 needs a payment method
   (budget cap set).
 - **Gemini:** about $9.95 of $30 (judging $3.56, dev authoring $6.39).
+
+## Phase 4: token reduction (reduced scope)
+
+Status: **done, without the token target; the full planner was not built.**
+
+- **Measured first (Phase 3 runs):** 54–76% of tokens go to questions that leave the composer and
+  run the ReAct loop, at 31–38k tokens each. Those long loops are also the most accurate
+  questions: 3–5 turns average 0.98–0.99 judge score, against 0.93 for one-turn answers. So cutting
+  turns trades away accuracy.
+- **Built and measured: repair rounds** (`381e40d`). After a composition that cannot settle, the
+  model runs one targeted retrieval turn with a message naming what is missing, and the composer
+  runs again (up to 2 rounds).
+  - dev_quick result: 23.5k tokens per question (+5%), 3.9 calls per question, F1 94.9 against
+    97.8. No gain, so it is switched off (`MAX_REPAIRS = 0`, `8d1ce44`); the code and its test stay.
+- **Not built:** the typed multi-step planner from the plan. Given the measurements above and the
+  credit budget, it is high-risk for a token metric worth 10%; Phase 6 can try schema and prompt
+  compaction instead.
+
+## Phase 5: accuracy (general mechanisms)
+
+Status: **done.**
+
+| Commit | Fix |
+|---|---|
+| `1218a6e` | **Clock times are numbers in computations:** `h:mm:ss`, `m:ss.ff` and unit forms ("11 minutes 15 seconds"); difference, min, max, sum and mean over times; unit words allowed for computed times only. **`medallists` view:** all podium places, colour filter, completeness rules. **`winning_mark` metric:** for trend and extrema, gaps for missing or unparseable marks, ties kept, mixed units are a gap. **Output meanings** in the olympic_medals schema |
+| `ac04101`, `989e727` | **Projection review:** sees meanings and short lists whole; names each request's `attribute` and the output `field` that states it, and code checks that field exists in the entries. A list of names no longer "answers" a score or a reason |
+
+Tests: 371, all passing.
+
+### Results (Baseten Fast, Gemini 4 Neon judge)
+
+| Code | Public F1 | Public status | Holdout F1 | Holdout status | dev_quick F1 | Tokens/q (public / holdout) |
+|---|---:|---:|---:|---:|---:|---:|
+| Phase 0 baseline | 89.9 / 92.4 | 48 / 47 | 87.5 | 34/40 | 93.3 | 17.9k / 24.8k |
+| Phase 3 (`371e66d`) | 95.1 | 47 | 91.7 | 37/40 | 97.8 | 15.1k / 25.8k |
+| Phase 5 run A (`1218a6e`) | **98.3** | 49 | n/m | n/m | 93.8 | 14.4k / n/m |
+| Phase 5 final (`989e727`) | 95.9 | 49 | **92.1** | 37/40 | 97.0 | 16.3k / 24.5k |
+| v3.7 code on Baseten | 94.8 | 48 | 82.9 | 37/40 | n/m | 13.2k / n/m |
+
+n/m: not measured.
+
+- **Public across the two Phase 5 runs:** 98.3 and 95.9, mean 97.1. Run-to-run noise on 50
+  questions is about 2.5 points, as measured in Phase 0.
+- **Fixed by Phase 5:** public 001 (repeat winners) and 019; holdout 009 and 010 (all
+  medallists), 020 (winning-time trend) and 016 (time difference, in run A).
+- **Still flaky between runs:** dev2-055 (indirect evidence; ends `not_in_corpus` in some runs),
+  dev2-042 (two-hop office dates), and public 024, 038, 039 and 043 (missing details).
+- **Latency (final public):** p50 2.5 s, p95 6.9 s. Every LLM step was served by the Fast slug.
+
+### Spend
+
+- **Baseten key 1:** about $4.50 of $4.99 used, so it is retired. The rest of key 1 is kept in
+  `.env` as `BASETEN_KEY_1`.
+- **Baseten key 2:** now active; $0.23 used.
+- **Baseten keys 3–5:** untouched, $1 each.
+- **Phases 4–5 together:** about $1.75 of Baseten.
+- **Gemini:** about $11.3 of $30.
