@@ -1,59 +1,44 @@
-# Round 2 Agentic GraphRAG on TigerGraph
+# Round 2 Agentic GraphRAG on TigerGraph (Meridian v5.0 / R11)
 
 An agent that answers questions about a 3,530-document corpus (Olympic events, films,
 officeholders, and fictional LA 2028 source records) by querying a TigerGraph graph built from
-that corpus. The runtime model is DeepSeek V4.1 Flash 1017 on Baseten, with reasoning off; it
-plans with native tool calling over 9 TigerGraph tools, a time-policy tool and `submit_answer`.
-After the first turn, code either answers from a structured tool's computed outputs (the fast
-path) or one composer call writes the answer from the rows already fetched; only when that answer
-is not fully established does the agent continue with more ReAct turns. Code checks every
-submitted value against the rows it cites, then writes the answer, explanation and citations
-itself from the values that pass. Every answer line carries its citations, token counts, latency
-and a live trace whose TigerGraph steps match the client query log one to one.
+that corpus. The frozen v5.0 runtime (`ROUND2_AGENT=v5`, `v5_plan_expand_compose`) uses
+`gemini-3.8-flash` (`ROUND2_REASONING_EFFORT=low`, `temperature=0`, `seed=2028`) over 9
+TigerGraph tools, a time-policy tool, and `submit_answer`. In Turn 1, the planner issues
+retrievals in parallel; code canonicalizes typed structured arguments against the loaded graph
+catalog (binding unique `EventSeries` IDs and coalescing compatible sibling reads), answers
+complete structured lookups directly in code (1-call fast path), or expands top excerpts /
+linked claim ledgers and invokes one composer call validated item-by-item against the cited
+rows. Every answer line carries its citations, token counts, latency, and a live trace whose
+TigerGraph steps match the client query log one to one.
 
-**Live demo:** [kultzuki.github.io/TigerGraphV2](https://kultzuki.github.io/TigerGraphV2/) replays the
-submitted public run and the dev holdout run with their full traces, per-fact validation, the
-three-pipeline comparison and the LA 2028 claim ledger. Hidden-set answers are not published there.
-`./serve.sh` runs the same site locally with the live agent answering new questions.
+**Live demo:** `./serve.sh` runs the local Meridian console with the live agent answering new
+questions and replaying recorded public traces. Hidden-set answers are never published.
 
 ## Results
 
-Final v4.0 runs (tag `round2-submission-v4.0`, public and hidden from the same commit and
-settings, Baseten Fast, commit `d65f893`). The repeat public run matched the submitted one on 50/50
-statuses and 47/50 TigerGraph query sequences (`submission/round2/public.repeatability.json`):
+Final v5.0 runs (tag `round2-submission-v5.0`, commit `a62f3eb`, source digest `a232883bb31e`,
+bundle in `submission/round2-v5.0/`, public and hidden run sequentially from the same clean
+commit and settings on `gemini-3.8-flash` with `ROUND2_REASONING_EFFORT=low`):
 
-| | Public (50) | Hidden (50) | Dev holdout (40, own) |
-|---|---:|---:|---:|
-| Accuracy, fact-level F1 (independent judge) | **95.16%** (repeat run 95.34%) | scored by the organisers | **92.64%** |
-| Status correct (`answered` / `partial` / `not_in_corpus`) | 48 / 50 | scored by the organisers | 38 / 40 |
-| Citation precision / recall vs gold documents | 0.939 / 0.938 | scored by the organisers | 0.938 / 0.963 |
-| Tokens per question (input + output) | 16,185 | 14,665 | 22,944 |
-| LLM calls per question | 2.86 | 2.74 | 4.08 |
-| Latency p50 / p95 (s) | 2.27 / 5.83 | 2.79 / 5.05 | 4.11 / 8.44 |
-| Cost for the set (USD) | 0.222 | 0.260 | 0.240 |
+| | Public (50) | Hidden (50) |
+|---|---:|---:|
+| Accuracy, fact-level F1 (`gemini-4-neon` judge) | **97.02%** (`42 / 50` exact) | scored by the organisers |
+| Status correct (`answered` / `partial` / `not_in_corpus`) | **48 / 50** (`0` false abstentions) | scored by the organisers |
+| Citation precision / recall vs gold documents | **0.935 / 0.954** | scored by the organisers |
+| Answers with a live TigerGraph step | **50 / 50** | **50 / 50** |
+| Tokens per question (input + output) | **11,385** | **13,342** |
+| LLM calls / TigerGraph queries per question | **2.24 / 3.42** | **2.52 / 3.54** |
+| Latency p50 / p95 (s) | **7.15 / 20.54** | **8.24 / 20.98** |
+| Cost for the set (USD) | **$0.458** | **$0.540** |
 
-### RAG, GraphRAG and Agentic GraphRAG on the public 50
+### Prior v4.0 baseline comparison (Baseten DeepSeek V4.1 Flash, tag `round2-submission-v4.0`)
 
-All three use the same model (DeepSeek V4.1 Flash 1017 Fast on Baseten), the same TigerGraph graph and
-the same independent judge. RAG and GraphRAG make one retrieval and one LLM call each
-(`src/round2/baselines.py`, `./run_baseline.sh rag|graphrag <questions> <answers>`):
-
-- **RAG:** TigerGraph HNSW vector search over passages only (`hipporag_search` with no lexical seeds,
-  no PageRank iterations, no reranking, no claim or film enrichment), top 8 passages, then one answer call.
-- **GraphRAG:** the full `hipporag_search`: vector plus lexical seeds, Personalized PageRank over the
-  mention graph, cross-encoder reranking, and the linked claim ledger and film credits, then one answer call.
-- **Agentic GraphRAG:** the submitted system described below.
-
-| Pipeline | Accuracy (F1) | Status correct | Citation P / R | Tokens per question | LLM calls per question | Latency p50 / p95 (s) | Cost for 50 (USD) |
-|---|---:|---:|---|---:|---:|---|---:|
-| RAG | 57.42% | 25 / 50 | 0.681 / 0.576 | 2,217 | 1.00 | 0.83 / 1.74 | 0.082 |
-| GraphRAG | 70.73% | 33 / 50 | 0.694 / 0.721 | 2,699 | 1.00 | 1.88 / 3.03 | 0.098 |
-| **Agentic GraphRAG** | **95.16%** | **48 / 50** | **0.939 / 0.938** | 16,185 | 2.86 | 2.27 / 5.83 | 0.222 |
-
-The graph adds 13.3 points over vector RAG; the agent (structured graph tools, the claim ledger, the
-time policy and per-fact validation) adds another 24.4. The answers, judge files, run manifests and
-TigerGraph request logs of both baselines are in `submission/round2/pipelines/`, with the numbers
-above in `submission/round2/pipelines/summary.json` (p95 is nearest-rank).
+Earlier v4.0 three-pipeline runs (`submission/round2/pipelines/`, commit `d65f893`) on DeepSeek
+V4.1 Flash 1017 Fast (Baseten) measured RAG (57.42% F1), fixed-hop GraphRAG (70.73% F1), and
+v4.0 Agentic GraphRAG (95.16% F1, 16,185 tokens/q, 2.86 LLM calls/q). Meridian v5.0 improves
+Public 50 accuracy to **97.02% F1** while cutting average tokens by 30% (16,185 → 11,385) and
+LLM calls by 22% (2.86 → 2.24).
 
 ### How accuracy is measured
 
