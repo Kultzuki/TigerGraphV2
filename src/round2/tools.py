@@ -160,6 +160,12 @@ class CorpusCatalog:
     disciplines: tuple[str, ...] = ()
     # (doc_id, published_epoch, valid_from_epoch, valid_until_epoch) for every sourced claim.
     claim_times: tuple[tuple[str, int, int, int], ...] = ()
+    # (series_id, season, sport, discipline, gender, event_name, event_format) from EventSeries vertices.
+    event_series: tuple[tuple[str, str, str, str, str, str, str], ...] = ()
+    # (event_id, series_id, year, season, sport, discipline, gender, event_name, doc_ids) for claim-bearing events.
+    claim_events: tuple[tuple[str, str, int, str, str, str, str, str, tuple[str, ...]], ...] = ()
+    # Valid extracted EvidenceClaim topic_key values in the loaded graph.
+    claim_topics: tuple[str, ...] = ()
 
     def prompt_block(self) -> str:
         summer = ", ".join(str(y) for y in self.summer_years) or "none"
@@ -204,12 +210,97 @@ def load_corpus_catalog(conn: TigerGraphConnection) -> CorpusCatalog:
                                     int(row.get("valid_from_epoch", -1)), int(row.get("valid_until_epoch", -1))))
             except (KeyError, TypeError, ValueError):
                 continue
+    event_series: list[tuple[str, str, str, str, str, str, str]] = []
+    get_vertices = getattr(conn, "getVertices", None)
+    if callable(get_vertices):
+        try:
+            raw_series = get_vertices("EventSeries")
+        except Exception:
+            raw_series = ()
+        if isinstance(raw_series, list):
+            for item in raw_series:
+                if not isinstance(item, dict):
+                    continue
+                attrs = item.get("attributes")
+                if not isinstance(attrs, dict):
+                    continue
+                sid = str(item.get("v_id") or attrs.get("id") or "").strip()
+                if not sid:
+                    continue
+                event_series.append((
+                    sid,
+                    str(attrs.get("season") or "").strip().title(),
+                    normalized(str(attrs.get("sport") or "").strip()),
+                    normalized(str(attrs.get("discipline") or "").strip()),
+                    normalized(str(attrs.get("gender") or "").strip()),
+                    event_words(str(attrs.get("event_name") or "").strip()),
+                    normalized(str(attrs.get("event_format") or "").strip()),
+                ))
+    claim_events: list[tuple[str, str, int, str, str, str, str, str, tuple[str, ...]]] = []
+    claim_topics: set[str] = set()
+    claim_doc_ids = sorted({doc_id for doc_id, _, _, _ in claim_times if doc_id})
+    if claim_doc_ids:
+        try:
+            ce_res = conn.runInstalledQuery(
+                "round2_claim_events",
+                params={"source_docs": [(d,) for d in claim_doc_ids]},
+                timeout=30_000,
+            )
+        except Exception:
+            ce_res = None
+        if isinstance(ce_res, list) and len(ce_res) == 1 and isinstance(ce_res[0], dict):
+            ce_payload = ce_res[0]
+            ce_series = {row["id"]: row for row in vertices(ce_payload, "series")}
+            ce_recs = rows_by(vertices(ce_payload, "records"), "event_id")
+            for ev_row in vertices(ce_payload, "rows"):
+                eid = str(ev_row.get("id") or "").strip()
+                sid = str(ev_row.get("series_id") or "").strip()
+                gid = str(ev_row.get("games_id") or "").strip()
+                if not eid or not sid or "-" not in gid or sid not in ce_series:
+                    continue
+                yr_str, seas_str = gid.split("-", 1)
+                if not yr_str.isdigit():
+                    continue
+                s_row = ce_series[sid]
+                doc_tuple = tuple(sorted({
+                    str(r.get("doc_id") or "").strip()
+                    for r in ce_recs.get(eid, ())
+                    if str(r.get("doc_id") or "").strip()
+                }))
+                claim_events.append((
+                    eid,
+                    sid,
+                    int(yr_str),
+                    seas_str.strip().title(),
+                    normalized(str(s_row.get("sport") or "").strip()),
+                    normalized(str(s_row.get("discipline") or "").strip()),
+                    normalized(str(s_row.get("gender") or "").strip()),
+                    event_words(str(s_row.get("event_name") or "").strip()),
+                    doc_tuple,
+                ))
+    if callable(get_vertices):
+        try:
+            raw_claims = get_vertices("EvidenceClaim")
+        except Exception:
+            raw_claims = ()
+        if isinstance(raw_claims, list):
+            for item in raw_claims:
+                if not isinstance(item, dict):
+                    continue
+                attrs = item.get("attributes")
+                if isinstance(attrs, dict):
+                    tk = str(attrs.get("topic_key") or "").strip().lower()
+                    if tk:
+                        claim_topics.add(tk)
     return CorpusCatalog(
         summer_years=tuple(sorted(summer_years)),
         winter_years=tuple(sorted(winter_years)),
         sports=sports,
         disciplines=disciplines,
         claim_times=tuple(sorted(set(claim_times))),
+        event_series=tuple(sorted(set(event_series))),
+        claim_events=tuple(sorted(set(claim_events))),
+        claim_topics=tuple(sorted(claim_topics)),
     )
 
 
@@ -463,12 +554,22 @@ class StructuredTools:
         if offset is None and self.trace.max_graph_calls is not None:
             max_pages = max(1, self.trace.max_graph_calls - self.trace.graph_calls - GRAPH_SCAN_MARGIN)
         rows = []
-        for payload in pages(self.conn, self.trace, EVENTS, scope.params(), page_size=page_size,
+        params = scope.params()
+        for payload in pages(self.conn, self.trace, EVENTS, params, page_size=page_size,
                              offset=offset, adaptive=offset is None, max_pages=max_pages,
                              stop_at_budget=offset is None):
             rows.extend(_event_rows(payload))
         scanned = len(rows)
         matched = payload["matched"]
+        if matched == 0 and offset is None and params["sport"] and (
+            self.trace.max_graph_calls is None or self.trace.graph_calls < self.trace.max_graph_calls
+        ):
+            duplicate_filters = {key: "" for key in ("discipline", "event_class")
+                                 if normalized(params[key]) == params["sport"]}
+            if duplicate_filters:
+                with self.trace.stage("retry_redundant_sport_scope", dropped=sorted(duplicate_filters)):
+                    pass
+                return self.events(replace(scope, **duplicate_filters), page_size=page_size)
         missing = (sorted(set(scope.years) - {r["year"] for r in rows}) if scanned == matched else [])
         gaps = tuple(Gap(str(year), "year", "missing_edition") for year in missing)
         end = (offset or 0) + scanned

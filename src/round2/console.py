@@ -25,6 +25,7 @@ from .grounding import normalize_typography
 from .local_models import warmup_local_models
 from .model import AgentError, Model, ModelSettings
 from .ratelimit import RateLimiter
+from .agents import agent_class
 from .react_agent import ReActAgent
 from .source_records import EDGE_TO_RELATION
 from .tools import CorpusCatalog, load_corpus_catalog
@@ -163,7 +164,7 @@ def run_live_ask(
     connect_fn: Callable[[Settings], Any] = connect,
     catalog_loader: Callable[[Any], CorpusCatalog] = load_corpus_catalog,
     model_cls: type[Model] = Model,
-    agent_cls: type[ReActAgent] = ReActAgent,
+    agent_cls: type[ReActAgent] | None = None,
     catalog: CorpusCatalog | None = None,
     session_id: str | None = None,
     limiter: RateLimiter | None = None,
@@ -192,7 +193,8 @@ def run_live_ask(
             model = model_cls(model_cfg, trace, session_id=session_id or uuid4().hex, limiter=limiter)
         else:
             model = model_cls(model_cfg, trace)
-        record = agent_cls(conn, trace, model, catalog=resolved_catalog).answer(question_text)
+        cls = agent_cls or agent_class(model_cfg)
+        record = cls(conn, trace, model, catalog=resolved_catalog).answer(question_text)
 
     (run_dir / "answer.json").write_text(
         json.dumps(record, ensure_ascii=False, indent=2) + "\n",
@@ -569,7 +571,7 @@ class ConsoleService:
         connect_fn: Callable[[Settings], Any] = connect,
         catalog_loader: Callable[[Any], CorpusCatalog] = load_corpus_catalog,
         model_cls: type[Model] = Model,
-        agent_cls: type[ReActAgent] = ReActAgent,
+        agent_cls: type[ReActAgent] | None = None,
         evidence_cls: type[EvidenceTools] = EvidenceTools,
     ) -> None:
         self.settings = settings

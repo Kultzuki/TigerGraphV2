@@ -184,6 +184,18 @@ class CheckSubmissionTests(unittest.TestCase):
             self.assertTrue(report["ok"], report["errors"])
             self.assertEqual(report["errors"], [])
 
+    def test_catches_different_agent_and_reasoning_settings(self):
+        with TemporaryDirectory() as td:
+            sub_dir, corpus_path, gold_path = _make_valid_bundle(Path(td))
+            for split, agent, effort in (("public", "v5", "low"), ("hidden", "v4", "high")):
+                path = sub_dir / f"{split}.run.json"
+                manifest = json.loads(path.read_text())
+                path.write_text(json.dumps({**manifest, "agent": agent, "reasoning_effort": effort}))
+            report = check_submission(sub_dir, corpus_path, public_gold_path=gold_path, expected_count=2)
+            self.assertFalse(report["ok"])
+            self.assertIn("mismatch on 'agent'", "\n".join(report["errors"]))
+            self.assertIn("mismatch on 'reasoning_effort'", "\n".join(report["errors"]))
+
     def test_catches_null_answer_and_bad_citation(self):
         with TemporaryDirectory() as td:
             sub_dir, corpus_path, gold_path = _make_valid_bundle(Path(td))

@@ -14,11 +14,14 @@ MARK_METRIC = "winning_mark"
 
 
 DIRECT_VIEWS = {
-    "events": {"list": "list", "count": "count", "nations": "nations", "competitors": "competitors"},
-    "event_counts": {"count": "groups", "maximum": "maximum", "minimum": "minimum"},
-    "event_extrema": {"maximum": "maximum", "minimum": "minimum"},
+    "events": {
+        "list": "list", "count": "count", "nations": "nations", "competitors": "competitors",
+        "teams": "teams", "venue": "venue", "date": "date_raw", "winning_mark": "winning_value",
+    },
+    "event_counts": {"count": "groups", "maximum": "maximum", "minimum": "minimum", "ranking": "ranking"},
+    "event_extrema": {"maximum": "maximum", "minimum": "minimum", "ranking": "ranking"},
     "series_trend": {"series": "series", "maximum": "maximum", "minimum": "minimum"},
-    "medal_counts": {"count": "groups", "nations": "nations", "maximum": "maximum", "minimum": "minimum"},
+    "medal_counts": {"count": "groups", "nations": "nations", "maximum": "maximum", "minimum": "minimum", "ranking": "ranking"},
     "medal_results": {"winners": "awards", "medallists": "medallists", "repeat_winners": "repeated_winners",
                       "athlete_counts": "athlete_counts"},
     "athlete_results": {"athlete_career": "awards"},
@@ -55,7 +58,8 @@ def select(row, *keys):
     return {key: row[key] for key in keys}
 
 
-def structured_choices(tool: str, result: ToolResult, *, filters=None, direct=False) -> list[Choice]:
+def structured_choices(tool: str, result: ToolResult, *, filters=None, direct=False,
+                       allow_missing_editions: bool = False) -> list[Choice]:
     rows, cov = result.rows, result.coverage
     filters = filters or {}
     choices = []
@@ -66,8 +70,10 @@ def structured_choices(tool: str, result: ToolResult, *, filters=None, direct=Fa
     def add(label, value, evidence, *, complete=None, view=""):
         docs = sources(evidence)
         if docs and value is not None and value != "" and (value != [] or view == "athlete_counts" and complete):
-            full = (complete if complete is not None else not cov.gaps) and not any(
-                g.reason == "missing_edition" for g in cov.gaps)
+            other_gaps = [g for g in cov.gaps if not (allow_missing_editions and g.reason == "missing_edition")]
+            full = (complete if complete is not None else not other_gaps) and (
+                allow_missing_editions or not any(g.reason == "missing_edition" for g in cov.gaps)
+            )
             choices.append(Choice(label, value, docs, full and not cov.truncated, view))
 
     if tool == "events" and rows:
@@ -91,6 +97,17 @@ def structured_choices(tool: str, result: ToolResult, *, filters=None, direct=Fa
     elif tool in {"event_counts", "medal_counts"}:
         key = "group" if tool == "event_counts" else "noc_code"
         add("Counts of all groups", [select(r, key, "count") for r in rows], rows, view="groups")
+        if rows:
+            by_val: dict[Any, list[str]] = defaultdict(list)
+            for r in rows:
+                by_val[r["count"]].append(str(r[key]))
+            ranked = []
+            rank = 1
+            for val in sorted(by_val, reverse=True):
+                items = sorted(by_val[val])
+                ranked.append({"rank": rank, "items": items, "count": val})
+                rank += len(items)
+            add("Ranking of all groups with ties", ranked, rows, view="ranking")
         if tool == "medal_counts" and rows:
             add("Number and names of distinct delegations", {"count": len(rows), "nations": sorted(r[key] for r in rows)},
                 rows, view="nations")
@@ -108,6 +125,17 @@ def structured_choices(tool: str, result: ToolResult, *, filters=None, direct=Fa
                         for r in measured.values()]
         add("Reported event measurements", observations, rows, complete=not cov.gaps, view="observations")
         if len({r["unit"] for r in measured.values()}) == 1:
+            if bounds["established"] and all(isinstance(r.get("value"), (int, float)) for r in measured.values()):
+                by_val = defaultdict(list)
+                for r in measured.values():
+                    by_val[r["value"]].append(r["event_label"])
+                ranked = []
+                rank = 1
+                for val in sorted(by_val, reverse=True):
+                    items = sorted(by_val[val])
+                    ranked.append({"rank": rank, "items": items, "value": val})
+                    rank += len(items)
+                add("Ranking of matching events with ties", ranked, rows, complete=True, view="ranking")
             for endpoint in ("minimum", "maximum"):
                 if bound := bounds[endpoint]:
                     data = [{"event": measured[id]["event_label"], measured[id]["metric"]: bound["value"]}
@@ -140,12 +168,19 @@ def structured_choices(tool: str, result: ToolResult, *, filters=None, direct=Fa
                             years[0] if len(years) == 1 else years)
                 if observations and len(series["extrema_by_unit"]) == 1:
                     value = {"rows": observations, **endpoints}
+                    if bounds["established"]:
+                        for endpoint, key_name in (("maximum", "peak"), ("minimum", "trough")):
+                            bound = bounds[endpoint]
+                            years = [r["year"] for r in group if r["id"] in bound["items"]]
+                            if years:
+                                value[key_name] = {"years": years, "value": bound["value"], "unit": unit}
                     if unresolved:
                         value["unresolved_years"] = unresolved
                     add("Edition-by-edition measurements and confirmed extrema", value, rows,
                         complete=bounds["established"], view="series")
     elif tool in {"medal_results", "athlete_results"}:
-        for view, label, value, evidence, complete in award_views(tool, result, filters, direct=direct):
+        for view, label, value, evidence, complete in award_views(tool, result, filters, direct=direct,
+                                                                  allow_missing_editions=allow_missing_editions):
             add(label, value, evidence, complete=complete, view=view)
         for vacancy in result.summary.get("vacancies", []):
             add("Explicitly vacant medal slot", {k: vacancy[k] for k in ("color", "slot") if k in vacancy}, [vacancy])
@@ -258,7 +293,22 @@ def structured_choices(tool: str, result: ToolResult, *, filters=None, direct=Fa
     return choices
 
 
-def coverage_report(result: ToolResult) -> dict:
+def _effective_gaps(tool: str | None, result: ToolResult, *, allow_missing_editions: bool = False) -> list[str]:
+    """Coverage gaps that actually affect `tool`'s output (e.g. team roster gaps don't affect NOC counts)."""
+    gaps = [g.reason for g in result.coverage.gaps]
+    if tool == "medal_counts":
+        gaps = [g for g in gaps if g != "unresolved_roster"]
+    elif tool == "athlete_results":
+        # A missing award in an unrelated event is outside the documented career result (see award_views).
+        gaps = [g for g in gaps if g != "missing_medal"]
+        if (result.coverage.scope or {}).get("event_format") == "individual":
+            gaps = [g for g in gaps if g != "unresolved_roster"]
+    if allow_missing_editions:
+        gaps = [g for g in gaps if g != "missing_edition"]
+    return sorted(set(gaps))
+
+
+def coverage_report(result: ToolResult, *, tool: str | None = None) -> dict:
     """What the rows cover: requested editions, editions seen, unresolved editions, gaps."""
     cov = result.coverage
     scope = cov.scope if isinstance(cov.scope, dict) else {}
@@ -270,7 +320,7 @@ def coverage_report(result: ToolResult) -> dict:
     unresolved = sorted({r["year"] for r in result.rows
                          if type(r.get("year")) is int and r.get("state") not in (None, "reported")})
     missing = sorted(set(requested) - set(seen))
-    gaps = sorted({g.reason for g in cov.gaps})
+    gaps = _effective_gaps(tool, result)
     return {
         "matched": cov.matched, "scanned": cov.scanned, "truncated": cov.truncated, "gaps": gaps,
         "editions_requested": requested, "editions_covered": seen,
@@ -279,23 +329,27 @@ def coverage_report(result: ToolResult) -> dict:
     }
 
 
-def project_outputs(tool: str, result: ToolResult, *, filters: dict, outputs: list[str]) -> list[tuple[str, Choice]] | None:
+def project_outputs(tool: str, result: ToolResult, *, filters: dict, outputs: list[str],
+                    allow_missing_editions: bool = False) -> list[tuple[str, Choice]] | None:
     """Every declared output computed by code from the same rows, or None if any one is not."""
     chosen = []
     for output in outputs:
-        choice = try_direct_projection(tool, result, filters={**filters, "direct_view": output})
+        choice = try_direct_projection(tool, result, filters={**filters, "direct_view": output},
+                                       allow_missing_editions=allow_missing_editions)
         if choice is None:
             return None
         chosen.append((output, choice))
     return chosen
 
 
-def try_direct_projection(tool: str, result: ToolResult, *, filters: dict) -> Choice | None:
+def try_direct_projection(tool: str, result: ToolResult, *, filters: dict,
+                          allow_missing_editions: bool = False) -> Choice | None:
     """Project an opted-in view only if the graph result establishes the full answer."""
     view = DIRECT_VIEWS.get(tool, {}).get(filters.get("direct_view"))
     rows, coverage, summary = result.rows, result.coverage, result.summary
     if (
-        not view or not rows or coverage.truncated or coverage.gaps
+        not view or not rows or coverage.truncated
+        or _effective_gaps(tool, result, allow_missing_editions=allow_missing_editions)
         or summary.get("event_claims_clear") is False or summary.get("claim_event")
         or any(row.get("claim_count", 0) for row in rows)
     ):
@@ -354,7 +408,7 @@ def try_direct_projection(tool: str, result: ToolResult, *, filters: dict) -> Ch
         }) != 1:
             return None
     if tool == "medal_results":
-        if view != "athlete_counts" and "min_count" in filters:
+        if view not in {"athlete_counts", "repeated_winners"} and "min_count" in filters:
             return None
         if view in {"awards", "repeated_winners"}:
             color = coverage.scope.get("color") or "gold"
@@ -372,7 +426,8 @@ def try_direct_projection(tool: str, result: ToolResult, *, filters: dict) -> Ch
             filters = {**filters, "color": color}
 
     try:
-        choices = [choice for choice in structured_choices(tool, result, filters=filters, direct=True)
+        choices = [choice for choice in structured_choices(tool, result, filters=filters, direct=True,
+                                                           allow_missing_editions=allow_missing_editions)
                    if choice.view == view and choice.complete]
     except (KeyError, IndexError, TypeError, ValueError, ArithmeticError):
         return None
@@ -479,7 +534,7 @@ def display_value(tool: str, view: str, value, result: ToolResult, filters: dict
     return None
 
 
-def award_views(tool, result, filters, *, direct=False):
+def award_views(tool, result, filters, *, direct=False, allow_missing_editions: bool = False):
     noc = filters.get("noc", "")
     color = filters.get("color", "")
     scoped = [r for r in result.rows
@@ -487,8 +542,10 @@ def award_views(tool, result, filters, *, direct=False):
     rows = [r for r in scoped if r.get("state", "reported") == "reported"]
     if direct and len(rows) != len(scoped):
         return
-    complete = not any(g.reason in {"conflicting_medal_slot", "unresolved_medal_slot", "missing_medal", "missing_edition"}
-                       for g in result.coverage.gaps)
+    blocking = {"conflicting_medal_slot", "unresolved_medal_slot", "missing_medal"}
+    if not allow_missing_editions:
+        blocking.add("missing_edition")
+    complete = not any(g.reason in blocking for g in result.coverage.gaps)
     if tool == "athlete_results":
         # A career lookup enumerates linked named recipients. A missing award in
         # an unrelated event is outside the documented career result.
@@ -527,8 +584,11 @@ def award_views(tool, result, filters, *, direct=False):
             athlete_awards[person["person_id"]].add(row["id"])
             athlete_names[person["person_id"]] = person["name"]
         names = list(dict.fromkeys(r["name"] for r in recipients))
+        mixed_formats = len({r.get("event_format") for r in rows if r.get("event_format")}) > 1
         awards.append({"year": row["year"], "event": row["event_label"], "medal": row["color"],
-                       "recipients": names, **({"noc": noc_code} if noc_code else {})})
+                       "recipients": names,
+                       **({"format": row["event_format"]} if mixed_formats and row.get("event_format") else {}),
+                       **({"noc": noc_code} if noc_code else {})})
         if row["color"] == "gold":
             winner = names[0] if len(names) == 1 else names or row.get("noc_code")
             if winner:
@@ -562,8 +622,9 @@ def award_views(tool, result, filters, *, direct=False):
         yield "winners", "Gold medalists for the selected events and editions", value, rows, complete
         yield "events", "Complete list of events won, with gold medalists", winners, rows, complete
     repeated, support = [], []
+    min_editions = max(2, filters.get("min_count", 2))
     for editions in repeats.values():
-        if len(editions) > 1:
+        if len(editions) >= min_editions:
             years = sorted(editions)
             person, row = editions[years[0]]
             entry = {"athlete": person["name"], "event": row["event_label"], "years": years}

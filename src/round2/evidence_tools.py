@@ -151,6 +151,7 @@ class EvidenceTools:
         self.local_cfg = local_cfg
         # (mode, at) of the question's time policy; linked claim ledgers resolve under it.
         self.time_policy: tuple[str, str] | None = None
+        self.lexical_first: bool = False
 
     def _get_embedder(self) -> Any:
         if self._embedder is None:
@@ -209,7 +210,10 @@ class EvidenceTools:
     def document_passages(self, doc_id: str) -> ToolResult:
         if not isinstance(doc_id, str) or not doc_id.strip():
             raise ValueError("Supply a document ID.")
-        payload = installed_result(self.conn, self.trace, "round2_document_passages", {"source_doc": (doc_id,)})
+        payload = installed_result(self.conn, self.trace, "round2_document_passages", {"source_doc": (doc_id,)},
+                                   missing_vertex_param="source_doc")
+        if payload.get("missing_vertex_parameter"):
+            raise ValueError(f"Document {doc_id} is absent from the loaded graph. Use a document ID from retrieval.")
         docs = vertices(payload, "documents")
         rows = []
         end = 0
@@ -373,6 +377,7 @@ class EvidenceTools:
         damping: float = 0.85,
         rerank: bool = True,
         enrich: bool = True,
+        lexical_first: bool = False,
     ) -> ToolResult:
         """Hybrid TigerGraph HNSW vector + lexical-seeded PPR + cross-encoder reranking.
 
@@ -396,6 +401,7 @@ class EvidenceTools:
             raise ValueError(f"HippoRAG doc_ids accepts at most {MAX_CANDIDATES} document IDs.")
 
         lex_seed_ids: list[str] = []
+        lex_all_count = 0
         lex_terms = _lexical_query_terms(query)
         if lex_top_k > 0 and lex_terms and self.index_path.is_file():
             with self.trace.stage("hipporag_lexical_seeds", terms=lex_terms):
@@ -405,6 +411,7 @@ class EvidenceTools:
                 )
                 self.index_checksum = checksum
                 lex_seed_ids = [c.passage_id for c in cands_all]
+                lex_all_count = len(lex_seed_ids)
                 if len(lex_seed_ids) < max(1, lex_top_k // 2) and " " in lex_terms:
                     _, cands_any, _ = search_index(
                         self.index_path, lex_terms, doc_ids=scoped_docs, match="any",
@@ -415,6 +422,50 @@ class EvidenceTools:
                             lex_seed_ids.append(cand.passage_id)
                             if len(lex_seed_ids) >= lex_top_k:
                                 break
+
+        # Graph-scoped or lexical-first shortcut: when scope is explicitly narrowed by doc_ids and
+        # lexical hits exist, or when lexical_first=True finds strong exact-match hits (2+ all-term
+        # passages) with no conflicting source_record cluster, fetch original passages from TigerGraph
+        # without calling the local embedder or cross-encoder reranker. Escalates to hybrid when
+        # source_records are present on an unscoped query, or on weak/empty matches and follow-ups.
+        use_lex_first = bool(lexical_first or self.lexical_first)
+        if lex_seed_ids and ((scoped_docs and lex_all_count >= 1) or (use_lex_first and lex_all_count >= 2)):
+            chosen_ids = lex_seed_ids[:limit]
+            rows = self._fetch(chosen_ids, self.index_checksum)
+            has_unscoped_records = (not scoped_docs) and any(
+                r.get("document_kind") == "source_record" for r in rows
+            )
+            if not has_unscoped_records:
+                for idx, row in enumerate(rows):
+                    row["retrieval_sources"] = ["lexical"]
+                    row["scores"] = {"ppr": 0.0, "vec_sim": 0.0, "rrf": round(1.0 / (60 + idx + 1), 6)}
+                scope = {
+                    "query": query,
+                    "doc_ids": list(scoped_docs),
+                    "document_kind": document_kind,
+                    "limit": limit,
+                    "lexical_first": True,
+                    "rerank": False,
+                }
+                coverage = Coverage(
+                    scope, "passage", len(lex_seed_ids), len(chosen_ids), len(rows),
+                    "Graph-scoped / lexical-first SQLite FTS5 match; original passages read from TigerGraph.",
+                    truncated=len(lex_seed_ids) > len(rows),
+                )
+                summary: dict[str, Any] = {
+                    "bridge_entities": [],
+                    "vector_seeds": 0,
+                    "lexical_seeds": len(lex_seed_ids),
+                    "ppr_candidates": len(rows),
+                    "lexical_first_hit": True,
+                }
+                max_calls = self.trace.max_graph_calls if self.trace.max_graph_calls is not None else 40
+                if enrich and rows and self.trace.graph_calls < max_calls - 2:
+                    self._enrich_search_summary(rows, summary, max_calls=max_calls)
+                with self.trace.stage("lexical_first_hit", hits=len(rows), scoped=bool(scoped_docs),
+                                      lex_all=lex_all_count):
+                    pass
+                return ToolResult(rows, coverage, summary)
 
         with self.trace.stage("embed_query"):
             query_vec = [round(float(x), 6) for x in self._get_embedder().embed_queries([query])[0]]
@@ -609,68 +660,83 @@ class EvidenceTools:
 
         max_calls = self.trace.max_graph_calls if self.trace.max_graph_calls is not None else 40
         if enrich and selected and self.trace.graph_calls < max_calls - 2:
-            src_doc_ids = list(
-                dict.fromkeys(
-                    row["doc_id"]
-                    for row in selected
-                    if row.get("document_kind") == "source_record" and isinstance(row.get("doc_id"), str)
-                )
-            )[:8]
-            infobox_film_docs = {
-                row["doc_id"]
-                for row in selected
-                if row.get("document_kind") == "film"
-                and (row.get("section") or "").strip().casefold() == "infobox"
-            }
-            film_doc_ids = list(
-                dict.fromkeys(
-                    row["doc_id"]
-                    for row in selected
-                    if row.get("document_kind") == "film"
-                    and (row.get("section") or "").strip().casefold() != "infobox"
-                    and row.get("doc_id") not in infobox_film_docs
-                    and isinstance(row.get("doc_id"), str)
-                )
-            )[:4]
-            if film_doc_ids and self.trace.graph_calls < max_calls - 2:
-                doc_titles = {row["doc_id"]: row.get("title", "") for row in selected}
-                linked_films = self._enrich_film_credits(
-                    film_doc_ids,
-                    doc_titles,
-                    max_calls=max_calls,
-                )
-                if linked_films:
-                    summary["linked_film_credits"] = linked_films
-
-            if src_doc_ids and self.trace.graph_calls < max_calls - 2:
-                ce_res = self.claim_events(src_doc_ids)
-                linked_events = [
-                    {
-                        "event_id": r["id"],
-                        "label": r["records"][0].get("source_label", "") if r.get("records") else "",
-                        "year": r["year"],
-                        "sport": r["sport"],
-                        "person_ids": r.get("person_ids", []),
-                        "source_doc_ids": r.get("source_doc_ids", []),
-                        "doc_ids": sorted({rec["doc_id"] for rec in r.get("records", ()) if rec.get("doc_id")}),
-                    }
-                    for r in ce_res.rows
-                ]
-                if linked_events:
-                    summary["linked_claim_events"] = linked_events
-                    if 1 <= len(linked_events) <= 2 and self.trace.graph_calls < max_calls - 2:
-                        policy_mode, policy_at = self.time_policy or ("current", None)
-                        ledger_res = self.get_claim_ledger(
-                            event_ids=[ev["event_id"] for ev in linked_events],
-                            mode=policy_mode,
-                            at=policy_at,
-                        )
-                        summary["linked_claim_ledger"] = {
-                            "rows": ledger_res.rows,
-                            "summary": ledger_res.summary,
-                        }
+            self._enrich_search_summary(selected, summary, max_calls=max_calls)
 
         return ToolResult(selected, coverage, summary)
+
+    def _enrich_search_summary(self, selected: list[dict[str, Any]], summary: dict[str, Any], *, max_calls: int) -> None:
+        # Only enrich from relevant hits so low-scoring tail noise never triggers spurious graph calls.
+        top_rrf = max((float((r.get("scores") or {}).get("rrf") or 0.0) for r in selected), default=0.0)
+
+        def _is_relevant_hit(idx: int, row: dict[str, Any]) -> bool:
+            scores = row.get("scores") or {}
+            if "rerank" in scores:
+                return float(scores["rerank"]) >= 0.05
+            if idx < 4:
+                return True
+            return top_rrf > 0.0 and float(scores.get("rrf") or 0.0) >= 0.75 * top_rrf
+
+        relevant = [row for idx, row in enumerate(selected) if _is_relevant_hit(idx, row)]
+        src_doc_ids = list(
+            dict.fromkeys(
+                row["doc_id"]
+                for row in relevant
+                if row.get("document_kind") == "source_record" and isinstance(row.get("doc_id"), str)
+            )
+        )[:8]
+        infobox_film_docs = {
+            row["doc_id"]
+            for row in selected
+            if row.get("document_kind") == "film"
+            and (row.get("section") or "").strip().casefold() == "infobox"
+        }
+        film_doc_ids = list(
+            dict.fromkeys(
+                row["doc_id"]
+                for row in relevant
+                if row.get("document_kind") == "film"
+                and (row.get("section") or "").strip().casefold() != "infobox"
+                and row.get("doc_id") not in infobox_film_docs
+                and isinstance(row.get("doc_id"), str)
+            )
+        )[:4]
+        if film_doc_ids and self.trace.graph_calls < max_calls - 2:
+            doc_titles = {row["doc_id"]: row.get("title", "") for row in selected}
+            linked_films = self._enrich_film_credits(
+                film_doc_ids,
+                doc_titles,
+                max_calls=max_calls,
+            )
+            if linked_films:
+                summary["linked_film_credits"] = linked_films
+
+        if src_doc_ids and self.trace.graph_calls < max_calls - 2:
+            ce_res = self.claim_events(src_doc_ids)
+            linked_events = [
+                {
+                    "event_id": r["id"],
+                    "label": r["records"][0].get("source_label", "") if r.get("records") else "",
+                    "year": r["year"],
+                    "sport": r["sport"],
+                    "person_ids": r.get("person_ids", []),
+                    "source_doc_ids": r.get("source_doc_ids", []),
+                    "doc_ids": sorted({rec["doc_id"] for rec in r.get("records", ()) if rec.get("doc_id")}),
+                }
+                for r in ce_res.rows
+            ]
+            if linked_events:
+                summary["linked_claim_events"] = linked_events
+                if 1 <= len(linked_events) <= 2 and self.trace.graph_calls < max_calls - 2:
+                    policy_mode, policy_at = self.time_policy or ("current", None)
+                    ledger_res = self.get_claim_ledger(
+                        event_ids=[ev["event_id"] for ev in linked_events],
+                        mode=policy_mode,
+                        at=policy_at,
+                    )
+                    summary["linked_claim_ledger"] = {
+                        "rows": ledger_res.rows,
+                        "summary": ledger_res.summary,
+                    }
 
     def search_event_series(
         self,

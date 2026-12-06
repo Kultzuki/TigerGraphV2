@@ -131,8 +131,13 @@ class ComposerTests(unittest.TestCase):
         props = tool["function"]["parameters"]["properties"]
         self.assertEqual(props["needs"]["items"]["required"], ["what", "why"])
         self.assertNotIn("needs", SUBMIT_ANSWER_TOOL["function"]["parameters"]["properties"])
+        # The composer writes no free-text answer: code renders it from the validated items.
+        self.assertNotIn("answer", props)
+        self.assertNotIn("answer", tool["function"]["parameters"]["required"])
         del props["needs"]
-        self.assertEqual(tool, SUBMIT_ANSWER_TOOL)
+        expected = SUBMIT_ANSWER_TOOL["function"]["parameters"]
+        self.assertEqual(set(props), set(expected["properties"]) - {"answer"})
+        self.assertEqual(tool["function"]["name"], SUBMIT_ANSWER_TOOL["function"]["name"])
 
     def test_accepted_composition_replaces_the_second_react_turn(self):
         answer, model = self.run_agent([FILMS_CALL, GOOD])
@@ -202,10 +207,13 @@ class ComposerTests(unittest.TestCase):
         answer, model = self.run_agent([FILMS_CALL, BAD, BAD, GOOD])
         self.assertEqual([r["step"] for r in model.requests],
                          ["agent_turn_1", "compose", "compose", "agent_turn_2"])
-        self.assertEqual(len(self.steps(answer, "compose_rejected")), 2)
-        self.assertEqual(self.steps(answer, "escalate_react")[0]["reason"], "compose rejected twice")
+        # The second composition is validated as final; with its asked item unsupported it does not
+        # settle, and the loop continues with what was missing.
+        self.assertEqual(len(self.steps(answer, "compose_rejected")), 1)
+        self.assertTrue(self.steps(answer, "escalate_react")[0]["reason"].startswith("composer derived"))
         # The failed compositions do not use up the loop's validation retries.
-        self.assertEqual([s["final"] for s in self.steps(answer, "validate_answer")], [False, False, False])
+        self.assertEqual([s["final"] for s in self.steps(answer, "validate_answer")], [False, True, False])
+        self.assertEqual(model.requests[-1]["messages"][-1]["role"], "user")
         self.assertEqual(answer["status"], "answered")
 
     def test_not_in_corpus_from_the_composer_goes_back_to_the_loop(self):

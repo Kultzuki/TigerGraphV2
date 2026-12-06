@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from .composer import MIN_CALLS_TO_COMPOSE, compose, declared_asks, repair_message
+from .composer import MIN_CALLS_TO_COMPOSE, compose, declared_asks, repair_message, validator_feedback
 
 # Retrieval rounds the model runs after a composition that could not settle, each followed by
 # another composition; the last one settles whatever the evidence supports.
@@ -306,6 +306,8 @@ class ReActAgent:
                         return self._finalize(question, composed.accepted, ledger, turns=turn)
                     if turn < 1 + MAX_REPAIRS:
                         messages.append({"role": "user", "content": repair_message(composed)})
+                    elif composed.missing:
+                        messages.append({"role": "user", "content": validator_feedback(composed)})
 
             if submit_calls:
                 last_submit = submit_calls[-1]

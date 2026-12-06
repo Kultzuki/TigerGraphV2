@@ -64,10 +64,15 @@ def install_queries(conn: TigerGraphConnection, sources: dict[str, str]) -> None
 
 
 def installed_result(conn: TigerGraphConnection, trace: TraceRecorder, query: str, params: dict,
-                     *, logged_params: dict | None = None) -> dict:
+                     *, logged_params: dict | None = None, missing_vertex_param: str | None = None) -> dict:
     """Call an installed query that prints rows and any associated evidence or coverage."""
     def fetch() -> dict:
-        result = conn.runInstalledQuery(query, params=params, timeout=30_000)
+        try:
+            result = conn.runInstalledQuery(query, params=params, timeout=30_000)
+        except TigerGraphException as exc:
+            if missing_vertex_param and exc.message == f"Failed to convert user vertex id for parameter {missing_vertex_param}":
+                return {"rows": [], "missing_vertex_parameter": missing_vertex_param}
+            raise
         if not isinstance(result, list) or len(result) != 1 or not isinstance(result[0], dict):
             raise GraphError(f"{query} returned an unexpected rows envelope.")
         rows = result[0].get("rows")
@@ -75,8 +80,12 @@ def installed_result(conn: TigerGraphConnection, trace: TraceRecorder, query: st
             raise GraphError(f"{query} must return a list of records under 'rows'.")
         return result[0]
 
-    return trace.graph_call(query, params, fetch, row_count=lambda result: len(result["rows"]),
-                            logged_params=logged_params)
+    payload = trace.graph_call(query, params, fetch, row_count=lambda result: len(result["rows"]),
+                               logged_params=logged_params)
+    if payload.get("missing_vertex_parameter"):
+        with trace.stage("graph_vertex_missing", query=query, parameter=payload["missing_vertex_parameter"]):
+            pass
+    return payload
 
 
 def installed_rows(conn: TigerGraphConnection, trace: TraceRecorder,

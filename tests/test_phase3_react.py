@@ -450,8 +450,11 @@ class ToolSchemasAndFormattersTests(unittest.TestCase):
             canonical_tool_call("athlete_results", {"year": 2024})
         with self.assertRaises(ValueError):
             canonical_tool_call("films", {"related": True, "person_name": "X"})
-        with self.assertRaises(ValueError):
-            canonical_tool_call("films", {"related": False, "anchor_role": "director", "title": "Swades"})
+        # anchor_role without related=true changes nothing and is ignored; placeholders mean "not given".
+        tg, _ = canonical_tool_call("films", {"related": False, "anchor_role": "director", "title": "Swades"})
+        self.assertNotIn("anchor_role", tg)
+        _, extra = canonical_tool_call("films", {"title": "Swades", "gross_over_multiple": 0, "person_name": ""})
+        self.assertNotIn("gross_over", extra)
         with self.assertRaises(ValueError):
             canonical_tool_call("office_succession", {"holder_name": "Matt Blunt", "hops": 3})
         with self.assertRaises(ValueError):
@@ -551,9 +554,9 @@ class ToolSchemasAndFormattersTests(unittest.TestCase):
                 view_tools[definition["name"]] = params["properties"]["outputs"]["items"]["enum"]
         self.assertEqual(set(view_tools), structured_tools)
         self.assertEqual({view for views in view_tools.values() for view in views}, {
-            "list", "count", "maximum", "minimum", "nations", "competitors", "series", "winners", "repeat_winners",
-            "medallists", "athlete_counts", "athlete_career", "film_filter", "film_ratio_max",
-            "service_duration", "predecessors", "successors", "holders",
+            "list", "count", "maximum", "minimum", "ranking", "nations", "competitors", "teams", "venue", "date",
+            "winning_mark", "series", "winners", "repeat_winners", "medallists", "athlete_counts", "athlete_career",
+            "film_filter", "film_ratio_max", "service_duration", "predecessors", "successors", "holders",
         })
         raw_args = {"mode": "counts", "sport": "rowing"}
         normal, _ = canonical_tool_call("olympic_medals", raw_args)
@@ -946,8 +949,7 @@ class ToolSchemasAndFormattersTests(unittest.TestCase):
         cl_obs = format_tool_observation("get_claim_ledger", cl_res)
         self.assertNotIn("claim_id", cl_obs["rows"][0])
         self.assertNotIn("exact_quote", cl_obs["rows"][0])  # identical to value_text
-        self.assertTrue(cl_obs["rows"][1]["exact_quote"].endswith("…"))
-        self.assertLessEqual(len(cl_obs["rows"][1]["exact_quote"]), 261)
+        self.assertEqual(cl_obs["rows"][1]["exact_quote"], long_quote)
         self.assertEqual(cl_obs["rows"][1]["links"], [{"relation": "corroborates", "doc_id": "D_OTHER"}])
         self.assertNotIn("supporting_claim_ids", cl_obs["summary"]["verdicts"][0])
 
@@ -1646,8 +1648,8 @@ class AgentLoopTuningTests(unittest.TestCase):
             })),
         ], cfg=cfg)
         ans = agent.answer("Runtime and camera of Film A?")
-        # derived 'partial' (one item dropped) vs claimed 'not_in_corpus': the more conservative.
-        self.assertEqual(ans["status"], "not_in_corpus")
+        # derived 'partial' (one established item survived): never contradict a surviving fact with 'not_in_corpus'.
+        self.assertEqual(ans["status"], "partial")
         step, = self._steps(ans, "validate_answer")
         self.assertTrue(step["final"] and step["rebuilt"])
 

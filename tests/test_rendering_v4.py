@@ -218,7 +218,8 @@ class PremiseDemotionTests(Harness):
         self.assertEqual(step["demoted_premise"], ["Number of non-starters"])
         self.assertNotIn("qualifies_ignored", step)
         self.assertEqual(ans["status"], "not_in_corpus")
-        self.assertIn("(2)", ans["answer"])
+        # A bare figure is rendered with its label, so it cannot be read as another value's figure.
+        self.assertIn("(Number of non-starters: 2)", ans["answer"])
 
     def test_prose_values_and_verdicts_are_not_demoted(self):
         question = "Which two athletes registered but did not start?"
@@ -326,8 +327,9 @@ class RenderedChoiceTests(unittest.TestCase):
         # Views outside the count and extremum shapes keep their native value as the rendered form.
         rendered = {"maximum", "minimum", "nations"}
         native = {view for views in DIRECT_VIEWS.values() for view in views.values()} - rendered
-        self.assertEqual(native, {"list", "count", "competitors", "groups", "series", "awards", "medallists",
-                                  "repeated_winners", "athlete_counts", "film_filter", "gross_budget_ratio_max", "duration",
+        self.assertEqual(native, {"list", "count", "competitors", "teams", "venue", "date_raw", "winning_value",
+                                  "groups", "ranking", "series", "awards", "medallists", "repeated_winners",
+                                  "athlete_counts", "film_filter", "gross_budget_ratio_max", "duration",
                                   "predecessor", "successor", "holders"})
 
 

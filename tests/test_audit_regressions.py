@@ -112,7 +112,11 @@ class AuditRegressions(unittest.TestCase):
         self.assertEqual(name[person.start:person.end], "John R. McKernan III")
 
     def test_athlete_format_binding_for_direct_and_redirected_careers(self):
-        for event_format in ("individual", ""):
+        # An omitted event_format defaults to individual events (career lookups); team is passed through.
+        tg_args, extra = canonical_tool_call("athlete_results", {"person_name": "Dana Gray"})
+        self.assertEqual(tg_args["scope"].event_format, "individual")
+        self.assertEqual(extra["event_format_default"], "individual")
+        for event_format in ("individual", "team"):
             with self.subTest(event_format=event_format):
                 conn = Mock()
                 conn.runInstalledQuery.return_value = [{

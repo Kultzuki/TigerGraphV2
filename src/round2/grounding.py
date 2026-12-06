@@ -24,6 +24,14 @@ _NAME_SPAN_RE = re.compile(
     rf"\b{_NAME_WORD}(?:\s+(?:de |van |von |der |da |dos |del |la |le |al-|el-)?{_NAME_WORD})+"
 )
 _WORD_RE = re.compile(r"[^\W_]+", re.UNICODE)
+_CAMEL_BOUNDARY_RE = re.compile(r"([a-zà-öø-ÿ])([A-ZÀ-ÞĀ-Ž])")
+
+
+def _with_camel_splits(text: str) -> str:
+    """Append a CamelCase-split copy so concatenated infobox rosters (e.g. 'BrunetSylvie')
+    still ground separate list entries ('Brunet', 'Sylvie') while keeping 'McWherter' intact."""
+    split = _CAMEL_BOUNDARY_RE.sub(r"\1 \2", text)
+    return text if split == text else f"{text} {split}"
 
 _LEADING_NON_ENTITY_WORDS = frozenset({
     "the", "no", "yes", "however", "according", "official", "provisional",
@@ -311,7 +319,7 @@ def check_name_grounding(answer: Any, question: str, observations: Sequence[str]
     if _LA28_RE.search(raw_source):
         extra_aliases.append("Los Angeles")
 
-    haystack_norm = normalized(raw_source + (" " + " ".join(extra_aliases) if extra_aliases else ""))
+    haystack_norm = normalized(_with_camel_splits(raw_source) + (" " + " ".join(extra_aliases) if extra_aliases else ""))
     haystack_tokens = " " + " ".join(_WORD_RE.findall(haystack_norm)) + " "
     ungrounded: set[str] = set()
 
@@ -360,7 +368,7 @@ def check_token_grounding(answer: Any, question: str, observations: Sequence[str
     aliases: list[str] = []
     for code in set(_NOC_CODE_RE.findall(raw_source)):
         aliases.extend(_NOC_COUNTRY_ALIASES.get(code, ()))
-    tokens = set(_WORD_RE.findall(normalized(raw_source + " " + " ".join(aliases))))
+    tokens = set(_WORD_RE.findall(normalized(_with_camel_splits(raw_source) + " " + " ".join(aliases))))
     ungrounded: set[str] = set()
     for text in _iter_answer_strings(answer):
         for match in _TOKEN_RE.finditer(text):
@@ -476,30 +484,73 @@ def _segments(text: str) -> list[str]:
     return out
 
 
+_OWN_SCOPE_CATEGORY_RE = re.compile(
+    r"^\s*(?:men'?s|women'?s|mixed|boys'?|girls'?|open)\s+[a-z]",
+    re.IGNORECASE,
+)
+_OWN_SCOPE_SUBJECT_RE = re.compile(
+    r"^\s*(?:(?:and|but|while|whereas|plus|with|where|when|making|marking|leaving|meaning|so|as|interestingly)\s+)*"
+    r"(?:"
+    r"there\s+(?:was|were|are|is)\b"
+    r"|(?:the|all|both|each|every|only|entire|whole|top|first|last|overall|total|combined|average|mean|median|most|fewest)\s+"
+    r"(?:[\w'’\-]+\s+){0,3}"
+    r"(?:final|finals|semi-?finals?|quarter-?finals?|heats?|rounds?|race|races|event|events|match|matches|"
+    r"games?|editions?|tournaments?|competitions?|field|finalists?|qualifiers?|competitors?|athletes?|runners?|"
+    r"swimmers?|men|women|nations?|countries|teams?|delegations?|medals?|golds?|silvers?|bronzes?|gap|gaps|"
+    r"margin|margins|difference|spread|range|places?|positions?|records?|times?|scores?|marks?|entries|starters?|"
+    r"participants?|films?|series|categor(?:y|ies)|class(?:es)?|divisions?)\b"
+    r"|(?:places?|positions?|top)\s+\d+"
+    r"|\d+\s+(?:men|women|finalists?|qualifiers?|competitors?|athletes?|runners?|nations?|countries|teams?|events?|medals?|golds?)\b"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def _introduces_own_scope(clause: str) -> bool:
+    """Whether a clause with no capitalized proper name introduces its own event, category,
+    group, or aggregate subject (so it must not inherit a proper name from an earlier clause).
+
+    Continuations describing the same subject ('ran 9.81 in the semi-final', 'taking 3rd place',
+    'she also won 2 golds', '17 laps') return False and still inherit the prior subject.
+    """
+    return bool(_OWN_SCOPE_CATEGORY_RE.search(clause) or _OWN_SCOPE_SUBJECT_RE.search(clause))
+
+
 def subject_clauses(value: str, question: str = "", fallback: str = "") -> list[tuple[str, list[list[str]]]]:
     """(number, name spans of its clause) for each number of `value`.
 
-    A clause without names ("Mira Vale: 17 laps") takes the names of the nearest clause before it,
-    else after it, else the names of `fallback` (the item label a bare value answers). Numbers whose
-    clauses name nobody are omitted: they bind to no subject, and so are years the question states.
+    Runs per sentence so a sentence with no proper name never inherits a person's name from a
+    different sentence. Within a sentence, a clause that introduces its own event, category,
+    group, or aggregate scope does not inherit a proper name from an earlier clause; a true
+    continuation ('ran 9.81', 'taking 3rd place', '17 laps') inherits the nearest subject in the
+    same sentence (or `fallback`). Numbers already stated in the question are skipped when the
+    clause names no subject of its own.
     """
-    # A full date or timestamp ("2028-06-15", "15 June 2028") is when something happened; its day and
-    # month are not figures about a subject.
-    clauses = [(number_tokens(_FULL_DATE_RE.sub(" ", c)), _name_spans(c)) for c in _segments(value)]
     default = _name_spans(fallback) if fallback else []
     out: list[tuple[str, list[list[str]]]] = []
-    for i, (numbers, spans) in enumerate(clauses):
-        if not spans:
-            before = [s for _, s in clauses[:i] if s]
-            after = [s for _, s in clauses[i + 1:] if s]
-            spans = before[-1] if before else (after[0] if after else default)
-        for number in numbers:
-            # A year the question names scopes the whole answer ("at the 2016 Games"); it is not a
-            # figure about one subject.
-            if _is_year(number) and contains_literal(question, number):
-                continue
-            if spans:
-                out.append((number, spans))
+    for sentence in split_sentences(value):
+        # A full date or timestamp ("2028-06-15", "15 June 2028") is when something happened; its day and
+        # month are not figures about a subject.
+        raw_clauses = _segments(sentence)
+        clauses = [(c, number_tokens(_FULL_DATE_RE.sub(" ", c)), _name_spans(c)) for c in raw_clauses]
+        for i, (raw_clause, numbers, own_spans) in enumerate(clauses):
+            spans = own_spans
+            if not spans:
+                if _introduces_own_scope(raw_clause):
+                    continue
+                before = [s for _, _, s in clauses[:i] if s]
+                after = [s for _, _, s in clauses[i + 1:] if s]
+                spans = before[-1] if before else (after[0] if after else default)
+            for number in numbers:
+                # A year the question names scopes the whole answer ("at the 2016 Games"); and any
+                # number the question itself states (e.g. "100" in "100 metres") is not a new figure
+                # about an inherited subject when this clause names no subject of its own.
+                if _is_year(number) and contains_literal(question, number):
+                    continue
+                if not own_spans and contains_literal(question, number):
+                    continue
+                if spans:
+                    out.append((number, spans))
     return out
 
 
@@ -639,6 +690,22 @@ prove proves proved proof exist exists existed occur occurs occurred happen happ
 imply implies implied indicate indicates indicated suggest suggests suggested remain remains remained differ
 differs differed explain explains explained conclude concludes support supports supported contradict
 contradicts agree agrees disagree disagrees because reason reasons whether therefore instead rather either
+whereas whilst unlike likewise similarly meanwhile respectively namely despite thereby compared comparison
+versus conflate conflates conflated conflating confuse confuses confused confusing mistake mistaken mistook
+misread misreads misreading match matches matched matching count counts counted counting include includes
+included including exclude excludes excluded excluding comprise comprises comprised combine combines combined
+treat treats treated treating repeat repeats repeated repeating copy copies copied reflect reflects reflected
+rely relies relied based cause causes caused result resulted resulting lead leads due owing account accounts
+accounted refer refers referred describe describes described mention mentions mentioned
+supersede supersedes superseded original originally earlier later previous previously outdated stale
+issue issues issued send sends sent publish publishes published republish republished
+""".split())
+
+# Connectives and hedges any value may use: they relate or approximate stated facts and assert
+# none themselves (the strict number check still binds every figure a hedge sits next to).
+CONNECTIVE_WORDS = frozenset("""
+whereas whilst respectively namely meanwhile likewise similarly roughly approximately nearly almost
+overall altogether combined total totals including included comprising comprised
 """.split())
 
 
@@ -650,7 +717,7 @@ def check_word_grounding(answer: Any, observations: Sequence[str], allowed: Any 
     "disqualification"), so a value may restate a source in its own grammar but not add a predicate.
     """
     raw = " ".join(observations)
-    source = normalized(raw)
+    source = normalized(_with_camel_splits(raw))
     words = set(_WORD_RE.findall(source)) | {normalized(w) for w in allowed}
     stems = {_stem(w) for w in words if len(w) >= 4}
     def negated(word: str) -> bool:

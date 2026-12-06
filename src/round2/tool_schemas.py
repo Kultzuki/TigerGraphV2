@@ -80,11 +80,11 @@ def _direct_view_schema(*methods: str, description: str) -> dict[str, Any]:
 _DIRECT_VIEW_SCHEMAS = {
     "olympic_events": _direct_view_schema(
         "events", "event_counts", "event_extrema", "series_trend",
-        description="trend: series (per edition), maximum/minimum (edition+value, ties); extrema: maximum/minimum (event+value, ties); list: event names; count: how many events; nations/competitors: per-event figure.",
+        description="trend: series/maximum/minimum; extrema: maximum/minimum/ranking; list/count/nations/competitors/teams/venue/date/winning_mark.",
     ),
     "olympic_medals": _direct_view_schema(
         "medal_results", "medal_counts",
-        description="results: winners (gold per event), medallists (all podium places per event), repeat_winners (same event won at 2+ Games), athlete_counts (medals per athlete); counts: maximum/minimum (which NOC won most/fewest and how many, ties), nations (how many different NOCs won, which), count (every NOC's tally).",
+        description="results: winners (gold), medallists (podium), repeat_winners (2+ Games), athlete_counts (per athlete); counts: maximum/minimum/ranking/nations/count.",
     ),
     "athlete_results": _direct_view_schema(
         "athlete_results",
@@ -112,9 +112,11 @@ TIGERGRAPH_TOOLS: list[dict[str, Any]] = [
             **_EDITION_SCOPE,
             **_EVENT_FILTER_SCOPE,
             **_ID_SCOPE,
-            "by": {"type": "string", "enum": list(EVENT_GROUPS)},
-            "metric": {"type": "string", "enum": ["competitors", "nations", "teams", "winning_mark"]},
-            "unit": {"type": "string"},
+            "by": {"type": "string", "enum": list(EVENT_GROUPS), "description": "Only for counts mode."},
+            "metric": {"type": "string", "enum": ["competitors", "nations", "teams", "winning_mark"],
+                       "description": "Required for extrema and trend only. Trend also requires event_name or series_id."},
+            "unit": {"type": "string", "description": "Only for extrema or trend."},
+            "read_event_evidence": {"type": "boolean", "description": "List mode only. Read the article and linked sources of one precisely scoped event."},
             "outputs": _DIRECT_VIEW_SCHEMAS["olympic_events"],
             "asks": _ASKS_SCHEMA,
         },
@@ -131,7 +133,7 @@ TIGERGRAPH_TOOLS: list[dict[str, Any]] = [
             "synthetic": _ID_SCOPE["synthetic"],
             "color": {"type": "string", "enum": [*COLORS]},
             "noc": {"type": "string"},
-            "min_count": {"type": "integer"},
+            "min_count": {"type": "integer", "description": "Minimum awards for athlete_counts or distinct Games editions for repeat_winners."},
             "outputs": _DIRECT_VIEW_SCHEMAS["olympic_medals"],
             "asks": _ASKS_SCHEMA,
         },
@@ -145,6 +147,8 @@ TIGERGRAPH_TOOLS: list[dict[str, Any]] = [
             "color": {"type": "string", "enum": [*COLORS]},
             **_EDITION_BASE,
             **_EVENT_FILTER_SCOPE,
+            # Default individual (a career); team = team and relay events (a second call when both are
+            # asked). Code also accepts the unadvertised "individual_and_team".
             "synthetic": _ID_SCOPE["synthetic"],
             "outputs": _DIRECT_VIEW_SCHEMAS["athlete_results"],
             "asks": _ASKS_SCHEMA,
@@ -284,6 +288,9 @@ TIME_POLICY_TOOL: dict[str, Any] = _tool_def(
     required=["mode", "at"],
 )
 
+for retrieval_tool in TIGERGRAPH_TOOLS:
+    retrieval_tool["function"]["parameters"]["properties"].setdefault("asks", _ASKS_SCHEMA)
+
 TIGERGRAPH_TOOL_NAMES: frozenset[str] = frozenset(t["function"]["name"] for t in TIGERGRAPH_TOOLS)
 # Every argument the tools accept (also from scripted and older callers), before pruning the schema.
 _TOOL_ALLOWED_KEYS: dict[str, frozenset[str]] = {
@@ -377,6 +384,18 @@ def _check_str_list(value: Any, field: str) -> list[str]:
     return [item.strip() for item in value]
 
 
+def _structured_method(name: str, args: dict[str, Any]) -> str:
+    if name == "olympic_events":
+        return {"list": "events", "counts": "event_counts", "extrema": "event_extrema", "trend": "series_trend"}[
+            args["mode"]
+        ]
+    if name == "olympic_medals":
+        return "medal_results" if args["mode"] == "results" else "medal_counts"
+    if name == "films" and args["related"]:
+        return "related_films"
+    return name
+
+
 def canonical_tool_call(name: str, raw_args: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     """Validate tool arguments and separate cacheable TG params from presentation/post-filters."""
     if name not in _TOOL_ALLOWED_KEYS:
@@ -384,6 +403,8 @@ def canonical_tool_call(name: str, raw_args: dict[str, Any]) -> tuple[dict[str, 
     if not isinstance(raw_args, dict):
         raise ValueError(f"Arguments for {name} must be a JSON object.")
     _reject_unknown_keys(name, raw_args)
+    # Placeholder values (null, "", [], {}) for optional arguments mean "not given".
+    raw_args = {k: v for k, v in raw_args.items() if not (v is None or v == "" or v == [] or v == {})}
 
     tg_args: dict[str, Any] = {}
     extra: dict[str, Any] = {}
@@ -401,6 +422,13 @@ def canonical_tool_call(name: str, raw_args: dict[str, Any]) -> tuple[dict[str, 
         scope = _build_scope(raw_args)
         tg_args = {"mode": mode, "scope": scope}
         extra["mode"] = mode
+        read_event_evidence = raw_args.get("read_event_evidence", False)
+        if type(read_event_evidence) is not bool:
+            raise ValueError("read_event_evidence must be a boolean.")
+        if read_event_evidence:
+            if mode != "list" or raw_args.get("outputs"):
+                raise ValueError("read_event_evidence requires list mode and no outputs.")
+            extra["read_event_evidence"] = True
         if mode == "counts":
             by = raw_args.get("by", "year")
             if by not in EVENT_GROUPS:
@@ -449,6 +477,12 @@ def canonical_tool_call(name: str, raw_args: dict[str, Any]) -> tuple[dict[str, 
                 extra["min_count"] = min_count
     elif name == "athlete_results":
         tg_args["person"] = _build_person(raw_args, name_key="person_name", id_key="person_id", required=True)
+        if raw_args.get("event_format") in ("individual_and_team", "any"):
+            raw_args = {k: v for k, v in raw_args.items() if k != "event_format"}  # individual and team
+        elif not raw_args.get("event_format") and not raw_args.get("event_name"):
+            # A career lookup lists individual events unless team or relay events are asked for.
+            raw_args = {**raw_args, "event_format": "individual"}
+            extra["event_format_default"] = "individual"
         tg_args["scope"] = _build_scope(raw_args)
         color = _check_color(raw_args.get("color", ""))
         if color:
@@ -475,8 +509,10 @@ def canonical_tool_call(name: str, raw_args: dict[str, Any]) -> tuple[dict[str, 
                 "role": raw_args.get("role") or "",
             }
         else:
-            if raw_args.get("anchor_role") is not None:
-                raise ValueError("anchor_role is only supported when related=true.")
+            # anchor_role only shapes related=true lookups; elsewhere it changes nothing, so it is ignored.
+            for mk in ("gross_under_multiple", "gross_over_multiple"):
+                if raw_args.get(mk) == 0 and not isinstance(raw_args.get(mk), bool):
+                    raw_args = {k: v for k, v in raw_args.items() if k != mk}  # 0 = no filter
             for yk in ("released_from", "released_to"):
                 if raw_args.get(yk) is not None:
                     if type(raw_args[yk]) is not int:
@@ -619,6 +655,7 @@ def canonical_tool_call(name: str, raw_args: dict[str, Any]) -> tuple[dict[str, 
         declared = list(outputs)
         extra["outputs"] = declared
         extra["direct_view"] = declared[0]
+        extra["projection_method"] = _structured_method(name, tg_args)
     asks = raw_args.get("asks")
     if isinstance(asks, str):
         asks = [asks]
@@ -637,27 +674,13 @@ def dispatch_tool(
 ) -> tuple[ToolResult, dict[str, Any]]:
     """Validate and execute one TigerGraph tool call, returning (ToolResult, extra_filters)."""
     tg_args, extra = canonical_tool_call(name, raw_args)
-    method_name = name
-    if name == "olympic_events":
+    if name in {"olympic_events", "olympic_medals", "films", "athlete_results", "office_succession"}:
         call_args = dict(tg_args)
-        mode = call_args.pop("mode")
-        method_name = {
-            "list": "events",
-            "counts": "event_counts",
-            "extrema": "event_extrema",
-            "trend": "series_trend",
-        }[mode]
-        result = getattr(structured, method_name)(**call_args)
-    elif name == "olympic_medals":
-        call_args = dict(tg_args)
-        mode = call_args.pop("mode")
-        method_name = "medal_results" if mode == "results" else "medal_counts"
-        result = getattr(structured, method_name)(**call_args)
-    elif name == "films":
-        call_args = dict(tg_args)
-        related = call_args.pop("related")
-        method_name = "related_films" if related else "films"
-        result = getattr(structured, method_name)(**call_args)
+        if name in {"olympic_events", "olympic_medals"}:
+            call_args.pop("mode")
+        elif name == "films":
+            call_args.pop("related")
+        result = getattr(structured, _structured_method(name, tg_args))(**call_args)
     elif name == "hipporag_search":
         call_args = dict(tg_args)
         lexical_only = call_args.pop("lexical_only")
@@ -665,12 +688,8 @@ def dispatch_tool(
         result = getattr(evidence, method_name)(**call_args)
     elif name in {"get_claim_ledger", "inspect_tables", "document_passages"}:
         result = getattr(evidence, name)(**tg_args)
-    elif name in {"athlete_results", "office_succession"}:
-        result = getattr(structured, name)(**tg_args)
     else:
         raise ValueError(f"Unsupported tool: {name!r}.")
-    if "direct_view" in extra:
-        extra["projection_method"] = method_name
     return result, extra
 
 
@@ -880,8 +899,6 @@ def _format_claim_ledger_body(
         raw_quote = str(c.get("exact_quote") or "").strip()
         if not raw_quote or normalized(raw_quote) == normalized(val_text):
             quote = ""
-        elif len(raw_quote) > 200:
-            quote = raw_quote[:200].rstrip() + "…"
         else:
             quote = raw_quote
 
@@ -909,6 +926,9 @@ def _format_claim_ledger_body(
 
         formatted_rows.append(_compact_dict({
             "doc_id": c["doc_id"],
+            "event_ids": c.get("event_ids", []),
+            "quote_ref": [{k: ref[k] for k in ("passage_id", "start_offset", "end_offset") if k in ref}
+                          for ref in c.get("references", ()) if ref.get("passage_id")],
             "source_name": c.get("source_name", ""),
             "source_class": c.get("source_class", ""),
             "tier": c.get("tier"),
@@ -1012,6 +1032,8 @@ def format_tool_observation(
                     entry["claim_count"] = r["claim_count"]
                 compact.append(entry)
             obs["rows"] = compact
+            if extra.get("read_event_evidence"):
+                obs["read_event_evidence"] = True
             if len(rows) > 60:
                 obs["omitted_row_count"] = len(rows) - 60
 
@@ -1232,6 +1254,9 @@ def format_tool_observation(
     elif tool_name == "athlete_results":
         color_filter = extra.get("color", "")
         filtered_rows = [r for r in rows if not color_filter or r.get("color") == color_filter]
+        if extra.get("event_format_default"):
+            obs["scope_note"] = ("Individual events only (the default for a career lookup); a second call with "
+                                 "event_format='team' lists team and relay events when the question asks for them.")
         obs["rows"] = [
             {
                 "year": r["year"],

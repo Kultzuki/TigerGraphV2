@@ -599,8 +599,8 @@ class UnavailableValueTests(Harness):
         for case, turns in (("corrected", [ledger, invented, honest]), ("repeated", [ledger, invented, invented])):
             with self.subTest(case=case):
                 ans = self.agent(self.fixture(), turns).answer("What names are printed for reserve slots R1 and R2?")
-                rejected, = self.steps(ans, "submit_rejected")
-                self.assertIn("unavailable", rejected["reason"])
+                # A value that only states an absence ("None, ...") is taken as not established at once.
+                self.assertFalse(self.steps(ans, "submit_rejected"))
                 self.assertEqual(ans["status"], "not_in_corpus")
                 self.assertEqual(ans["citations"], ["SNAP"])
                 self.assertIn("not established", json.dumps(ans["answer"]) + ans["explanation"])

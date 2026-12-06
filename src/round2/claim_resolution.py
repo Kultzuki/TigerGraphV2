@@ -313,7 +313,7 @@ def resolve_ledger(
                 resolved.extend({**v, "state": "announced_future", "scheduled_state": v["state"],
                                  "effective_from": effective} for v in schedules)
             for verdict in resolved:
-                if len(groups) > 1:
+                if any(_event_ids(r) for r in group):
                     verdict["event_ids"] = sorted({e for r in group for e in _event_ids(r)})
                 verdicts.append(verdict)
     return filtered, verdicts

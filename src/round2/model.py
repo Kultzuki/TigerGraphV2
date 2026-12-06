@@ -79,6 +79,13 @@ class ModelSettings:
     # forced submit_answer call composes the answer from the observations instead of a second ReAct
     # turn, falling back to the loop. Directly constructed settings keep the plain ReAct loop.
     composer: bool = False
+    # ROUND2_FOLLOWUP_ROUNDS (load() defaults to 2): compact retrieval rounds after a first composition
+    # that did not settle, each followed by a composition (followup.py). Directly constructed settings
+    # keep 0, the plain ReAct loop after the composer.
+    followup_rounds: int = 0
+    # ROUND2_AGENT (load() defaults to v5): v5 = plan, expand, compose (src/round2/v5); v4 = the ReAct
+    # agent with a composer (react_agent.py). Directly constructed settings keep v4.
+    agent: str = "v4"
 
     @classmethod
     def load(cls):
@@ -138,6 +145,9 @@ class ModelSettings:
         thinking_param = (env.get("ROUND2_THINKING_PARAM") or "auto").strip().lower()
         if thinking_param not in THINKING_PARAMS:
             raise ConfigurationError(f"ROUND2_THINKING_PARAM must be one of: {', '.join(THINKING_PARAMS)}.")
+        agent = (env.get("ROUND2_AGENT") or "v5").strip().lower()
+        if agent not in ("v4", "v5"):
+            raise ConfigurationError("ROUND2_AGENT must be v5 or v4.")
         session_affinity = (env.get("ROUND2_SESSION_AFFINITY") or "run").strip().lower()
         if session_affinity not in SESSION_AFFINITY_MODES:
             raise ConfigurationError("ROUND2_SESSION_AFFINITY must be run or off.")
@@ -153,7 +163,9 @@ class ModelSettings:
                    reasoning_effort, thinking_param, session_affinity,
                    integer("ROUND2_RPM", 0, 0, maximum=100_000),
                    integer("ROUND2_TPM", 0, 0, maximum=100_000_000),
-                   boolean("ROUND2_COMPOSER", "true"))
+                   boolean("ROUND2_COMPOSER", "true"),
+                   integer("ROUND2_FOLLOWUP_ROUNDS", 1, 0, maximum=5),
+                   agent)
 
 
 @dataclass(frozen=True)

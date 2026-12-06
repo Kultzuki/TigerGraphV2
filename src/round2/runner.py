@@ -18,6 +18,7 @@ from .graph import connect
 from .local_models import warmup_local_models
 from .model import Model, ModelSettings
 from .ratelimit import RateLimiter
+from .agents import agent_class, agent_name as configured_agent_name
 from .react_agent import ReActAgent as Agent
 from .tools import load_corpus_catalog
 from .trace import TraceRecorder, append_jsonl, elapsed_ms
@@ -74,15 +75,18 @@ def _absorb_steps(meta: dict, steps: list[dict]) -> None:
 
 
 def _default_agent(conn, trace, model, catalog):
-    return Agent(conn, trace, model, catalog=catalog)
+    cls = Agent if getattr(model.settings, "agent", "v4") == "v4" else agent_class(model.settings)
+    return cls(conn, trace, model, catalog=catalog)
 
 
 def run_questions(settings, questions: Path, answers: Path, *,
-                  agent_factory=None, agent_name: str = "v4_react_composer"):
+                  agent_factory=None, agent_name: str | None = None):
     """`agent_factory(conn, trace, model, catalog)` returns an object whose `.answer(question)` gives
-    one answer line; the default is the ReAct agent that ./run.sh uses."""
+    one answer line; the default is the ROUND2_AGENT agent (v5) that ./run.sh uses."""
     make_agent = agent_factory or _default_agent
     cfg = ModelSettings.load()
+    if agent_name is None:
+        agent_name = configured_agent_name(cfg)
     # One affinity value per run, so the provider can reuse the shared prompt prefix across questions.
     session_id = uuid4().hex
     limiter = RateLimiter.from_settings(cfg)
@@ -108,7 +112,7 @@ def run_questions(settings, questions: Path, answers: Path, *,
                             "observed_limit_requests": None, "observed_limit_tokens": None,
                             "observed_min_remaining_requests": None, "observed_min_remaining_tokens": None},
             "served_models": Counter(), "pacing_wait_ms": 0, "rate_limit_wait_ms": 0,
-            "thinking": cfg.thinking, "followups": cfg.followups,
+            "thinking": cfg.thinking, "followups": cfg.followups, "followup_rounds": cfg.followup_rounds,
             "passage_rank": cfg.passage_rank,
             "limits": {"agent_turns": cfg.max_agent_turns,
                        "model_calls": cfg.max_model_calls, "tool_calls": cfg.max_tool_calls,

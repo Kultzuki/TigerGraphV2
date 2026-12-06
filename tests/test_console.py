@@ -10,6 +10,8 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stdout
 from http.client import HTTPConnection
+from http.server import ThreadingHTTPServer
+from functools import partial
 from pathlib import Path
 import socket
 from tempfile import TemporaryDirectory
@@ -252,6 +254,10 @@ class ConsoleTests(unittest.TestCase):
             model_cls=_FakeModel,
             agent_cls=_FakeAgent,
         )
+        # Requests below are dispatched through socketpair. No listening port is needed.
+        unbound = patch("round2.console.ThreadingHTTPServer", partial(ThreadingHTTPServer, bind_and_activate=False))
+        unbound.start()
+        self.addCleanup(unbound.stop)
         self.server = make_server(self.service, host="127.0.0.1", port=0, quiet=True)
 
     def tearDown(self) -> None:

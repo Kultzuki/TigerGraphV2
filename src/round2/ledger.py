@@ -21,6 +21,7 @@ class ShownObservation:
     raw: dict[str, Any]
     resolved_under: TimePolicy | None
     message_index: int | None = None
+    projection: tuple[ToolResult, dict] | None = None
 
 
 @dataclass

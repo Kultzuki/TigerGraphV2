@@ -61,6 +61,10 @@ def _fake_query(name, params, timeout=30000):
 
 
 def _reply(arguments, prompt=40, completion=12):
+    if "facts" not in arguments:
+        arguments = {"status": arguments["status"], "missing": "",
+                     "facts": [{"statement": arguments["answer"], "citations": arguments["citations"]}]
+                     if arguments["status"] != "not_in_corpus" else []}
     response = MagicMock(status_code=200, headers={})
     response.json.return_value = {
         "usage": {"prompt_tokens": prompt, "completion_tokens": completion},
@@ -125,7 +129,7 @@ class BaselineTests(unittest.TestCase):
         self._assert_valid_line(row, log)
         _, kwargs = spy.call_args
         self.assertEqual((kwargs["limit"], kwargs["lex_top_k"], kwargs["num_iters"], kwargs["rerank"], kwargs["enrich"]),
-                         (8, 0, 0, False, False))
+                         (16, 0, 0, False, False))
         self.assertEqual(spy.call_count, 1)
         queries = [c.args[0] for c in conn.runInstalledQuery.call_args_list]
         self.assertEqual(queries, [HIPPO_PPR_QUERY])
@@ -145,7 +149,7 @@ class BaselineTests(unittest.TestCase):
 
     def test_graphrag_uses_full_defaults_and_enrichment(self):
         row, spy, posts, conn, log = self._run("graphrag", {
-            "status": "partial", "answer": "Part.", "explanation": "Partly covered.", "citations": ["ELSEWHERE"]})
+            "status": "partial", "answer": "Alpha.", "explanation": "Partly covered.", "citations": ["DOC_A", "ELSEWHERE"]})
         self._assert_valid_line(row, log)
         _, kwargs = spy.call_args
         self.assertEqual(kwargs, {"limit": 8})
@@ -156,11 +160,11 @@ class BaselineTests(unittest.TestCase):
         self.reranker.score.assert_called_once()
         sent = json.loads(posts[0]["messages"][1]["content"])
         self.assertIn("linked_film_credits", sent["graph_context"])
-        # No proposed citation was retrieved, so the top three retrieved documents are cited.
+        # Only the shown source supporting the statement survives.
         self.assertEqual(row["status"], "partial")
-        self.assertEqual(len(row["citations"]), 3)
+        self.assertEqual(row["citations"], ["DOC_A"])
         self.assertTrue(set(row["citations"]) <= {d[0] for d in DOCS})
-        self.assertTrue(row["trace"][-1]["fallback_citations"])
+        self.assertFalse(row["trace"][-1]["fallback_citations"])
 
     def test_not_in_corpus_keeps_empty_citations(self):
         row, *_ = self._run("rag", {"status": "not_in_corpus", "answer": "Not in the corpus.",
@@ -168,12 +172,12 @@ class BaselineTests(unittest.TestCase):
         self.assertEqual((row["status"], row["citations"]), ("not_in_corpus", []))
 
     def test_payload_is_capped(self):
-        obs = {"rows": [{"doc_id": f"D{i}", "title": "T", "text": "x" * 3000} for i in range(8)],
+        obs = {"rows": [{"doc_id": f"D{i}", "title": "T", "text": " ".join(f"Sentence number {j}." for j in range(300))} for i in range(8)],
                "summary": {"linked_claim_ledger": {"rows": [{"doc_id": "L", "value_text": "v" * 500}] * 20,
                                                    "summary": {}}}}
         data = build_payload("q", obs, graph_context=True, cap=12_000)
         self.assertLessEqual(baselines._size(data), 12_000)
-        self.assertTrue(data["passages"][-1].get("text_truncated"))
+        self.assertTrue(any(p.get("text_truncated") for p in data["passages"]))
 
     def test_run_questions_records_baseline_agent_and_keeps_default(self):
         questions = self.dir / "questions.jsonl"

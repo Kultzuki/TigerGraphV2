@@ -25,6 +25,7 @@ from .grounding import (
     check_name_grounding,
     check_numeric_grounding,
     check_token_grounding,
+    CONNECTIVE_WORDS,
     REASONING_WORDS,
     check_word_grounding,
     contains_literal,
@@ -41,7 +42,15 @@ DOC_KEYS = frozenset({"doc_id"})
 NESTED_ROW_LISTS = (("linked_claim_ledger", "c"),)
 TOP_ROW_LISTS = (("indirect_film_mentions", "m"),)
 COMPUTATION_OPS = ("count", "sum", "min", "max", "mean", "difference", "ratio")
+# An explanation (a verdict that relates rows) may use one unstated word per this many content words.
+VERDICT_PARAPHRASE_SHARE = 4
+# A rendered qualifier shorter than this many words is shown with its item label.
+QUALIFIER_LABEL_WORDS = 4
+# Content words from which a string value is an explanation (it relates rows) rather than a bare fact.
+EXPLANATION_WORDS = 8
 _NUMBER = re.compile(r"-?\d[\d,]*(?:\.\d+)?")
+_NUMBER_WORD = re.compile(r"\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|"
+                          r"fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|once|twice)\b", re.IGNORECASE)
 _REF = re.compile(r"^o\d+\.(?:\d+|s|[cmx]\d+)$")
 _MENTION_REF = re.compile(r"^o\d+\.m\d+$")  # TOP_ROW_LISTS: passages that merely mention a title
 
@@ -649,6 +658,8 @@ class ItemCheck:
     qualifiers: list[ItemCheck] = field(default_factory=list)
     # A computation declared on a list or dict value, which code ignored (the item was checked as stated).
     computation_ignored: bool = False
+    # Explanation words of a verdict its sources do not state, within VERDICT_PARAPHRASE_SHARE.
+    paraphrased: list[str] = field(default_factory=list)
 
 
 def _run_computation(computation: dict[str, Any], found: Sequence[Evidence],
@@ -713,6 +724,28 @@ def _run_computation(computation: dict[str, Any], found: Sequence[Evidence],
         return _Computed(result), []
     stated = next((text for seconds, text in clocks if seconds == result), "") if op in ("min", "max") else ""
     return _Computed(result, clock=True, stated=stated), []
+
+
+def _edition_extremum(computation: dict[str, Any], found: Sequence[Evidence]) -> dict[str, Any] | None:
+    op = computation.get("op")
+    if op not in ("min", "max") or computation.get("return_field") != "year" or not found:
+        return None
+    records = []
+    metrics, units = set(), set()
+    for evidence in found:
+        row = evidence.element
+        if not evidence.is_row or not isinstance(row, dict) or type(row.get("year")) is not int:
+            return None
+        number = _as_number(_field(row, computation.get("field") or ""))
+        if number is None or row.get("state", "reported") != "reported":
+            return None
+        records.append((row["year"], number))
+        metrics.add(row.get("metric"))
+        units.add(row.get("unit"))
+    if len(metrics) > 1 or len(units) > 1:
+        return None
+    value = compute(op, [number for _, number in records], len(records))
+    return {"years": sorted({year for year, number in records if number == value}), "value": value}
 
 
 _CLAIM_STATED = ("value_text", "topic_key", "population_scope", "published_at", "observed_at", "effective_from",
@@ -884,6 +917,16 @@ def check_item(index: int, item: dict[str, Any], registry: EvidenceRegistry, que
         reasons.append(f"{check.unavailable} record this value as unavailable or unconfirmed; if it is the asked "
                        "result, submit it with established=false, otherwise remove those refs from support")
     value = item.get("value")
+    computation = item.get("computation")
+    edition_extremum = isinstance(computation, dict) and computation.get("return_field") is not None
+    if edition_extremum:
+        verified = _edition_extremum(computation, found)
+        if verified is None:
+            reasons.append("an edition extremum needs comparable dated rows, min or max, and return_field=year")
+        else:
+            value = verified
+            check.item = {**item, "value": value}
+            check.computed = _dump(value)
     value_text = value if isinstance(value, str) else _dump(value) if value is not None else ""
     if not value_text.strip():
         reasons.append("an established item needs its `value`")
@@ -891,15 +934,29 @@ def check_item(index: int, item: dict[str, Any], registry: EvidenceRegistry, que
         reasons.append("an established item needs `support` refs to the rows that state it")
     if found and value_text.strip():
         numbers = check_numeric_grounding(value_text, question, sources, strict=True)
-        computation = item.get("computation")
+        computation = None if edition_extremum else item.get("computation")
         timed = False  # the value is a time code computed over clock values
-        if isinstance(computation, dict) and computation.get("op") and isinstance(value, (list, dict)):
-            # A computation derives one number; a list or dict value is checked against its support.
+        if isinstance(computation, dict) and computation.get("op") and (
+                isinstance(value, (list, dict))
+                or not (_NUMBER.search(value_text) or _NUMBER_WORD.search(value_text))):
+            # A computation derives one number; a list, a dict or a value without any number (a name
+            # the computation picked) is checked against its support as stated.
             check.computation_ignored = True
             computation = None
         if isinstance(computation, dict) and computation.get("op"):
             result, problems = _run_computation(computation, found, sources)
+            mismatch = result is not None and not result.matches(value_text)
+            if not numbers and (problems or (mismatch and computation.get("op") in _NEW_NUMBER_OPS)):
+                # Every number of the value is stated literally by its cited rows, so a computation
+                # that cannot run, or a count/sum that recounts them differently, adds nothing and is
+                # ignored. A min or max that picks another row still rejects: the value is not the
+                # extreme the rows show.
+                check.computation_ignored = True
+                computation, problems, result = None, [], None
             if problems:
+                if any(isinstance(o, str) and _REF.match(o.strip()) for o in computation.get("operands") or ()):
+                    problems.append("operands are numbers copied from the rows, not refs; to compute over "
+                                    "the cited rows give `field` (the column) instead of `operands`")
                 reasons.extend(problems)
             elif result is not None and not result.matches(value_text):
                 reasons.append(f"{computation['op']} over the supporting rows is {result.shown()}, "
@@ -924,12 +981,28 @@ def check_item(index: int, item: dict[str, Any], registry: EvidenceRegistry, que
         if item.get("kind") in ("fact", "verdict"):
             # Facts and affirmations must use the rows' words. A denial or an explanation may also use
             # the question's words and reasoning words: it relates the rows to what is asked.
-            relating = item.get("kind") == "verdict" and not _affirms(value)
+            # An explanation relates rows to what is asked whether it is labelled verdict or fact: a
+            # sentence-length string value is one (names, numbers and codes are still checked strictly).
+            relating = ((item.get("kind") == "verdict" and not _affirms(value))
+                        or (isinstance(value, str) and len(content_words(value)) >= EXPLANATION_WORDS))
             allowed = {*REASONING_WORDS, *content_words(question)} if relating else set()
+            allowed |= CONNECTIVE_WORDS
             if timed:
                 # A computed time may spell its units ("11 minutes 15 seconds").
                 allowed |= TIME_UNIT_WORDS
+            if any(
+                isinstance(e.element, dict)
+                and str(e.element.get("color") or "").casefold() in {"gold", "silver", "bronze"}
+                for e in found
+            ):
+                # Structured award rows store the medal color under `color`, not the literal word `medal`.
+                allowed |= {"medal", "medals"}
             words = check_word_grounding(value, sources, allowed)
+            if words and relating and len(words) <= len(content_words(value)) // VERDICT_PARAPHRASE_SHARE:
+                # An explanation whose numbers and names all ground may paraphrase a few words of its
+                # sources; they are recorded, not argued over (a fact value gets no such allowance).
+                check.paraphrased = words
+                words = []
             if words:
                 reasons.append(f"words {words} are not stated by the supporting rows (state only what they say)")
             elif item.get("kind") == "verdict" and not content_words(value) and _affirms(value):
@@ -944,10 +1017,19 @@ def check_item(index: int, item: dict[str, Any], registry: EvidenceRegistry, que
             computed = [check.computed] if check.computed and new_number else []
             reasons.extend(claim_value_problems(value_text, question, found, computed))
             label = item.get("item") if isinstance(item.get("item"), str) else ""
-            reasons.extend(subject_problems(value_text, question, found, registry, computed, label))
+            if isinstance(value, str):
+                # Sentence-level subject binding reads prose; a list or table value is checked entry by
+                # entry against its rows above (its JSON text has no sentences to bind).
+                reasons.extend(subject_problems(value_text, question, found, registry, computed, label))
     if not reasons and not check.computed:
         # Cite the entries the value draws on, not every row the model listed.
         check.docs = relevant_docs(value_text, found)
+    if found and not check.docs and check.computed:
+        # A value code computed over a summary that names no document: cite the rows of the same
+        # observations the summary was computed from.
+        prefixes = {e.ref.split(".", 1)[0] + "." for e in found}
+        check.docs = {d for ref, e in registry.items.items() if e.is_row and ref.startswith(tuple(prefixes))
+                      for d in e.docs}
     if found and not check.docs:
         reasons.append("an established fact needs a source document from the cited references")
     check.cited = _cited_sources(check, found)
@@ -977,11 +1059,13 @@ def label_problems(label: Any, question: str, sources: Sequence[str]) -> list[st
     return [f"item label numbers {numbers} are neither in the supporting rows nor in the question"] if numbers else []
 
 
-def trim_verdict(check: ItemCheck, registry: EvidenceRegistry, question: str) -> ItemCheck:
-    """A verdict rejected only for wording, cut to its sentences the support states (final attempt).
+def trim_verdict(check: ItemCheck, registry: EvidenceRegistry, question: str, *,
+                 min_share: float = 0.0) -> ItemCheck:
+    """A verdict rejected only for wording, cut to its sentences the support states.
 
     A why/whether answer often has a supported core and one paraphrased clause; keeping the supported
-    sentences preserves the reason instead of dropping the whole verdict."""
+    sentences preserves the reason instead of dropping the whole verdict. Before the final attempt
+    (`min_share` > 0) the cut stands only when it keeps at least that share of the sentences."""
     value = check.item.get("value")
     if check.item.get("kind") != "verdict" or not isinstance(value, str) or not check.item.get("established"):
         return check
@@ -989,7 +1073,7 @@ def trim_verdict(check: ItemCheck, registry: EvidenceRegistry, question: str) ->
     if len(sentences) < 2:
         return check
     kept = [t for t in sentences if check_item(check.index, {**check.item, "value": t}, registry, question).ok]
-    if not kept:
+    if not kept or len(kept) < min_share * len(sentences):
         return check
     trimmed = check_item(check.index, {**check.item, "value": " ".join(kept)}, registry, question)
     if trimmed.ok:
@@ -1096,6 +1180,10 @@ def _qualifier_texts(check: ItemCheck) -> list[str]:
         text = _show(q.item.get("value")).strip().rstrip(";").strip()
         if text.endswith(".") and len(text) > 1 and (text[-2].islower() or text[-2].isdigit()):
             text = text[:-1]  # a sentence's full stop, not an abbreviation's ("D.C.")
+        label = q.item.get("item")
+        if text and isinstance(label, str) and label.strip() and len(text.split()) < QUALIFIER_LABEL_WORDS:
+            # A bare figure ("2", "9.789") beside another value is ambiguous; its label says what it is.
+            text = f"{label.strip()}: {text}"
         if text:
             texts.append(text)
     return texts
@@ -1120,39 +1208,35 @@ def grounded_sentences(text: str, checks: Sequence[ItemCheck], question: str = "
     citations too, so the explanation asserts nothing its citations do not support.
     """
     kept_checks = _kept(checks)
-    sources = [t for c in kept_checks for t in (c.cited or c.sources)] + [c.computed for c in kept_checks if c.computed]
     cited_docs = {d for c in kept_checks for d in c.docs}
-    entries = sorted((e for e in shown if e.docs), key=lambda e: (not e.is_row, not (e.docs & cited_docs), e.ref))
-    described = [*sources, *(e.text for e in entries)]
-    doc_ids = sorted(cited_docs | {d for e in entries for d in e.docs}, key=len, reverse=True)
-    keep: list[str] = []
-    drop: list[str] = []
-    extra: set[str] = set()
-    if not kept_checks:
-        return keep, split_sentences(text), extra
+    entries = sorted((e for e in shown if e.docs and not _is_summary(e)),
+                     key=lambda e: (not (e.docs <= cited_docs), not e.is_row, e.ref))
+    keep, drop, extra = [], [], set()
     for sentence in split_sentences(text):
         plain = _unnumbered(sentence)
-        numeric = plain
-        for doc in doc_ids:
-            numeric = numeric.replace(doc, " ")
-        needs: set[str] = set()
-        ok = not check_token_grounding(plain, "", [*described, *doc_ids])
-        ok = ok and not check_word_grounding(plain, described, {*REASONING_WORDS, *content_words(question)})
-        for token in check_numeric_grounding(numeric, "", sources, strict=True) if ok else ():
-            entry = next((e for e in entries if states_number(token, e.text)), None)
-            ok = entry is not None
-            if ok:
-                needs |= entry.docs
-        for name in check_name_grounding(plain, "", [*sources, *doc_ids]) if ok else ():
-            entry = next((e for e in entries if not check_name_grounding(name, "", [e.text])), None)
-            ok = entry is not None
-            if ok:
-                needs |= entry.docs
-        if ok:
-            keep.append(sentence)
-            extra |= needs - cited_docs
-        else:
-            drop.append(sentence)
+        supported = False
+        for entry in entries if kept_checks else ():
+            # A numeric statement must bind its subject, attribute and unit within one source
+            # sentence or structured record. Other rows cannot supply missing parts.
+            units = split_sentences(_support_text(entry)) if _support_text(entry) else [entry.text]
+            for unit in units:
+                sources = [unit, *entry.docs]
+                numeric = plain
+                for doc in sorted(entry.docs, key=len, reverse=True):
+                    numeric = numeric.replace(doc, " ")
+                if (check_numeric_grounding(numeric, "", [unit], strict=True)
+                        or check_name_grounding(plain, "", sources)
+                        or check_token_grounding(plain, "", sources)
+                        or check_word_grounding(plain, sources, REASONING_WORDS)
+                        or any(binds_subject(n, names, unit) is False
+                               for n, names in subject_clauses(plain, question))):
+                    continue
+                supported = True
+                extra.update(entry.docs - cited_docs)
+                break
+            if supported:
+                break
+        (keep if supported else drop).append(sentence)
     return keep, drop, extra
 
 
