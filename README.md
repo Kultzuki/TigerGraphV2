@@ -86,73 +86,35 @@ pass over the set; two public-50 runs of the same code differ by about 2.5 point
 | Phase 5 run A | `1218a6e` | Baseten Fast | 98.3 | 49/50 | not measured | 93.8 | 14.4k |
 | Phase 5 final | `989e727` | Baseten Fast | 95.9 | 49/50 | 92.1 (37/40) | 97.0 | 16.3k (24.5k) |
 
+| v4.0 submitted | tag `round2-submission-v4.0` | Baseten Fast | 95.16 | 48/50 | 92.6 (38/40) | not measured | 16,185 (22,944) |
+| **v5.0 submitted (Meridian R11)** | tag `round2-submission-v5.0` (`a62f3eb`) | Google Gemini `gemini-3.8-flash` (low) | **97.02** | **48/50** | — | — | **11,385** |
+
 The v3.7 submission scored 99.58% under its own judge (the run's model); the 99.18 above is the
-same answers re-judged by Gemini 4 Neon. The two Phase 5 public runs (98.3 and 95.9) bracket the
-run-to-run noise. Details are in `docs/V4_PROGRESS.md`.
+same answers re-judged by Gemini 4 Neon. Details are in `docs/V4_PROGRESS.md`, `docs/V5_ARCHITECTURE.md`, and `docs/V5_WORKLOG.md`.
 
 **Repeatability.** `evaluation/repeatability.py` compares two runs on statuses, citation sets,
 TigerGraph query sequences (names and parameters, in order) and answer wording.
 `evaluation/reproduce.py` re-runs chosen questions and diffs status, citations, query sequence and
 answer against the submitted lines; it is the check for the live call. Runs use temperature 0 and
-seed 2028, but Baseten does not guarantee determinism, so the tools called and the explanation
-wording can differ between runs. The answer text itself is rendered by code from the validated
-items.
+seed 2028; hosted inference is not guaranteed byte-identical, so v5.0 canonicalizes structured
+arguments against the graph catalog and coalesces compatible sibling reads to keep TigerGraph
+query sequences stable.
 
 ## Model and provider
 
 | Setting | Value |
 |---|---|
-| Endpoint | `https://inference.baseten.co/v1/chat/completions` (OpenAI-compatible) |
-| Model | `deepseek-ai/DeepSeek-V4.1-Flash-1017-Fast` |
-| Reasoning | off: `ROUND2_THINKING=false`, and the request carries `reasoning_effort: "none"` |
-| Prompt caching | one `x-session-affinity` value per run (`ROUND2_SESSION_AFFINITY=run`) |
-| Rate limits | client-side 110 requests and 2,000,000 tokens per minute (`ROUND2_RPM`, `ROUND2_TPM`) |
+| Endpoint | `https://generativelanguage.googleapis.com/v1beta/openai/chat/completions` (OpenAI-compatible) |
+| Model | `gemini-3.8-flash` |
+| Agent | `ROUND2_AGENT=v5` (`v5_plan_expand_compose`) |
+| Reasoning | low: `ROUND2_THINKING=true`, `ROUND2_REASONING_EFFORT=low` |
+| Follow-up rounds | `ROUND2_FOLLOWUP_ROUNDS=1` |
 | Temperature, seed | 0, 2028 |
-| Prices (USD per million tokens) | $0.60 input, $0.014 cached input, $2.40 output |
-
-**Reasoning.** Baseten reasons by default for this model. With `ROUND2_THINKING=false`, the code
-sends `reasoning_effort: "none"` to Baseten hosts, whatever `ROUND2_REASONING_EFFORT` says
-(`_reasoning_effort` in `src/round2/model.py`), and rejects any response that still carries
-reasoning tokens or reasoning text.
-
-**Session affinity.** Baseten reuses a cached prompt prefix only when related requests carry the
-same `x-session-affinity` header. The runner creates one UUID per run, the web server one per
-start, and `ask` one per question; the header is sent only to `inference.baseten.co`. In our
-probes caching on the Fast slug worked on some sessions and not others, so each run manifest
-reports `cache_hit_rate_pct` instead of assuming hits.
-
-**Rate limiter** (`src/round2/ratelimit.py`). Two continuously refilled buckets, requests and
-tokens per minute. Before each model request the client takes one request and an estimated token
-count (payload characters / 3.5, plus `max_tokens`). Every response's `x-ratelimit-remaining-*`
-headers lower the local levels to the server's counts. Before each question, the runner waits
-until 3 requests and 12,000 tokens are free; that wait happens before the question's latency
-clock starts and is reported as `pacing_wait_ms` in the manifest. A wait inside a question is a
-`rate_limit_wait` trace step and counts toward that question's latency (`rate_limit_wait_ms` in
-the manifest). HTTP 429 and 5xx are retried with backoff; HTTP 402 (credits spent) stops the run
-without retrying, and answers are published only for a complete run.
-
-**Provenance.** Every LLM trace step records `served_model` (the `model` field of the response),
-`system_fingerprint` when present, and the rate-limit headers. If Fast capacity is unavailable,
-Baseten serves the base model and bills base prices ($0.30 / $0.007 / $1.20); `served_model`
-shows which one answered, and the manifest counts `served_models` per run.
-
-**Same weights as v3.7.** Official DeepSeek serves the same checkpoint as `deepseek-flash`, which
-produced the v3.7 submission. The code supports both providers; only `.env` changes:
-
-| Key | Baseten (default) | Official DeepSeek |
-|---|---|---|
-| `ROUND2_MODEL_URL` | `https://inference.baseten.co/v1/chat/completions` | `https://api.deepseek.com/v1/chat/completions` |
-| `ROUND2_MODEL` | `deepseek-ai/DeepSeek-V4.1-Flash-1017-Fast` | `deepseek-flash` |
-| `ROUND2_THINKING_PARAM` | `reasoning_effort` | `thinking` (or `auto`, which picks `thinking` for `api.deepseek.com`); the request carries `{"thinking": {"type": "disabled"}}` |
-| `ROUND2_REASONING_EFFORT` | `none` | unused |
-| `ROUND2_SESSION_AFFINITY` | `run` | no effect (the header is Baseten-only) |
-| `ROUND2_RPM`, `ROUND2_TPM` | 110, 2000000 | your account's limits, or 0 (off) |
-| Prices in / cached / out | 0.60 / 0.014 / 2.40 | 0.30 / 0.006 / 1.20 (the code defaults) |
+| Prices (USD per million tokens) | $0.75 input, $0.075 cached input, $3.75 output |
 
 Run cost is `cache_miss_tokens × input + cache_hit_tokens × cached + output_tokens × output`,
-written to each run manifest as `estimated_cost_usd`. Google Gemini 4 Neon (the v3.8 runtime)
-also still works through Google's OpenAI-compatible endpoint; `.env.example` lists its settings
-as a commented alternative.
+written to each run manifest as `estimated_cost_usd`. Earlier providers (Baseten DeepSeek V4.1
+Flash 1017 Fast and Official DeepSeek) also remain supported through `.env.example` settings.
 
 **The build needs no model call.** `ROUND2_BUILD_MODEL=deepseek-flash` is only the key of the
 committed claim-extraction cache in `data/round2/claim-cache`, which was extracted with
@@ -425,7 +387,7 @@ TigerGraph Savanna workspace). The first setup needs internet access for the pin
 container image, the local Qwen model weights and the model API.
 
 ```sh
-cp .env.example .env                                  # add ROUND2_MODEL_API_KEY (Baseten key)
+cp .env.example .env                                  # add ROUND2_MODEL_API_KEY (Google Gemini API key)
 uv run --locked python scripts/verify_build_cache.py  # expect: OK: build caches cover the corpus; no model call needed.
 ./build.sh hackathon-resources-round2/corpus.jsonl    # starts the pinned TG 4.2.6 container, about 5 min
 ./run.sh hackathon-resources-round2/questions_public.jsonl answers_public.jsonl > public.run.json
@@ -434,42 +396,30 @@ uv run --locked python scripts/verify_build_cache.py  # expect: OK: build caches
 ./serve.sh                                            # web app + live agent at http://127.0.0.1:8710
 ```
 
-Model settings in `.env.example`:
+Model settings for the submitted v5.0 runtime (see `.env.example`):
 
 ```sh
-ROUND2_MODEL_URL=https://inference.baseten.co/v1/chat/completions
-ROUND2_MODEL=deepseek-ai/DeepSeek-V4.1-Flash-1017-Fast
-ROUND2_MODEL_API_KEY=<your Baseten key>
+ROUND2_AGENT=v5
+ROUND2_MODEL_URL=https://generativelanguage.googleapis.com/v1beta/openai/chat/completions
+ROUND2_MODEL=gemini-3.8-flash
+ROUND2_MODEL_API_KEY=<your Google AI Studio key>
 ROUND2_BUILD_MODEL=deepseek-flash      # claim-cache key only; the build calls no model
-ROUND2_THINKING=false                  # any reasoning in a response is rejected
+ROUND2_THINKING=true
 ROUND2_THINKING_PARAM=reasoning_effort
-ROUND2_REASONING_EFFORT=none
-ROUND2_SESSION_AFFINITY=run
-ROUND2_RPM=110
-ROUND2_TPM=2000000
-ROUND2_MODEL_TIMEOUT=60
+ROUND2_REASONING_EFFORT=low
+ROUND2_FOLLOWUP_ROUNDS=1
+ROUND2_SESSION_AFFINITY=off
+ROUND2_MODEL_TIMEOUT=120
 ROUND2_TEMPERATURE=0
-ROUND2_SEED=2028                       # sent; Baseten does not guarantee determinism
+ROUND2_SEED=2028
 ROUND2_MAX_AGENT_TURNS=7
 ROUND2_MAX_MODEL_CALLS=20
 ROUND2_MAX_TOOL_CALLS=20
 ROUND2_MAX_GRAPH_CALLS=40
 ROUND2_COMPOSER=true
-ROUND2_INPUT_PRICE_PER_M=0.60          # Baseten Fast
-ROUND2_CACHE_HIT_PRICE_PER_M=0.014
-ROUND2_OUTPUT_PRICE_PER_M=2.40
-
-# Official DeepSeek, same weights (used up to v3.7):
-# ROUND2_MODEL_URL=https://api.deepseek.com/v1/chat/completions
-# ROUND2_MODEL=deepseek-flash
-# ROUND2_MODEL_API_KEY=<your DeepSeek key>
-# ROUND2_THINKING_PARAM=thinking       # or auto
-# ROUND2_REASONING_EFFORT=
-# ROUND2_RPM=0
-# ROUND2_TPM=0
-# ROUND2_INPUT_PRICE_PER_M=0.30
-# ROUND2_CACHE_HIT_PRICE_PER_M=0.006
-# ROUND2_OUTPUT_PRICE_PER_M=1.20
+ROUND2_INPUT_PRICE_PER_M=0.75
+ROUND2_CACHE_HIT_PRICE_PER_M=0.075
+ROUND2_OUTPUT_PRICE_PER_M=3.75
 
 # Evaluation only (evaluation/, never read at runtime):
 ROUND2_JUDGE_MODEL_URL=https://generativelanguage.googleapis.com/v1beta/openai/chat/completions
@@ -486,9 +436,9 @@ MPS or CPU and use no API tokens.
 Checks:
 
 ```sh
-./scripts/check.sh                                        # lock check + offline tests (371)
+./scripts/check.sh                                        # lock check + offline tests (454)
 uv run --locked python scripts/verify_build_cache.py      # build caches cover the corpus
-uv run --locked python evaluation/check_submission.py submission/round2 --tag round2-submission-v4.0
+uv run --locked python evaluation/check_submission.py submission/round2 --tag round2-submission-v5.0
 uv run --locked python evaluation/judge_public.py hackathon-resources-round2/questions_public.jsonl \
   submission/round2/answers_public.jsonl --out submission/round2/public.judge.json
 uv run --locked python evaluation/reproduce.py submission/round2/answers_public.jsonl \
@@ -512,29 +462,28 @@ scorecards.
 ### Live reproduction (judging call)
 
 1. **Check out the submitted runtime.** The answer files, metrics and query logs are in
-   `submission/round2/`. The runtime tag `round2-submission-v4.0` resolves to the source commit
-   recorded in both run manifests. Use a worktree of the tag for live runs:
+   `submission/round2/`. The runtime tag `round2-submission-v5.0` resolves to the source commit
+   recorded in both run manifests (`a62f3eb`). Use a worktree of the tag for live runs:
 
    ```sh
    git clone https://github.com/Kultzuki/TigerGraphV2.git
    cd TigerGraphV2
    bundle_root="$(pwd)"
-   git worktree add --detach ../TigerGraphV2-v4.0 round2-submission-v4.0
-   cd ../TigerGraphV2-v4.0
+   git worktree add --detach ../TigerGraphV2-v5.0 round2-submission-v5.0
+   cd ../TigerGraphV2-v5.0
    cp .env.example .env
    ```
 
    Copy `corpus.jsonl`, `questions_public.jsonl` and `questions_hidden.jsonl` from the organisers'
    folder into `hackathon-resources-round2/`. Git tracks only the brief.
-2. **Configure credentials and build.** Put your own Baseten key in `ROUND2_MODEL_API_KEY` and keep
-   the model settings above, which match the recorded runs. A second Baseten account works with
-   the same slug and settings; check its Fast rate limits first, since a new account may start on
-   lower limits. For local Docker, keep the example TigerGraph settings; `build.sh` starts the
-   pinned TigerGraph 4.2.6 container on localhost ports 9000 and 14240, graph `Round2V3`. For
-   Savanna, set `TG_HOST` to the workspace's HTTPS origin and `TG_GRAPH` to a dedicated graph,
-   clear `TG_GSQL_PORT` and `TG_RESTPP_PORT`, and set `TG_API_TOKEN` or `TG_SECRET` (clear the
-   example username and password) or supply `TG_USERNAME` and `TG_PASSWORD`, with permission to
-   load the graph and install queries. Then run
+2. **Configure credentials and build.** Put your Google Gemini API key in `ROUND2_MODEL_API_KEY`
+   and keep the v5.0 model settings above (`ROUND2_AGENT=v5`, `ROUND2_MODEL=gemini-3.8-flash`,
+   `ROUND2_REASONING_EFFORT=low`), which match the recorded runs. For local Docker, keep the
+   example TigerGraph settings; `build.sh` starts the pinned TigerGraph 4.2.6 container on localhost
+   ports 9000 and 14240, graph `Round2V3`. For Savanna, set `TG_HOST` to the workspace's HTTPS origin
+   and `TG_GRAPH` to a dedicated graph, clear `TG_GSQL_PORT` and `TG_RESTPP_PORT`, and set
+   `TG_API_TOKEN` or `TG_SECRET` (clear the example username and password) or supply `TG_USERNAME`
+   and `TG_PASSWORD`, with permission to load the graph and install queries. Then run
    `./build.sh hackathon-resources-round2/corpus.jsonl`; it prints the path of the generated
    `graph_counts.json`.
 3. **Answer new questions and reproduce submitted ones.** `./ask.sh "<question>"` answers one
@@ -562,7 +511,7 @@ scorecards.
    ./run.sh hackathon-resources-round2/questions_hidden.jsonl outputs/judging/answers_hidden.jsonl \
      > outputs/judging/hidden.run.json
    uv run --locked python evaluation/check_submission.py "$bundle_root/submission/round2" \
-     --tag round2-submission-v4.0
+     --tag round2-submission-v5.0
    ```
 
 Each run writes its TigerGraph request log and manifest (`run.json`) next to the answer file.
@@ -586,7 +535,7 @@ bundle. `web/dist` is committed, so `./serve.sh` needs no Node toolchain;
 | Graph counts | [`submission/round2/graph_counts.json`](submission/round2/graph_counts.json) |
 | Public accuracy detail | `submission/round2/public.judge.json` |
 | RAG, GraphRAG and Agentic GraphRAG on the public 50 | [`submission/round2/pipelines/summary.json`](submission/round2/pipelines/summary.json), with each baseline's answers, judge file, run manifest and TigerGraph request log |
-| Code | tag `round2-submission-v4.0` (the commit that produced both answer files). The baseline pipelines were added after the tag, on the same agent code; their manifests record the source digest. |
+| Code | tag `round2-submission-v5.0` (`a62f3eb`, the commit that produced both answer files). The same-model baseline pipelines in `submission/round2/pipelines/` record their source digests in their manifests. |
 
 `metrics.json` is recomputed from the answer files by `evaluation/submission_metrics.py`.
 
