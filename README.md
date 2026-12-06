@@ -134,24 +134,21 @@ flowchart TD
     X --> TG
     M --> TG
   end
-  Q[question] --> T1["Turn 1: model call with system prompt,<br/>catalog and 11 tool schemas"]
-  T1 <-->|tool calls| TG
-  T1 -->|"one structured call<br/>with asks + outputs"| FP{"Coverage complete?<br/>(code)"}
-  FP -->|yes| PR["Code computes the outputs"]
-  PR --> RV["review_projection (model call):<br/>each request mapped to an output,<br/>attribute to a field; code checks the field"]
-  RV -->|every request mapped| OUT
-  FP -->|no| OBS
-  RV -->|something missing| OBS
-  T1 -->|other tool calls| OBS["Observations with refs<br/>(time policy applied)"]
-  OBS --> CO["Composer: one forced submit_answer call,<br/>no retrieval tool schemas"]
-  CO --> V1["Validator (code)"]
-  V1 -->|"answered: every asked item established"| OUT
-  V1 -->|"partial, not_in_corpus, needs,<br/>or rejected twice"| RA
-  OBS -->|"composer off or<br/>model budget low"| RA["ReAct turns 2 to 7:<br/>same messages, all tools"]
-  RA <-->|9 retrieval tools| TG
-  RA -->|submit_answer| V2["Validator (code)"]
-  V2 -->|rejected, with reasons| RA
-  V2 -->|accepted, or final attempt| OUT["Finalize: answer, explanation and<br/>citations rendered by code; trace"]
+  Q[question] --> P1["1. Plan (1 LLM call):<br/>parallel retrieval calls + asks/outputs<br/>(compact schemas + graph catalog)"]
+  P1 --> CC["Canonicalize &amp; Coalesce (code):<br/>EventSeries IDs, claim_topics,<br/>dedup &amp; merge sibling reads"]
+  CC <-->|"deterministic order"| TG
+  CC -->|"structured call(s)<br/>with asks + outputs"| FP{"Complete coverage,<br/>fields, ties, policy?<br/>(code)"}
+  FP -->|"yes (1-call fast path)"| OUT
+  FP -->|no| EX
+  CC -->|"prose / dispute calls"| EX["2. Expand (code, no LLM):<br/>full passages of top excerpts,<br/>linked claim ledgers &amp; event articles"]
+  EX <-->|GSQL reads| TG
+  EX --> CO["3. Compose (1 LLM call):<br/>forced submit_answer over<br/>typed DraftBook slots"]
+  CO --> V1["Validator (code):<br/>grounding, list fields,<br/>time policy, verdict recovery"]
+  V1 -->|"all asked slots established"| OUT
+  V1 -->|"unresolved slot"| RF["4. Refine (up to 1 follow-up round)<br/>+ corpus-wide absence_check<br/>if abstaining"]
+  RF <-->|retrievals| TG
+  RF --> CO2["Re-compose &amp; validate<br/>(bounded ReAct fallback if needed)"]
+  CO2 --> OUT["Finalize: answer, explanation and<br/>citations rendered by code; live trace"]
 ```
 
 ### How documents become graph data
@@ -218,67 +215,48 @@ tools, `person_id` on `films`, `office_id` on `office_succession`, `expand_clust
 
 ### How the agent decides what to do next
 
-The loop is in `src/round2/react_agent.py`; tool execution is in `executor.py`, the fast path in
-`projection.py`, the composer in `composer.py`, validation and finalizing in `validator.py`, and
-the prompts in `prompts.py`.
+The v5.0 plan-expand-compose loop is in `src/round2/v5/agent.py` (with `expand.py`, `followup.py`,
+`drafts.py`, and `prompts.py`); tool execution and catalog canonicalization are in `executor.py`,
+the 1-call fast path in `projection.py`, composition in `composer.py`, and item-level validation
+and finalizing in `validator.py` (see also `docs/V5_ARCHITECTURE.md`).
 
-1. **Turn 1.** The model sees the system prompt, a catalog of the Games editions and sports in the
-   graph, the question and the 11 tool schemas, and must call at least one tool.
-2. **Fast path.** If one structured tool answers every result the question asks for, the model
-   calls only that tool with `asks` (each distinct result requested, in order) and `outputs`
-   (`outputs[i]` computes `asks[i]`; a trend with its highest and lowest editions is
-   `["series","maximum","minimum"]`). Code computes the outputs only when this is the question's
-   first retrieval and the turn's only retrieval call, every ask has an output, coverage is
-   complete (all relevant editions covered, ties included, no truncation, no linked claim on the
-   rows), the asks are not narrower than the rows' scope, and no cited source is hidden by the time
-   policy. A separate model call, `review_projection`, then sees the original question and the
-   computed outputs (each output's name, its meaning, and its entries: whole when there are at
-   most 5, otherwise the count and the first two), not the model's `asks`. For every result the
-   question requests, it names the output that answers it, the `attribute` asked about each item
-   (a time, a score, a reason) and the `field` of the output's entries that states it. Code then
-   checks that each named output was declared and that the named field exists in that output's
-   entries, so a list of names never answers a request for scores or reasons. The review needs
-   enough model-call budget left and computed outputs under 12,000 characters. If anything is
-   unmapped, or the review fails, the observation gets a `fast_path_note` and the agent continues
-   with the rows already fetched; the graph is not queried again. The `coverage_check` and
-   `direct_projection` trace steps record the declaration, the review and the outcome.
-3. **Time policy.** When the question fixes an instant and asks what was known or in force then,
+1. **Plan (Turn 1).** One model call sees `PLANNER_PROMPT`, the loaded graph catalog (Games
+   editions and sports), the question, and the compact retrieval tool schemas (9 TigerGraph tools
+   + `set_time_policy`), and issues all needed retrievals in parallel with typed `asks` and
+   optional `outputs`.
+2. **Canonicalize, coalesce & execute.** Before querying TigerGraph, code canonicalizes typed
+   structured arguments against `CorpusCatalog` (`EventSeries` ID resolution, sport/discipline
+   normalization, unambiguous season inference, validated `get_claim_ledger` topics, and `films`
+   role normalization), deduplicates equivalent calls, merges compatible sibling single-`year`
+   calls into `years=[...]` and complementary `individual`+`team` calls (preserving per-edition
+   and per-format identity), and executes independent calls in deterministic priority order.
+3. **1-call deterministic fast path.** If a single structured call (or complete structured batch)
+   covers every declared `ask` with its `output`, complete coverage (all requested editions or
+   proven-absent corpus editions, ties included, no truncation, no unresolved roster, no linked
+   LA 2028 claims), valid required fields, scope matching the asks, and visible citations under
+   the active time policy, code renders the final answer directly in **1 LLM call** (no extra
+   review call). Any incomplete list, unresolved tie/roster, missing field, or time-policy block
+   falls through to composition with a `fast_path_note`.
+4. **Time policy.** When the question fixes an instant and asks what was known or in force then,
    the model calls `set_time_policy` (`known_by` or `valid_at`, `at` in ISO-8601). Code applies it
    before any other call in the same turn. Sources published after the instant (`known_by`), or
    not in force at it (`valid_at`), are hidden from every observation; earlier observations are
    re-rendered without them, and those sources can neither support the answer nor be cited. The
    instant's year must be grounded: either the question states it literally, or typed evidence
-   already shown dates it (publication or validity times of the shown sources, or a full calendar
-   date in a row). A row that merely contains the year's digits does not count. A dated
-   `get_claim_ledger` call (`mode` + `at`) with no policy set installs the same policy; an
-   ungrounded one is refused before it runs.
-4. **Composer.** If turn 1 retrieved evidence without submitting and the fast path did not answer,
-   one composer call writes the answer instead of a second ReAct turn (`ROUND2_COMPOSER=true`). It
-   runs only when at least one tool call succeeded, no time-policy call failed, the graph budget is
-   not exhausted, and at least 4 model calls remain. The request has a short static prompt
-   (`COMPOSER_PROMPT`) and one JSON message: the question, the `asks` declared in turn 1, the time
-   policy, the observations as currently shown, and code notes (`fast_path_note`, `catalog_note`,
-   `scope_note`, `policy_note`). The observations are capped at 48,000 characters: the first is
-   always whole, a later one that crosses the cap is clipped to the leading entries that fit
-   (marked `*_truncated`, refs unchanged), and the rest are marked omitted. The only tool is
-   `submit_answer` plus an optional `needs` list, forced, with `max_tokens` 1200. The submission
-   is validated like any other (step 6) and retried once with the validator's reasons. The
-   composer settles only a fully established answer (derived status `answered`). If it derives
-   `partial` or `not_in_corpus`, returns `needs`, is rejected twice, or fails, an `escalate_react`
-   step records why and the ReAct loop continues at turn 2 with its own messages unchanged; the
-   composer's calls are not added to the conversation, and its rejections do not count against
-   the loop's retries. Retrieval repair rounds and a code-run absence check are implemented but
-   switched off (`MAX_REPAIRS = 0`, `ABSENCE_CHECK_ENABLED = False`) because they measured no gain.
-5. **ReAct turns.** Every row the model sees has a ref: `o2.3` (row 3 of observation 2), `o2.s`
-   (the observation's code-computed summary), `o2.c1` (a linked claim), `o2.m1` (a film mention),
-   `o2.x4` (an entry of a code-computed list). The model can search text, read a document,
-   inspect a table, pull the claim ledger, or retry a structured tool. An empty `hipporag_search`
-   restricted by `document_kind` or `doc_ids` is repeated once over the whole corpus before its
-   result can count as absence (trace step `broaden_search`). A structured Olympic query for an
-   edition the catalog lacks gets a `catalog_note` saying so. An identical repeated tool call gets
-   a short note instead of the same observation again, and an identical TigerGraph request within
-   one question is served from a per-question cache.
-6. **Submit and validate.** `submit_answer` carries the status, answer, explanation and
+   already shown dates it. A dated `get_claim_ledger` call (`mode` + `at`) with no policy set
+   installs the same policy; an ungrounded one is refused before it runs.
+5. **Expand (code, no LLM call).** Before composing, `v5/expand.py` deterministically fetches
+   full passages (`document_passages`) for top excerpted `hipporag_search` articles, follows
+   uniquely linked claim-bearing events (`get_claim_ledger`), and reads visible establishing event
+   articles for focused claim ledgers.
+6. **Compose & refine.** One composer call (`COMPOSER_PROMPT`, forced `submit_answer`) fills the
+   typed `DraftBook` slots extracted from Turn 1 and is validated item-by-item (step 7), with one
+   fix attempt on rejection. If an asked slot remains unestablished, `v5/followup.py` runs up to
+   `ROUND2_FOLLOWUP_ROUNDS=1` compact follow-up retrieval round followed by re-composition,
+   keeping the best validated candidate. Before settling a `not_in_corpus` abstention, code runs a
+   corpus-wide `absence_check` search if not already done; only if composition still fails to
+   validate does a bounded v4 ReAct fallback run.
+7. **Submit and validate.** `submit_answer` carries the status, answer, explanation and
    `requested_items`: one item per asked fact or verdict, plus `context` items. Each item has a
    `value`, the `support` refs that state it, `established` true or false, an optional
    `computation` (`count`, `sum`, `min`, `max`, `mean`, `difference` or `ratio` over a `field` or
@@ -321,7 +299,7 @@ the prompts in `prompts.py`.
    resubmit. After 2 rejections, on the final turn, or on an identical resubmission, the
    submission is final: failing items are dropped, a verdict keeps the sentences its support
    states, and an unavailable value becomes not established.
-7. **Answer, explanation, citations.** Code renders the answer from the validated asked items:
+8. **Answer, explanation, citations.** Code renders the answer from the validated asked items:
    one `item: value` line each, or the native value when one item is asked (a list stays a list).
    An item's rendered qualifiers follow its value in parentheses; for a list or table answer they
    go into the explanation instead. Asked items that are not established are stated as missing,
@@ -330,13 +308,13 @@ the prompts in `prompts.py`.
    which documents each item came from and the time policy used. Citations are the union of the
    per-item documents, the documents of rendered qualifiers, and the documents behind figures or
    names the kept explanation sentences use.
-8. **Status and abstention.** The status is the more conservative of the model's claim and the
+9. **Status and abstention.** The status is the more conservative of the model's claim and the
    status derived from the validated asked items (all established → `answered`, some →
    `partial`, none → `not_in_corpus`). `not_in_corpus` also needs a corpus-wide `hipporag_search`
    (no `document_kind`, no `doc_ids`) or a claim-ledger verdict that the value is authoritatively
    unavailable. An item that is not established cites only rows or verdicts that themselves say
    the value is unavailable or unconfirmed, never a listing that shows absence by omission.
-9. **Limits.** At most 7 turns, 20 model calls, 20 tool calls and 40 TigerGraph queries per
+10. **Limits.** At most 7 turns, 20 model calls, 20 tool calls and 40 TigerGraph queries per
    question (`.env.example`). The fast-path review and the composer count toward the model-call
    budget. The last turn may only call `submit_answer`, and so may any turn once a budget is
    nearly spent. A tool that runs out of graph budget mid-call returns an error observation with
