@@ -1,18 +1,18 @@
 {
  "questions": 50,
- "accuracy_pct": 95.16,
+ "accuracy_pct": 97.02,
  "status_correct": 48,
  "fully_correct": 42,
  "judge_model": "gemini-4-neon",
  "accuracy_method": "Fact-level F1 against the published answers: not_in_corpus questions score on status; a not_in_corpus reply to an answerable question scores 0; otherwise an independent LLM judge (ROUND2_JUDGE_MODEL, temperature 0) splits the published answer into atomic facts, marks each present or absent in the system answer and counts wrong extra items, and the question scores the F1 of fact recall and precision. Mean over the 50 public questions (evaluation/judge_public.py).",
  "judge_usage": {
-  "cache_hits": 24,
-  "judged": 21,
-  "model_calls": 21,
-  "prompt_tokens": 13961,
-  "completion_tokens": 8326,
+  "cache_hits": 15,
+  "judged": 31,
+  "model_calls": 31,
+  "prompt_tokens": 20163,
+  "completion_tokens": 12534,
   "cached_tokens": 0,
-  "estimated_cost_usd": 0.1668
+  "estimated_cost_usd": 0.2485
  },
  "rows": [
   {
@@ -26,28 +26,28 @@
    "precision": 1.0,
    "facts": [
     {
-     "present": true,
-     "fact": "Ayumi Tanimoto won Women's 63 kg in 2004 and 2008"
-    },
-    {
-     "present": true,
-     "fact": "Kayla Harrison won Women's 78 kg in 2012 and 2016"
-    },
-    {
-     "present": true,
-     "fact": "Masae Ueno won Women's 70 kg in 2004 and 2008"
-    },
-    {
-     "fact": "Shohei Ono won Men's 73 kg in 2016 and 2020",
+     "fact": "Ayumi Tanimoto, Women's 63 kg, 2004 and 2008",
      "present": true
     },
     {
      "present": true,
-     "fact": "Tadahiro Nomura won Men's 60 kg in 1996, 2000, and 2004"
+     "fact": "Kayla Harrison, Women's 78 kg, 2012 and 2016"
     },
     {
      "present": true,
-     "fact": "Teddy Riner won Men's +100 kg in 2012 and 2016"
+     "fact": "Masae Ueno, Women's 70 kg, 2004 and 2008"
+    },
+    {
+     "present": true,
+     "fact": "Shohei Ono, Men's 73 kg, 2016 and 2020"
+    },
+    {
+     "present": true,
+     "fact": "Tadahiro Nomura, Men's 60 kg, 1996, 2000, and 2004"
+    },
+    {
+     "fact": "Teddy Riner, Men's +100 kg, 2012 and 2016",
+     "present": true
     }
    ],
    "extra_wrong": 0,
@@ -68,8 +68,8 @@
      "fact": "Valentina Vezzali won Women's foil in 2000, 2004, and 2008"
     },
     {
-     "fact": "Áron Szilágyi won Men's sabre in 2012 and 2016",
-     "present": true
+     "present": true,
+     "fact": "Áron Szilágyi won Men's sabre in 2012 and 2016"
     }
    ],
    "extra_wrong": 0,
@@ -86,35 +86,35 @@
    "precision": 1.0,
    "facts": [
     {
-     "fact": "Men's Greco-Roman 60 kg: Kenichiro Fumita",
+     "fact": "Men's Greco-Roman 60 kg",
+     "present": true
+    },
+    {
+     "fact": "Men's Greco-Roman 77 kg",
+     "present": true
+    },
+    {
+     "fact": "Men's freestyle 57 kg",
+     "present": true
+    },
+    {
+     "fact": "Men's freestyle 65 kg",
      "present": true
     },
     {
      "present": true,
-     "fact": "Men's Greco-Roman 77 kg: Nao Kusaka"
+     "fact": "Women's freestyle 53 kg"
     },
     {
-     "fact": "Men's freestyle 57 kg: Rei Higuchi",
+     "present": true,
+     "fact": "Women's freestyle 57 kg"
+    },
+    {
+     "fact": "Women's freestyle 62 kg",
      "present": true
     },
     {
-     "fact": "Men's freestyle 65 kg: Kotaro Kiyooka",
-     "present": true
-    },
-    {
-     "present": true,
-     "fact": "Women's freestyle 53 kg: Akari Fujinami"
-    },
-    {
-     "present": true,
-     "fact": "Women's freestyle 57 kg: Tsugumi Sakurai"
-    },
-    {
-     "present": true,
-     "fact": "Women's freestyle 62 kg: Sakura Motoki"
-    },
-    {
-     "fact": "Women's freestyle 76 kg: Yuka Kagami",
+     "fact": "Women's freestyle 76 kg",
      "present": true
     }
    ],
@@ -132,20 +132,20 @@
    "precision": 1.0,
    "facts": [
     {
-     "present": true,
-     "fact": "2012: Yi Siling won gold"
+     "fact": "2012: Yi Siling",
+     "present": true
     },
     {
      "present": true,
-     "fact": "2016: Virginia Thrasher won gold"
+     "fact": "2016: Virginia Thrasher"
+    },
+    {
+     "fact": "2024: Ban Hyo-jin",
+     "present": true
     },
     {
      "present": true,
-     "fact": "2024: Ban Hyo-jin won gold"
-    },
-    {
-     "present": true,
-     "fact": "2028: Brooke Whitford won gold"
+     "fact": "2028: Brooke Whitford"
     }
    ],
    "extra_wrong": 0,
@@ -162,20 +162,20 @@
    "precision": 1.0,
    "facts": [
     {
-     "present": true,
-     "fact": "Splash (1984)"
+     "fact": "Splash (1984)",
+     "present": true
     },
     {
-     "present": true,
-     "fact": "Parenthood (1989)"
+     "fact": "Parenthood (1989)",
+     "present": true
     },
     {
      "present": true,
      "fact": "Backdraft (1991)"
     },
     {
-     "fact": "Far and Away (1992)",
-     "present": true
+     "present": true,
+     "fact": "Far and Away (1992)"
     }
    ],
    "extra_wrong": 0,
@@ -192,11 +192,11 @@
    "precision": 1.0,
    "facts": [
     {
-     "fact": "JPN (Japan) won the most wrestling gold medals at the 2024 Summer Olympics",
+     "fact": "Nation with the most wrestling gold medals is JPN",
      "present": true
     },
     {
-     "fact": "8 gold medals",
+     "fact": "Number of wrestling gold medals is 8",
      "present": true
     }
    ],
@@ -218,8 +218,8 @@
      "fact": "Nation: JPN"
     },
     {
-     "present": true,
-     "fact": "Gold medals: 9"
+     "fact": "Gold medals won: 9",
+     "present": true
     }
    ],
    "extra_wrong": 0,
@@ -236,40 +236,40 @@
    "precision": 1.0,
    "facts": [
     {
-     "fact": "8 different countries won canoeing gold at Paris 2024",
+     "fact": "count: 8",
+     "present": true
+    },
+    {
+     "fact": "nation: AUS",
      "present": true
     },
     {
      "present": true,
-     "fact": "AUS"
+     "fact": "nation: CAN"
     },
     {
-     "fact": "CAN",
+     "present": true,
+     "fact": "nation: CHN"
+    },
+    {
+     "fact": "nation: CZE",
      "present": true
     },
     {
      "present": true,
-     "fact": "CHN"
+     "fact": "nation: FRA"
     },
     {
      "present": true,
-     "fact": "CZE"
+     "fact": "nation: GER"
     },
     {
-     "fact": "FRA",
+     "present": true,
+     "fact": "nation: ITA"
+    },
+    {
+     "fact": "nation: NZL",
      "present": true
-    },
-    {
-     "present": true,
-     "fact": "GER"
-    },
-    {
-     "present": true,
-     "fact": "ITA"
-    },
-    {
-     "present": true,
-     "fact": "NZL"
     }
    ],
    "extra_wrong": 0,
@@ -294,12 +294,12 @@
      "present": true
     },
     {
-     "fact": "2000: 30 nations",
-     "present": true
+     "present": true,
+     "fact": "2000: 30 nations"
     },
     {
-     "fact": "2004: 36 nations",
-     "present": true
+     "present": true,
+     "fact": "2004: 36 nations"
     },
     {
      "fact": "2008: 33 nations",
@@ -310,19 +310,19 @@
      "present": true
     },
     {
-     "fact": "2024: 32 nations",
+     "present": true,
+     "fact": "2024: 32 nations"
+    },
+    {
+     "fact": "2028: 33 nations",
      "present": true
     },
     {
      "present": true,
-     "fact": "2028: 33 nations"
+     "fact": "Edition with most nations: 2004"
     },
     {
-     "present": true,
-     "fact": "Edition with the most nations: 2004"
-    },
-    {
-     "fact": "Edition with the fewest nations: 1988",
+     "fact": "Edition with fewest nations: 1988",
      "present": true
     }
    ],
@@ -332,48 +332,48 @@
   {
    "qid": "r2-pub-010",
    "gold_status": "answered",
-   "status": "answered",
-   "status_ok": true,
-   "score": 1.0,
+   "status": "partial",
+   "status_ok": false,
+   "score": 0.8,
    "method": "judge",
-   "recall": 1.0,
+   "recall": 0.6667,
    "precision": 1.0,
    "facts": [
     {
-     "present": true,
-     "fact": "2000: 14 nations"
+     "fact": "2000: 14 nations",
+     "present": false
     },
     {
-     "present": true,
-     "fact": "2004: 16 nations"
+     "fact": "2004: 16 nations",
+     "present": true
     },
     {
      "fact": "2008: 16 nations",
      "present": true
     },
     {
-     "fact": "2012: 16 nations",
+     "present": true,
+     "fact": "2012: 16 nations"
+    },
+    {
+     "fact": "2016: 16 nations",
      "present": true
     },
     {
      "present": true,
-     "fact": "2016: 16 nations"
+     "fact": "2024: 17 nations"
     },
     {
-     "fact": "2024: 17 nations",
+     "fact": "2028: 15 nations",
      "present": true
-    },
-    {
-     "present": true,
-     "fact": "2028: 15 nations"
     },
     {
      "fact": "Edition with the most nations: 2024",
-     "present": true
+     "present": false
     },
     {
      "fact": "Edition with the fewest nations: 2000",
-     "present": true
+     "present": false
     }
    ],
    "extra_wrong": 0,
@@ -390,16 +390,16 @@
    "precision": 1.0,
    "facts": [
     {
-     "present": true,
-     "fact": "1996: 12 nations"
+     "fact": "1996: 12 nations",
+     "present": true
     },
     {
-     "present": true,
-     "fact": "2000: 15 nations"
+     "fact": "2000: 15 nations",
+     "present": true
     },
     {
-     "present": true,
-     "fact": "2004: 22 nations"
+     "fact": "2004: 22 nations",
+     "present": true
     },
     {
      "present": true,
@@ -410,8 +410,8 @@
      "present": true
     },
     {
-     "present": true,
-     "fact": "2016: 23 nations"
+     "fact": "2016: 23 nations",
+     "present": true
     },
     {
      "present": true,
@@ -423,11 +423,11 @@
     },
     {
      "present": true,
-     "fact": "maximum edition: 2024"
+     "fact": "max year: 2024"
     },
     {
-     "fact": "minimum edition: 1996",
-     "present": true
+     "present": true,
+     "fact": "min year: 1996"
     }
    ],
    "extra_wrong": 0,
@@ -448,16 +448,16 @@
      "present": true
     },
     {
-     "present": true,
-     "fact": "2000: 24 nations"
-    },
-    {
-     "fact": "2004: 24 nations",
+     "fact": "2000: 24 nations",
      "present": true
     },
     {
      "present": true,
-     "fact": "2008: 26 nations"
+     "fact": "2004: 24 nations"
+    },
+    {
+     "fact": "2008: 26 nations",
+     "present": true
     },
     {
      "present": true,
@@ -476,11 +476,11 @@
      "fact": "2028: 19 nations"
     },
     {
-     "fact": "highest year: 2012",
+     "fact": "Highest year: 2012",
      "present": true
     },
     {
-     "fact": "lowest year: 1988",
+     "fact": "Lowest year: 1988",
      "present": true
     }
    ],
@@ -498,20 +498,20 @@
    "precision": 0.875,
    "facts": [
     {
-     "fact": "2016, Women's artistic individual all-around, gold",
+     "present": true,
+     "fact": "2016, Women's artistic individual all-around, gold"
+    },
+    {
+     "fact": "2016, Women's balance beam, bronze",
      "present": true
     },
     {
      "present": true,
-     "fact": "2016, Women's balance beam, bronze"
+     "fact": "2016, Women's floor, gold"
     },
     {
-     "fact": "2016, Women's floor, gold",
+     "fact": "2016, Women's vault, gold",
      "present": true
-    },
-    {
-     "present": true,
-     "fact": "2016, Women's vault, gold"
     },
     {
      "present": true,
@@ -542,16 +542,16 @@
    "precision": 1.0,
    "facts": [
     {
-     "fact": "2004, Women's freestyle 63 kg, gold",
-     "present": true
+     "present": true,
+     "fact": "2004, Women's freestyle 63 kg, gold"
     },
     {
      "present": true,
      "fact": "2008, Women's freestyle 63 kg, gold"
     },
     {
-     "fact": "2012, Women's freestyle 63 kg, gold",
-     "present": true
+     "present": true,
+     "fact": "2012, Women's freestyle 63 kg, gold"
     },
     {
      "present": true,
@@ -576,8 +576,8 @@
      "present": true
     },
     {
-     "fact": "2016, Men's +100 kg, gold",
-     "present": true
+     "present": true,
+     "fact": "2016, Men's +100 kg, gold"
     },
     {
      "fact": "2020, Men's +100 kg, bronze",
@@ -586,7 +586,7 @@
    ],
    "extra_wrong": 1,
    "extra_items": [
-    "2020 Mixed team gold"
+    "2020: Mixed team, gold"
    ]
   },
   {
@@ -600,8 +600,8 @@
    "precision": 1.0,
    "facts": [
     {
-     "fact": "2008, Men's 100 metres, gold",
-     "present": true
+     "present": true,
+     "fact": "2008, Men's 100 metres, gold"
     },
     {
      "present": true,
@@ -638,8 +638,8 @@
    "precision": 1.0,
    "facts": [
     {
-     "fact": "Amistad",
-     "present": true
+     "present": true,
+     "fact": "Amistad"
     }
    ],
    "extra_wrong": 0,
@@ -660,8 +660,8 @@
      "present": true
     },
     {
-     "fact": "Roger B. Wilson preceded Bob Holden as governor of Missouri",
-     "present": true
+     "present": true,
+     "fact": "Roger B. Wilson preceded Bob Holden as governor of Missouri"
     }
    ],
    "extra_wrong": 0,
@@ -678,12 +678,12 @@
    "precision": 1.0,
    "facts": [
     {
-     "fact": "John Baldacci succeeded Angus King as governor of Maine",
-     "present": true
+     "present": true,
+     "fact": "John Baldacci succeeded Angus King as governor of Maine"
     },
     {
-     "fact": "Angus King succeeded John R. McKernan Jr. as governor of Maine",
-     "present": true
+     "present": true,
+     "fact": "Angus King succeeded John R. McKernan Jr. as governor of Maine"
     }
    ],
    "extra_wrong": 0,
@@ -700,28 +700,28 @@
    "precision": 1.0,
    "facts": [
     {
-     "present": true,
-     "fact": "Kateryna Novaković (CZE) finished first"
-    },
-    {
-     "fact": "Kateryna Novaković was disqualified the day after the final",
+     "fact": "Kateryna Novaković (CZE) finished first",
      "present": true
     },
     {
      "present": true,
-     "fact": "The disqualification was for competing in non-compliant shoes found at post-event inspection"
+     "fact": "She was disqualified the day after the final"
     },
     {
-     "fact": "Gold was reallocated to Elin Bergkvist",
+     "fact": "Reason: competing in non-compliant shoes found at post-event inspection",
      "present": true
     },
     {
      "present": true,
-     "fact": "Silver was reallocated to Kateryna Hrytsenko"
+     "fact": "Gold reallocated to Elin Bergkvist"
+    },
+    {
+     "fact": "Silver reallocated to Kateryna Hrytsenko",
+     "present": true
     },
     {
      "present": true,
-     "fact": "Bronze was reallocated to Capucine Fournel"
+     "fact": "Bronze reallocated to Capucine Fournel"
     }
    ],
    "extra_wrong": 0,
@@ -739,7 +739,11 @@
    "facts": [
     {
      "present": true,
-     "fact": "gusts above 40 km/h made conditions unsafe"
+     "fact": "Gusts above 40 km/h made conditions unsafe"
+    },
+    {
+     "present": true,
+     "fact": "Competition was suspended for two hours"
     }
    ],
    "extra_wrong": 0,
@@ -768,22 +772,22 @@
    "gold_status": "answered",
    "status": "answered",
    "status_ok": true,
-   "score": 0.8,
+   "score": 1.0,
    "method": "judge",
-   "recall": 0.6667,
+   "recall": 1.0,
    "precision": 1.0,
    "facts": [
     {
-     "fact": "Lyles crossed the line 5 milliseconds sooner than Thompson",
-     "present": true
+     "present": true,
+     "fact": "Lyles crossed the line 5 milliseconds sooner"
     },
     {
-     "fact": "Lyles's time was 9.784",
-     "present": true
+     "present": true,
+     "fact": "Lyles's time was 9.784 seconds"
     },
     {
-     "present": false,
-     "fact": "Thompson's time was 9.789"
+     "present": true,
+     "fact": "Thompson's time was 9.789 seconds"
     }
    ],
    "extra_wrong": 0,
@@ -792,10 +796,28 @@
   {
    "qid": "r2-pub-024",
    "gold_status": "answered",
-   "status": "not_in_corpus",
-   "status_ok": false,
-   "score": 0.0,
-   "method": "abstained"
+   "status": "answered",
+   "status_ok": true,
+   "score": 0.8,
+   "method": "judge",
+   "recall": 0.6667,
+   "precision": 1.0,
+   "facts": [
+    {
+     "present": true,
+     "fact": "Six finalists had top-25 all-time marks"
+    },
+    {
+     "present": true,
+     "fact": "Only 0.11 s separated the fastest and slowest (Kerley 9.76 vs Bednarek 9.87)"
+    },
+    {
+     "fact": "All eight had run under 10 seconds in the semi-finals",
+     "present": false
+    }
+   ],
+   "extra_wrong": 0,
+   "extra_items": []
   },
   {
    "qid": "r2-pub-025",
@@ -808,12 +830,12 @@
    "precision": 1.0,
    "facts": [
     {
-     "fact": "event: Men's decathlon",
-     "present": true
+     "present": true,
+     "fact": "The athletics event with the fewest participating nations at the 2024 Summer Olympics was Men's decathlon."
     },
     {
-     "present": true,
-     "fact": "nations: 13"
+     "fact": "There were 13 participating nations.",
+     "present": true
     }
    ],
    "extra_wrong": 0,
@@ -830,12 +852,12 @@
    "precision": 1.0,
    "facts": [
     {
-     "fact": "Event: Men's individual road race",
-     "present": true
+     "present": true,
+     "fact": "event: Men's individual road race"
     },
     {
      "present": true,
-     "fact": "Number of nations: 53"
+     "fact": "nations: 53"
     }
    ],
    "extra_wrong": 0,
@@ -876,26 +898,26 @@
    "gold_status": "partial",
    "status": "partial",
    "status_ok": true,
-   "score": 1.0,
+   "score": 0.8571,
    "method": "judge",
-   "recall": 1.0,
+   "recall": 0.75,
    "precision": 1.0,
    "facts": [
     {
-     "present": true,
-     "fact": "2004 men's +100 kg judo gold medalist: Keiji Suzuki"
+     "fact": "2004: Keiji Suzuki",
+     "present": true
     },
     {
      "present": true,
-     "fact": "2008 men's +100 kg judo winner: not in corpus"
+     "fact": "2008: not in corpus"
     },
     {
      "present": true,
-     "fact": "2012 men's +100 kg judo gold medalist: Teddy Riner"
+     "fact": "2012: Teddy Riner"
     },
     {
-     "present": true,
-     "fact": "2016 men's +100 kg judo gold medalist: Teddy Riner"
+     "present": false,
+     "fact": "2016: Teddy Riner"
     }
    ],
    "extra_wrong": 0,
@@ -912,8 +934,8 @@
    "precision": 1.0,
    "facts": [
     {
-     "present": true,
-     "fact": "Ron Howard"
+     "fact": "Ron Howard",
+     "present": true
     }
    ],
    "extra_wrong": 0,
@@ -938,12 +960,12 @@
    "precision": 1.0,
    "facts": [
     {
-     "present": true,
-     "fact": "Philipp Schoch won Men's parallel giant slalom in 2002 and 2006"
+     "fact": "Philipp Schoch won Men's parallel giant slalom in 2002 and 2006",
+     "present": true
     },
     {
-     "present": true,
-     "fact": "Seth Wescott won Men's snowboard cross in 2006 and 2010"
+     "fact": "Seth Wescott won Men's snowboard cross in 2006 and 2010",
+     "present": true
     },
     {
      "present": true,
@@ -987,15 +1009,15 @@
    "facts": [
     {
      "present": true,
-     "fact": "2028 Women's artistic individual all-around (gold)"
+     "fact": "Women's artistic individual all-around (2028, gold)"
+    },
+    {
+     "fact": "Women's balance beam (2028, gold)",
+     "present": true
     },
     {
      "present": true,
-     "fact": "2028 Women's balance beam (gold)"
-    },
-    {
-     "present": true,
-     "fact": "2028 Women's floor (gold)"
+     "fact": "Women's floor (2028, gold)"
     }
    ],
    "extra_wrong": 0,
@@ -1012,8 +1034,8 @@
    "precision": 1.0,
    "facts": [
     {
-     "fact": "Event: Women's 50-metre freestyle",
-     "present": true
+     "present": true,
+     "fact": "Event: Women's 50-metre freestyle"
     },
     {
      "present": true,
@@ -1052,8 +1074,8 @@
    "precision": 1.0,
    "facts": [
     {
-     "present": true,
-     "fact": "Xinyi Gu"
+     "fact": "Xinyi Gu",
+     "present": true
     }
    ],
    "extra_wrong": 0,
@@ -1082,18 +1104,18 @@
    "gold_status": "answered",
    "status": "answered",
    "status_ok": true,
-   "score": 0.6667,
+   "score": 1.0,
    "method": "judge",
-   "recall": 0.5,
+   "recall": 1.0,
    "precision": 1.0,
    "facts": [
     {
-     "present": true,
-     "fact": "Aurélien Bouchardy appeared in bronze position on the provisional screen"
+     "fact": "Aurélien Bouchardy appeared in bronze position on the provisional screen",
+     "present": true
     },
     {
-     "fact": "The display was provisional, not a final medal award",
-     "present": false
+     "present": true,
+     "fact": "The display was provisional, not a final medal award"
     }
    ],
    "extra_wrong": 0,
@@ -1111,11 +1133,15 @@
    "facts": [
     {
      "present": true,
-     "fact": "Officially confirmed bronze medalist is Sipho Asante-Mensah (RSA)"
+     "fact": "Officially confirmed bronze medalist is Sipho Asante-Mensah"
     },
     {
-     "fact": "Result became effective on 23 July 2028 at 22:15 PDT",
+     "fact": "Result became effective on 23 July 2028",
      "present": true
+    },
+    {
+     "present": true,
+     "fact": "Result became effective at 22:15 PDT"
     }
    ],
    "extra_wrong": 0,
@@ -1126,38 +1152,40 @@
    "gold_status": "answered",
    "status": "answered",
    "status_ok": true,
-   "score": 1.0,
+   "score": 0.8333,
    "method": "judge",
-   "recall": 1.0,
-   "precision": 1.0,
+   "recall": 0.8333,
+   "precision": 0.8333,
    "facts": [
     {
-     "fact": "No, the July 24 blog does not supersede the athletics jury's result",
+     "present": true,
+     "fact": "No, the blog does not supersede the athletics jury's result"
+    },
+    {
+     "fact": "The blog republishes a provisional July 23 scoreboard",
      "present": true
     },
     {
-     "fact": "The blog republishes a provisional scoreboard",
-     "present": true
-    },
-    {
-     "fact": "The signed jury decision is dated July 23 at 22:15 PDT",
-     "present": true
+     "present": false,
+     "fact": "The signed jury decision is dated July 23 at 22:15 PDT"
     },
     {
      "present": true,
-     "fact": "The jury decision superseded the provisional display"
+     "fact": "The signed jury decision superseded the provisional display"
     },
     {
-     "fact": "The jury decision confirmed Sipho Asante-Mensah third",
-     "present": true
+     "present": true,
+     "fact": "The signed jury decision confirmed Sipho Asante-Mensah third"
     },
     {
      "present": true,
      "fact": "Publication recency alone does not determine authority"
     }
    ],
-   "extra_wrong": 0,
-   "extra_items": []
+   "extra_wrong": 1,
+   "extra_items": [
+    "states the jury signed the official result on July 24 instead of July 23 at 22:15 PDT"
+   ]
   },
   {
    "qid": "r2-pub-042",
@@ -1170,12 +1198,12 @@
    "precision": 1.0,
    "facts": [
     {
-     "fact": "Originally planned to take place at Long Beach Arena",
+     "fact": "Originally planned venue: Long Beach Arena",
      "present": true
     },
     {
-     "fact": "Actually held at Carson Velodrome",
-     "present": true
+     "present": true,
+     "fact": "Actual venue: Carson Velodrome"
     }
    ],
    "extra_wrong": 0,
@@ -1186,30 +1214,22 @@
    "gold_status": "answered",
    "status": "answered",
    "status_ok": true,
-   "score": 0.6667,
+   "score": 0.8571,
    "method": "judge",
-   "recall": 0.5,
+   "recall": 0.75,
    "precision": 1.0,
    "facts": [
     {
-     "fact": "No, the July 27 directory entry does not establish that the women's omnium was held at Long Beach Arena",
-     "present": true
-    },
-    {
-     "fact": "It recycles a superseded draft",
-     "present": true
-    },
-    {
-     "fact": "The superseded draft is dated June 15",
-     "present": false
+     "present": true,
+     "fact": "No (the July 27 directory entry does not establish that the women's omnium was held at Long Beach Arena)"
     },
     {
      "present": true,
-     "fact": "The signed/binding assignment establishes Carson Velodrome"
+     "fact": "It recycles the superseded June 15 draft"
     },
     {
-     "fact": "The signed assignment is dated July 1",
-     "present": false
+     "present": true,
+     "fact": "The signed July 1 assignment establishes Carson Velodrome"
     },
     {
      "present": false,
@@ -1235,7 +1255,7 @@
     },
     {
      "present": true,
-     "fact": "Effective from the signed July 1 allocation"
+     "fact": "Effective from the July 1 final allocation"
     }
    ],
    "extra_wrong": 0,
@@ -1252,16 +1272,16 @@
    "precision": 1.0,
    "facts": [
     {
-     "fact": "registered_slots: 42",
-     "present": true
+     "present": true,
+     "fact": "registered_slots: 42"
     },
     {
      "fact": "competitors: 40",
      "present": true
     },
     {
-     "fact": "nations: 31",
-     "present": true
+     "present": true,
+     "fact": "nations: 31"
     }
    ],
    "extra_wrong": 0,
@@ -1280,26 +1300,32 @@
    "gold_status": "answered",
    "status": "answered",
    "status_ok": true,
-   "score": 0.8,
+   "score": 0.5714,
    "method": "judge",
-   "recall": 0.6667,
-   "precision": 1.0,
+   "recall": 0.5,
+   "precision": 0.6667,
    "facts": [
     {
-     "present": true,
-     "fact": "The newsletter confused 42 advance registered entry slots with 40 confirmed competitors"
+     "fact": "There were 42 advance registered entry slots",
+     "present": true
+    },
+    {
+     "fact": "There were 40 confirmed competitors",
+     "present": true
+    },
+    {
+     "fact": "The newsletter confused the 42 registered entry slots with the 40 confirmed competitors",
+     "present": false
     },
     {
      "present": false,
-     "fact": "The signed certificate says 40"
-    },
-    {
-     "fact": "The event article says 40",
-     "present": true
+     "fact": "The signed certificate and event article both say 40"
     }
    ],
-   "extra_wrong": 0,
-   "extra_items": []
+   "extra_wrong": 1,
+   "extra_items": [
+    "42 shooters lined up in the women's 10 m air pistol"
+   ]
   },
   {
    "qid": "r2-pub-048",
@@ -1313,14 +1339,14 @@
    "facts": [
     {
      "present": true,
-     "fact": "11-minute pause claimed by an unverified spectator"
+     "fact": "Unverified spectator claim of an 11-minute pause"
     },
     {
-     "fact": "14-minute pause claimed by an unverified volunteer",
+     "fact": "Unverified volunteer claim of a 14-minute pause",
      "present": true
     },
     {
-     "fact": "No verified pause (reports could not be verified)",
+     "fact": "No verified pause (pause is unconfirmed)",
      "present": true
     },
     {
@@ -1344,18 +1370,18 @@
    "gold_status": "answered",
    "status": "answered",
    "status_ok": true,
-   "score": 0.8571,
+   "score": 1.0,
    "method": "judge",
-   "recall": 0.75,
+   "recall": 1.0,
    "precision": 1.0,
    "facts": [
     {
      "present": true,
-     "fact": "No, the absence of a central operations-log entry does not prove no equipment pause happened"
+     "fact": "No, the absence of a central operations-log entry does not prove that no equipment pause happened"
     },
     {
-     "fact": "It only means no verified entry exists (missing evidence is not evidence of absence)",
-     "present": true
+     "present": true,
+     "fact": "It means no verified entry exists"
     },
     {
      "fact": "The event may or may not have had a pause",
@@ -1363,7 +1389,7 @@
     },
     {
      "fact": "Both witness estimates remain unverified",
-     "present": false
+     "present": true
     }
    ],
    "extra_wrong": 0,

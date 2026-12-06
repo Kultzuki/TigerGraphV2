@@ -12,14 +12,16 @@ linked claim ledgers and invokes one composer call validated item-by-item agains
 rows. Every answer line carries its citations, token counts, latency, and a live trace whose
 TigerGraph steps match the client query log one to one.
 
-**Live demo:** `./serve.sh` runs the local Meridian console with the live agent answering new
-questions and replaying recorded public traces. Hidden-set answers are never published.
+**Live demo:** [kultzuki.github.io/TigerGraphV2](https://kultzuki.github.io/TigerGraphV2/) replays the
+submitted v5.0 public run with its full traces, per-fact validation, the three-pipeline comparison,
+and the LA 2028 claim ledger. Hidden-set answers are never published there. `./serve.sh` runs the
+same site locally with the live agent answering new questions.
 
 ## Results
 
 Final v5.0 runs (tag `round2-submission-v5.0`, commit `a62f3eb`, source digest `a232883bb31e`,
-bundle in `submission/round2-v5.0/`, public and hidden run sequentially from the same clean
-commit and settings on `gemini-3.8-flash` with `ROUND2_REASONING_EFFORT=low`):
+bundle in `submission/round2/`, public and hidden run sequentially from the same clean commit and
+settings on `gemini-3.8-flash` with `ROUND2_REASONING_EFFORT=low`):
 
 | | Public (50) | Hidden (50) |
 |---|---:|---:|
@@ -29,16 +31,31 @@ commit and settings on `gemini-3.8-flash` with `ROUND2_REASONING_EFFORT=low`):
 | Answers with a live TigerGraph step | **50 / 50** | **50 / 50** |
 | Tokens per question (input + output) | **11,385** | **13,342** |
 | LLM calls / TigerGraph queries per question | **2.24 / 3.42** | **2.52 / 3.54** |
-| Latency p50 / p95 (s) | **7.15 / 20.54** | **8.24 / 20.98** |
+| Latency avg / p50 / p95 (s) | **8.83 / 7.15 / 20.54** | **9.90 / 8.24 / 20.98** |
 | Cost for the set (USD) | **$0.458** | **$0.540** |
 
-### Prior v4.0 baseline comparison (Baseten DeepSeek V4.1 Flash, tag `round2-submission-v4.0`)
+### RAG, GraphRAG and Agentic GraphRAG on the public 50
 
-Earlier v4.0 three-pipeline runs (`submission/round2/pipelines/`, commit `d65f893`) on DeepSeek
-V4.1 Flash 1017 Fast (Baseten) measured RAG (57.42% F1), fixed-hop GraphRAG (70.73% F1), and
-v4.0 Agentic GraphRAG (95.16% F1, 16,185 tokens/q, 2.86 LLM calls/q). Meridian v5.0 improves
-Public 50 accuracy to **97.02% F1** while cutting average tokens by 30% (16,185 → 11,385) and
-LLM calls by 22% (2.86 → 2.24).
+All three pipelines use the **same LLM model** (`gemini-3.8-flash`, `ROUND2_REASONING_EFFORT=low`,
+`temperature=0`, `seed=2028`), the same TigerGraph `Round2V3` graph, and the same independent
+`gemini-4-neon` judge (`src/round2/baselines.py`, `./run_baseline.sh rag|graphrag <questions> <answers>`):
+
+- **RAG:** TigerGraph HNSW vector search over passages only (`hipporag_search` with no lexical seeds,
+  no PageRank iterations, no reranking, no claim or film enrichment, top 16 passages), then one answer call.
+- **GraphRAG:** the full `hipporag_search` (vector + lexical seeds, Personalized PageRank over the
+  mention graph, cross-encoder reranking, linked claim ledger and film credits), then one answer call.
+- **Agentic GraphRAG:** the submitted v5.0 plan-expand-compose agent with typed structured tools,
+  canonicalization/coalescing, bi-temporal claim ledger, time policy, and per-fact validation.
+
+| Pipeline | Accuracy (F1) | Status correct | Citation P / R | Tokens / q | LLM calls / TG queries | Avg latency (p50 / p95) | Cost for 50 |
+|---|---:|---:|---|---:|---:|---|---:|
+| RAG | 59.28% | 25 / 50 | 0.878 / 0.595 | 3,803 | 1.00 / 1.00 | 3.12 s (3.02 / 4.25) | $0.165 |
+| GraphRAG | 68.91% | 31 / 50 | 0.900 / 0.650 | 3,476 | 1.00 / 1.60 | 3.86 s (3.90 / 5.22) | $0.154 |
+| **Agentic GraphRAG** | **97.02%** | **48 / 50** | **0.935 / 0.954** | **11,385** | **2.24 / 3.42** | **8.83 s (7.15 / 20.54)** | **$0.458** |
+
+The graph adds +9.63 points over vector RAG; the agent adds another +28.11 (+37.74 points over RAG
+in total). Full answers, run manifests, TigerGraph request logs, and scorecards for all three
+pipelines are in `submission/round2/pipelines/` (`submission/round2/pipelines/summary.json`).
 
 ### How accuracy is measured
 

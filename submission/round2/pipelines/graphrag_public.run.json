@@ -1,37 +1,38 @@
 {
-  "answers": "/Users/gifty/Coding/TigerGraph/outputs/baselines/graphrag_public.jsonl",
-  "archived_answers": "/Users/gifty/Coding/TigerGraph/outputs/baselines/graphrag_public-run-9dilir55/answers.jsonl",
-  "request_log": "/Users/gifty/Coding/TigerGraph/outputs/baselines/graphrag_public-run-9dilir55/tigergraph.requests.jsonl",
-  "metadata": "/Users/gifty/Coding/TigerGraph/outputs/baselines/graphrag_public-run-9dilir55/run.json",
-  "source_sha256": "c943e06c67c0fe7193dc55c95d907e6fd61f15a6fd1c92679a84b950332c4f9a",
+  "answers": "/Users/gifty/Coding/TigerGraph/outputs/r11-pass2/runs/graphrag/public50/answers.jsonl",
+  "archived_answers": "/Users/gifty/Coding/TigerGraph/outputs/r11-pass2/runs/graphrag/public50/answers-run-qj1ski11/answers.jsonl",
+  "request_log": "/Users/gifty/Coding/TigerGraph/outputs/r11-pass2/runs/graphrag/public50/answers-run-qj1ski11/tigergraph.requests.jsonl",
+  "metadata": "/Users/gifty/Coding/TigerGraph/outputs/r11-pass2/runs/graphrag/public50/answers-run-qj1ski11/run.json",
+  "source_sha256": "b169a4a20b1e7aa97bdf8ed9613ea8904482301590866f8790f1a64dcfe8fa18",
   "source_commit": null,
   "questions_file": "/Users/gifty/Coding/TigerGraph/hackathon-resources-round2/questions_public.jsonl",
   "graph": "Round2V3",
-  "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017-Fast",
+  "model": "gemini-3.8-flash",
   "seed": 2028,
   "provider": "chat_completions",
-  "model_host": "inference.baseten.co",
+  "model_host": "generativelanguage.googleapis.com",
   "temperature": 0.0,
-  "reasoning_effort": "none",
+  "reasoning_effort": "low",
   "thinking_param": "reasoning_effort",
   "agent": "baseline_graphrag",
-  "session_affinity": "run",
-  "session_id": "b1207d50cd1547bf9c87ee79135729bb",
+  "session_affinity": "off",
+  "session_id": "30cea13f65af476c9f12d060dadcd540",
   "rate_limits": {
-    "rpm": 110,
-    "tpm": 2000000,
-    "observed_limit_requests": 120,
-    "observed_limit_tokens": 2097154,
-    "observed_min_remaining_requests": 59,
-    "observed_min_remaining_tokens": 2093647
+    "rpm": 300,
+    "tpm": 0,
+    "observed_limit_requests": null,
+    "observed_limit_tokens": null,
+    "observed_min_remaining_requests": null,
+    "observed_min_remaining_tokens": null
   },
   "served_models": {
-    "deepseek-ai/DeepSeek-V4.1-Flash-1017-Fast": 50
+    "gemini-3.8-flash": 50
   },
   "pacing_wait_ms": 0,
   "rate_limit_wait_ms": 0,
-  "thinking": false,
+  "thinking": true,
   "followups": true,
+  "followup_rounds": 1,
   "passage_rank": "diverse",
   "limits": {
     "agent_turns": 7,
@@ -39,28 +40,28 @@
     "tool_calls": 20,
     "graph_calls": 40,
     "model_retries": 3,
-    "timeout_s": 60
+    "timeout_s": 120
   },
-  "started_at": "2026-12-05T11:43:55.173354+00:00",
+  "started_at": "2026-12-06T10:41:25.211511+00:00",
   "questions": 50,
   "statuses": {
-    "not_in_corpus": 12,
-    "partial": 9,
-    "answered": 29
+    "not_in_corpus": 9,
+    "answered": 29,
+    "partial": 12
   },
-  "input_tokens": 121414,
-  "cache_hit_tokens": 12800,
-  "cache_miss_tokens": 108614,
-  "cache_hit_rate_pct": 10.54,
-  "output_tokens": 13526,
+  "input_tokens": 165803,
+  "cache_hit_tokens": 0,
+  "cache_miss_tokens": 165803,
+  "cache_hit_rate_pct": 0.0,
+  "output_tokens": 7980,
   "pricing_usd_per_m": {
-    "input": 0.6,
-    "cache_hit": 0.014,
-    "output": 2.4
+    "input": 0.75,
+    "cache_hit": 0.075,
+    "output": 3.75
   },
-  "estimated_cost_usd": 0.09781,
+  "estimated_cost_usd": 0.154277,
   "model_calls": 50,
-  "graph_calls": 76,
+  "graph_calls": 80,
   "state": "complete",
-  "elapsed_ms": 95657
+  "elapsed_ms": 197168
 }

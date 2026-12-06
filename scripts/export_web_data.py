@@ -43,11 +43,17 @@ DEV_FIXTURE = ROOT / "tests" / "fixtures" / "dev_v2_holdout.jsonl"
 DEV_RUN = ROOT / "outputs" / "v4-final" / "holdout"
 DEV_LABEL = "Dev holdout (40)"
 REPO_URL = "https://github.com/Kultzuki/TigerGraphV2"
-TAG = "round2-submission-v4.0"
-VERSION = "v4.0"
+TAG = "round2-submission-v5.0"
+VERSION = "v5.0"
 # Display names for the model ids and hosts in the run manifests.
-MODEL_NAMES = {"deepseek-ai/DeepSeek-V4.1-Flash-1017-Fast": "DeepSeek V4.1 Flash 1017 Fast"}
-HOST_NAMES = {"inference.baseten.co": "Baseten"}
+MODEL_NAMES = {
+    "gemini-3.8-flash": "Gemini 3.8 Flash",
+    "deepseek-ai/DeepSeek-V4.1-Flash-1017-Fast": "DeepSeek V4.1 Flash 1017 Fast",
+}
+HOST_NAMES = {
+    "generativelanguage.googleapis.com": "Google Gemini API",
+    "inference.baseten.co": "Baseten",
+}
 GOLDEN = math.pi * (3 - math.sqrt(5))
 
 NODE_KINDS = ["event", "la28", "series", "film", "person", "source", "claim", "other"]
